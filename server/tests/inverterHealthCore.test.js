@@ -87,12 +87,11 @@ test("classifyCriticalAlarms strictly excludes all 5 non-critical bits and glitc
   assert.strictEqual(res.glitch_skipped, 2);
 });
 
-test("classifyCriticalAlarms detects every single one of the 11 critical/fault bits", () => {
-  // 09:00 AM Manila (01:00 UTC) daytime window so all 11 hardware-fault bits are active daytime events
+test("classifyCriticalAlarms detects all 11 critical/fault bits when sustained (>=5m downtime)", () => {
   const t0 = Date.UTC(2026, 6, 15, 1, 0, 0);
   const rows = ih.HEALTH_ALARM_CATALOG.map((spec, idx) => ({
-    ts: t0 + idx * 20 * 60_000, // 20 min apart within 09:00-12:20 Manila
-    cleared_ts: t0 + idx * 20 * 60_000 + 60_000,
+    ts: t0 + idx * 20 * 60_000,
+    cleared_ts: t0 + idx * 20 * 60_000 + 600_000, // 10 min downtime (>= 5 min threshold)
     // Combine each critical bit with non-critical Low DC (0x8000) to confirm selective masking
     alarm_value: spec.mask | 0x8000,
   }));
@@ -105,38 +104,43 @@ test("classifyCriticalAlarms detects every single one of the 11 critical/fault b
   }
 });
 
-test("classifyCriticalAlarms filters sunrise wake-up, manual breaker isolation, grid-coupled 0x0103, and plant-wide grid events while retaining hard faults", () => {
+test("classifyCriticalAlarms excludes remotely-resettable <5m blips, sunrise wake-up, manual isolation & plant-wide grid events while retaining field-inspection & long-downtime faults", () => {
   const sunrise534Manila = Date.UTC(2026, 6, 15, 21, 34, 0) - 86_400_000; // 05:34 Manila
   const midday1100Manila = Date.UTC(2026, 6, 15, 3, 0, 0); // 11:00 Manila
   const plantWideTime    = Date.UTC(2026, 6, 15, 4, 0, 0); // 12:00 Manila
 
-  // Simulate 6 inverters alarming simultaneously at 12:00 Manila (NGCP utility trip)
   const wideSample = [1, 2, 3, 4, 5, 6].map((inv) => ({
-    ts: plantWideTime + inv * 1000, cleared_ts: plantWideTime + 15_000, inverter: inv, unit: 1, alarm_value: 0x0100,
+    ts: plantWideTime + inv * 1000, cleared_ts: plantWideTime + 600_000, inverter: inv, unit: 1, alarm_value: 0x0100,
   }));
   const wideBuckets = ih.buildPlantWideEventBuckets(wideSample);
 
   const rows = [
-    // Excluded artifacts:
-    { ts: sunrise534Manila,             cleared_ts: sunrise534Manila + 1600,   alarm_value: 0x2240 }, // Sunrise wake-up init
-    { ts: sunrise534Manila + 60_000,    cleared_ts: sunrise534Manila + 62_000, alarm_value: 0x0008 }, // Sunrise watchdog boot
-    { ts: sunrise534Manila + 120_000,   cleared_ts: sunrise534Manila + 123_000,alarm_value: 0x0040 }, // Sunrise ADC sync
-    { ts: midday1100Manila,             cleared_ts: midday1100Manila + 10_000, alarm_value: 0x1100 }, // Operator manual stop + AC breaker open
-    { ts: midday1100Manila + 60_000,    cleared_ts: midday1100Manila + 70_000, alarm_value: 0x1200 }, // Operator manual stop + DC breaker open
-    { ts: midday1100Manila + 120_000,   cleared_ts: midday1100Manila + 125_000,alarm_value: 0x0103 }, // External grid Freq+Vac+AC Prot
-    { ts: plantWideTime,                cleared_ts: plantWideTime + 15_000,    alarm_value: 0x0100 }, // Simultaneous 6-inverter grid trip
-    // Retained genuine hardware faults:
-    { ts: sunrise534Manila + 180_000,   cleared_ts: sunrise534Manila + 182_000,alarm_value: 0x0400 }, // Hard fault: Insulation (NEVER skipped at sunrise!)
-    { ts: midday1100Manila + 180_000,   cleared_ts: midday1100Manila + 200_000,alarm_value: 0x1210 }, // Hard fault: RMS OC + DC Prot even with manual stop
-    { ts: midday1100Manila + 240_000,   cleared_ts: midday1100Manila + 260_000,alarm_value: 0x0240 }, // Genuine daytime DC Substrate Breach
+    // Excluded remotely-resettable / operational artifacts:
+    { ts: sunrise534Manila,             cleared_ts: sunrise534Manila + 1600,    alarm_value: 0x2240 }, // Sunrise wake-up init
+    { ts: midday1100Manila,             cleared_ts: midday1100Manila + 2000,    alarm_value: 0x0008 }, // Remotely-resettable 2s Watchdog blip
+    { ts: midday1100Manila + 30_000,    cleared_ts: midday1100Manila + 34_000,  alarm_value: 0x0040 }, // Remotely-resettable 4s ADC blip
+    { ts: midday1100Manila + 60_000,    cleared_ts: midday1100Manila + 65_000,  alarm_value: 0x0004 }, // Remotely-resettable 5s CurrCtrl blip
+    { ts: midday1100Manila + 90_000,    cleared_ts: midday1100Manila + 120_000, alarm_value: 0x0200 }, // Brief 30s DC Prot (remote-resettable)
+    { ts: midday1100Manila + 120_000,   cleared_ts: midday1100Manila + 900_000, alarm_value: 0x1100 }, // Operator manual stop + AC breaker open
+    { ts: midday1100Manila + 150_000,   cleared_ts: midday1100Manila + 900_000, alarm_value: 0x0103 }, // External grid Freq+Vac+AC Prot
+    { ts: plantWideTime,                cleared_ts: plantWideTime + 600_000,    alarm_value: 0x0100 }, // Simultaneous 6-inverter grid outage
+    // Retained field-inspection & long-downtime faults:
+    { ts: sunrise534Manila + 180_000,   cleared_ts: sunrise534Manila + 182_000, alarm_value: 0x0400 }, // Always field-inspection: Insulation
+    { ts: midday1100Manila + 180_000,   cleared_ts: midday1100Manila + 185_000, alarm_value: 0x4000 }, // Always field-inspection: DC Overvoltage
+    { ts: midday1100Manila + 240_000,   cleared_ts: midday1100Manila + 245_000, alarm_value: 0x0800 }, // Always field-inspection: Contactor K1
+    { ts: midday1100Manila + 300_000,   cleared_ts: midday1100Manila + 1_200_000, alarm_value: 0x0210 }, // 15-min long-downtime RMS OC + DC Prot
   ];
 
   const res = ih.classifyCriticalAlarms(rows, { plantWideBuckets: wideBuckets });
-  assert.strictEqual(res.artifact_skipped, 7, `Expected 7 artifacts skipped, got ${res.artifact_skipped}`);
-  assert.strictEqual(res.by_bit[10].episodes, 1, "Insulation hard fault must be retained even at sunrise");
-  assert.strictEqual(res.by_bit[4].episodes, 1, "RMS Overcurrent hard fault must be retained");
-  assert.strictEqual(res.by_bit[9].episodes, 1, "Daytime 0x0240 + 0x1210 DC Prot within 15m dedups to 1 episode");
-  assert.strictEqual(res.by_bit[6].episodes, 1, "Daytime 0x0240 ADC/Sync must be retained");
+  assert.strictEqual(res.artifact_skipped, 8, `Expected 8 transient/artifact rows skipped, got ${res.artifact_skipped}`);
+  assert.strictEqual(res.by_bit[10].episodes, 1, "Insulation fault must always be retained");
+  assert.strictEqual(res.by_bit[14].episodes, 1, "DC Overvoltage must always be retained");
+  assert.strictEqual(res.by_bit[11].episodes, 1, "Contactor K1 fault must always be retained");
+  assert.strictEqual(res.by_bit[4].episodes, 1, "15-min sustained RMS OC must be retained");
+  assert.strictEqual(res.by_bit[9].episodes, 1, "15-min sustained DC Prot must be retained");
+  assert.strictEqual(res.by_bit[3].episodes, 0, "Brief Watchdog blip must be excluded");
+  assert.strictEqual(res.by_bit[6].episodes, 0, "Brief ADC blip must be excluded");
+  assert.strictEqual(res.by_bit[2].episodes, 0, "Brief Current Control blip must be excluded");
   assert.strictEqual(res.by_bit[8].episodes, 0, "Grid-coupled, manual-stop, and plant-wide 0x0100 must be excluded");
 });
 
@@ -146,7 +150,7 @@ test("Long-window rate normalization (>90d) prevents All History from saturating
     const n = makeHealthyNode(1, now);
     const alarmRows = Array.from({ length: count }, (_, i) => ({
       ts: now - (i + 1) * 86_400_000,
-      cleared_ts: now - (i + 1) * 86_400_000 + 30_000,
+      cleared_ts: now - (i + 1) * 86_400_000 + 600_000, // 10 min long downtime
       alarm_value: 0x0200,
     }));
     n.critical_alarms = ih.classifyCriticalAlarms(alarmRows);
@@ -168,11 +172,11 @@ test("Long-window rate normalization (>90d) prevents All History from saturating
 test("classifyCriticalAlarms applies 15-min per-bit flap dedup and retains live alarms across cutoff", () => {
   const t0 = 1_700_000_000_000;
   const rows = [
-    // Two rapid Overtemp flaps 3 min apart -> 1 episode
-    { ts: t0,                  cleared_ts: t0 + 30_000,  alarm_value: 0x0020 },
-    { ts: t0 + 3 * 60_000,     cleared_ts: t0 + 210_000, alarm_value: 0x0020 },
-    // Another Overtemp 20 min later -> 2nd episode
-    { ts: t0 + 20 * 60_000,    cleared_ts: t0 + 21 * 60_000, alarm_value: 0x0020 },
+    // Two sustained Overtemp flaps 3 min apart -> 1 episode
+    { ts: t0,                  cleared_ts: t0 + 600_000,           alarm_value: 0x0020 },
+    { ts: t0 + 3 * 60_000,     cleared_ts: t0 + 3 * 60_000 + 600_000, alarm_value: 0x0020 },
+    // Another sustained Overtemp 20 min later -> 2nd episode
+    { ts: t0 + 20 * 60_000,    cleared_ts: t0 + 20 * 60_000 + 600_000, alarm_value: 0x0020 },
     // Old cleared Insulation fault BEFORE cutoff -> skipped
     { ts: t0 - 10 * 86_400_000, cleared_ts: t0 - 9 * 86_400_000, alarm_value: 0x0400 },
     // Old UNCLEARED (live) AC Protection fault BEFORE cutoff -> MUST still be active!

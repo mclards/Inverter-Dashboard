@@ -41,15 +41,21 @@ const acContactor = require("./acContactorHealth");
 const NON_CRITICAL_ALARM_BITS = Object.freeze([0, 1, 12, 13, 15]);
 const NON_CRITICAL_ALARM_MASK = 0xB003; // (1<<0)|(1<<1)|(1<<12)|(1<<13)|(1<<15)
 
-// All 11 hardware-fault and critical alarm bits INCLUDED in health assessment:
+// All 11 hardware-fault and critical alarm bits mapped in the catalog:
 //   0x4FFC = bits {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14}
 const CRITICAL_HEALTH_ALARM_MASK = 0x4FFC;
-// Hard-fault bits that are ALWAYS hardware faults regardless of time-of-day,
-// manual stop co-occurrence, or fleet-wide grid events:
-//   bit 2 (0x0004 CurrCtrl), bit 4 (0x0010 RMS OC), bit 5 (0x0020 Overtemp),
-//   bit 7 (0x0080 Inst OC), bit 10 (0x0400 Insul/Ground), bit 11 (0x0800 K1),
-//   bit 14 (0x4000 DC Overvoltage)
-const HARD_FAULT_ALARM_MASK = 0x4C94;
+// Always field-inspection critical bits (physical hardware/array checks required
+// regardless of clearance time):
+//   bit 10 (0x0400 Insulation / Ground Fault), bit 11 (0x0800 Contactor Fault K1),
+//   bit 14 (0x4000 DC Overvoltage >1000 Vdc)
+const FIELD_INSPECTION_ALWAYS_MASK = 0x4C00;
+const HARD_FAULT_ALARM_MASK = FIELD_INSPECTION_ALWAYS_MASK;
+// Sustained / long-downtime hardware faults — only count as critical when causing
+// >= 5 min continuous downtime (or still live un-cleared), excluding remotely-resettable
+// or self-clearing transient blips (< 5 min):
+//   bit 2 (0x0004), bit 3 (0x0008), bit 4 (0x0010), bit 5 (0x0020),
+//   bit 6 (0x0040), bit 7 (0x0080), bit 8 (0x0100), bit 9 (0x0200)
+const MIN_LONG_DOWNTIME_SEC = 300; // 5 minutes continuous downtime
 // Bits susceptible to normal DSP sunrise/sunset wake-up, manual breaker opening,
 // or external utility grid blackout: bit 3 (WD), bit 6 (ADC), bit 8 (AC Prot), bit 9 (DC Prot)
 const ARTIFACT_SUSCEPTIBLE_MASK = 0x0348;
@@ -384,11 +390,11 @@ function filterHardwareAlarmRow(row, opts = {}) {
     }
   }
 
-  const hasHardFault = (effBits & HARD_FAULT_ALARM_MASK) !== 0;
+  const hasAlwaysFieldFault = (effBits & FIELD_INSPECTION_ALWAYS_MASK) !== 0;
 
-  if (!isLive && !hasHardFault) {
-    // Rule B: Operator manual-shutdown breaker isolation (0x1000 paired ONLY with AC/DC/ADC/WD, e.g. 0x1100/0x1200)
-    if ((low16 & 0x1000) !== 0 && (effBits & ~ARTIFACT_SUSCEPTIBLE_MASK) === 0) {
+  if (!isLive && !hasAlwaysFieldFault) {
+    // Rule B: Operator manual-shutdown breaker isolation (0x1000 set without always-field fault)
+    if ((low16 & 0x1000) !== 0) {
       return { accepted: false, criticalBits: 0, skipReason: "manual_stop_isolation" };
     }
 
@@ -396,16 +402,6 @@ function filterHardwareAlarmRow(row, opts = {}) {
     //   C1: 0x2000 (Config/Init) paired ONLY with {DC Prot, ADC/Sync, Watchdog} (e.g. 0x2240 daily wake-up)
     if ((low16 & 0x2000) !== 0 && (effBits & ~WAKEUP_INIT_BITS_MASK) === 0) {
       return { accepted: false, criticalBits: 0, skipReason: "wakeup_boot_transient" };
-    }
-    //   C2: Off-sun Manila hours (< 06:30 or >= 17:00 UTC+8) short cleared boot/sleep transient (<30s)
-    //       or off-sun standalone 0x0040 (midnight/sleep ADC sync)
-    if (ts > 0) {
-      const manila = new Date(ts + 8 * 3600 * 1000);
-      const minsOfDay = manila.getUTCHours() * 60 + manila.getUTCMinutes();
-      const isOffSun = minsOfDay < (6 * 60 + 30) || minsOfDay >= (17 * 60);
-      if (isOffSun && ((durSec < 30 && (effBits & ~ARTIFACT_SUSCEPTIBLE_MASK) === 0) || effBits === 0x0040)) {
-        return { accepted: false, criticalBits: 0, skipReason: "wakeup_boot_transient" };
-      }
     }
 
     // Rule D: Fleet-wide simultaneous external grid event (>=5 distinct inverters within +-60s)
@@ -416,6 +412,21 @@ function filterHardwareAlarmRow(row, opts = {}) {
         return { accepted: false, criticalBits: 0, skipReason: "plant_wide_grid" };
       }
     }
+  }
+
+  // Rule E: Long-downtime / field-inspection requirement.
+  // Remotely-resettable or self-clearing transient alarms (< 5 min continuous downtime)
+  // are excluded unless they carry an always-field-inspection bit (0x0400 Insulation,
+  // 0x0800 Contactor K1, 0x4000 DC Overvoltage) or are currently live (un-cleared).
+  const minDowntimeSec = opts.minDowntimeSec != null
+    ? Number(opts.minDowntimeSec)
+    : MIN_LONG_DOWNTIME_SEC;
+  if (!isLive && durSec < minDowntimeSec) {
+    const fieldOnlyBits = effBits & FIELD_INSPECTION_ALWAYS_MASK;
+    if (fieldOnlyBits === 0) {
+      return { accepted: false, criticalBits: 0, skipReason: "transient_remote_resettable" };
+    }
+    effBits = fieldOnlyBits;
   }
 
   return { accepted: true, criticalBits: effBits, skipReason: null };
@@ -469,6 +480,7 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
     manual_stop_isolation: 0,
     wakeup_boot_transient: 0,
     plant_wide_grid: 0,
+    transient_remote_resettable: 0,
   };
 
   if (Array.isArray(alarmRows) && alarmRows.length > 0) {
@@ -1706,6 +1718,8 @@ module.exports = {
   NON_CRITICAL_ALARM_BITS,
   NON_CRITICAL_ALARM_MASK,
   CRITICAL_HEALTH_ALARM_MASK,
+  FIELD_INSPECTION_ALWAYS_MASK,
+  MIN_LONG_DOWNTIME_SEC,
   HARD_FAULT_ALARM_MASK,
   ARTIFACT_SUSCEPTIBLE_MASK,
   HEALTH_ALARM_CATALOG,

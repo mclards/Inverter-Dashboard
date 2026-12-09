@@ -29765,11 +29765,11 @@ function loadAndRenderActivePeTab() {
 
 async function loadAndRenderInverterHealthPage() {
   try {
-    showToast("Evaluating whole-inverter health across all 6 hardware pillars...", 0);
+    showToast("Loading inverter health...", 0);
     const winParam = getInverterHealthWindowParam();
     const res = await fetch(`/api/inverter-health/fleet?days=${encodeURIComponent(winParam)}&_t=${Date.now()}`);
     const data = await res.json();
-    if (!data.ok) throw new Error(data.error || "Failed to load whole-inverter health");
+    if (!data.ok) throw new Error(data.error || "Failed to load inverter health");
 
     _invHealthFleetCache = data;
     const computedAtEl = $("igbtComputedAt");
@@ -29815,7 +29815,7 @@ function renderInverterHealthKpiStrip(data) {
       <span class="inv-hdot"></span><span class="inv-hstat-lbl">Offline</span><b class="inv-hstat-val">${s.offline_count || 0}</b>
     </div>
     <span class="inv-hstat-sep" aria-hidden="true"></span>
-    <div class="inv-hstat" title="Average whole-inverter health across active inverters">
+    <div class="inv-hstat" title="Average health across active inverters">
       <span class="inv-hstat-lbl">Avg Health</span><b class="inv-hstat-val">${avgHealth}</b>
     </div>
     <div class="inv-hstat" title="Active power stages out of 108 bays (lost nameplate capacity)">
@@ -30057,7 +30057,7 @@ async function renderInverterHealthPassport(invNum) {
     const maintListHtml = (data.maintenance_log || []).length > 0
       ? `<div class="event-list">${data.maintenance_log.slice(0, 8).map((m) => `
           <div class="event-item">
-            <div class="event-item-time">${new Date(m.performed_at_ms).toLocaleString()} · ${m.slave ? "N" + m.slave : "Whole Inv"} · ${escapeHtmlForPe(m.subsystem)} ${m.reset_baseline ? "· [Reset]" : ""}</div>
+            <div class="event-item-time">${new Date(m.performed_at_ms).toLocaleString()} · ${m.slave ? "N" + m.slave : "All Stages"} · ${escapeHtmlForPe(m.subsystem)} ${m.reset_baseline ? "· [Reset]" : ""}</div>
             <div class="event-item-name"><b>${escapeHtmlForPe(m.action_type)}</b> (${escapeHtmlForPe(m.performed_by)})${m.notes ? " — " + escapeHtmlForPe(m.notes) : ""}</div>
           </div>
         `).join("")}</div>`
@@ -30123,7 +30123,7 @@ async function renderInverterHealthPassport(invNum) {
           <div class="igbt-detail-row"><div class="igbt-detail-label">Firmware</div><div class="igbt-detail-value">${escapeHtmlForPe((hc.firmware_versions || []).join(", ") || "Not scanned")}</div></div>
           <div class="igbt-detail-row"><div class="igbt-detail-label">Availability (14d / Window)</div><div class="igbt-detail-value">${inv.pillars.control_comms.metrics.availability_14d_pct ?? "—"}% / ${hc.availability_window_pct ?? "—"}%</div></div>
           <div class="igbt-detail-row"><div class="igbt-detail-label">Report History Used</div><div class="igbt-detail-value">${hc.report_days || 0} days (${hc.report_first_date || "—"} → ${hc.report_last_date || "—"})</div></div>
-          <div class="igbt-detail-row"><div class="igbt-detail-label">Critical Alarm Policy</div><div class="igbt-detail-value">11 fault/crit bits (excl. 5 non-crit)</div></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">Critical Alarm Policy</div><div class="igbt-detail-value">Field-inspection &amp; ≥5m downtime faults</div></div>
         </div>
 
         <div class="igbt-detail-section">
@@ -30135,8 +30135,8 @@ async function renderInverterHealthPassport(invNum) {
           <div class="igbt-detail-section-title">Maintenance &amp; Baseline Reset Log</div>
           <form id="ihpMaintForm" class="ihp-maint-form">
             <div class="ihp-maint-row">
-              <select id="ihpMaintSlave" class="sel" title="Target stage or whole inverter">
-                <option value="0">Whole Inverter</option>
+              <select id="ihpMaintSlave" class="sel" title="Target stage or all stages">
+                <option value="0">All Stages (Inverter)</option>
                 <option value="1">Stage N1</option>
                 <option value="2">Stage N2</option>
                 <option value="3">Stage N3</option>
@@ -30333,7 +30333,7 @@ function applyInverterCardHealthBadges(inverters) {
       const pctStr = inv.health_pct != null ? ` ${Math.round(inv.health_pct)}%` : "";
       pill.textContent = `${inv.tier_label || tier}${pctStr}`;
       const topReason = inv.top_findings?.[0]?.text || "Click to open Inverter Health Passport";
-      pill.title = `Whole-Inverter Health: ${inv.tier_label} (${inv.health_pct ?? "—"}%) — ${topReason}`;
+      pill.title = `Inverter Health: ${inv.tier_label} (${inv.health_pct ?? "—"}%) — ${topReason}`;
     } else if (pill) {
       pill.remove();
     }
@@ -31888,6 +31888,7 @@ function attachExportListeners() {
   const today = () => new Date().toISOString().split("T")[0];
 
   const invExportBtn = $("btnExportInverterHealthXlsx");
+  const invCancelBtn = $("btnCancelInverterHealthExport");
   if (invExportBtn && !invExportBtn.dataset.igbtBound) {
     invExportBtn.dataset.igbtBound = "1";
     invExportBtn.addEventListener("click", () => {
@@ -31910,7 +31911,7 @@ function attachExportListeners() {
         fallback = `adsi-inverter-health-fleet-${winTag}-${today()}.${fmt}`;
       }
 
-      triggerHealthXlsxDownload(invExportBtn, url, fallback, $("expIgbtFleetResult"));
+      triggerHealthXlsxDownload(invExportBtn, url, fallback, $("expIgbtFleetResult"), invCancelBtn);
     });
   }
 
@@ -31927,16 +31928,25 @@ function attachExportListeners() {
   }
 }
 
-async function triggerHealthXlsxDownload(btn, endpointUrl, fallbackFilename, resultEl = null) {
+let _healthExportAbort = null;
+
+async function triggerHealthXlsxDownload(btn, endpointUrl, fallbackFilename, resultEl = null, cancelBtn = null) {
   if (!btn) return;
   const isCsv = /\.csv(?:\?|$)/i.test(String(endpointUrl || ""));
+  const ctrl = new AbortController();
+  _healthExportAbort = ctrl;
+  const onCancel = () => { try { ctrl.abort(); } catch (_) {} };
+  if (cancelBtn) {
+    cancelBtn.disabled = false;
+    cancelBtn.addEventListener("click", onCancel, { once: true });
+  }
   try {
     btn.disabled = true;
     const busyText = isCsv ? "Generating CSV export…" : "Generating Excel workbook…";
     if (resultEl) { resultEl.textContent = busyText; resultEl.className = "exp-result"; }
     else showToast(busyText, 0);
 
-    const response = await fetch(endpointUrl);
+    const response = await fetch(endpointUrl, { signal: ctrl.signal });
     if (!response.ok) {
       let msg = `Export failed (HTTP ${response.status})`;
       try {
@@ -31963,11 +31973,21 @@ async function triggerHealthXlsxDownload(btn, endpointUrl, fallbackFilename, res
     if (resultEl) { resultEl.textContent = `✓ Saved ${filename}`; resultEl.className = "exp-result success"; }
     else showToast(`Saved ${filename}`, "success", 3200);
   } catch (err) {
-    console.error("[health-xlsx] export failed:", err);
-    if (resultEl) { resultEl.textContent = `✗ ${err?.message || "Export failed"}`; resultEl.className = "exp-result error"; }
-    else showToast("Error: " + (err?.message || "Export failed"), 5000);
+    if (err?.name === "AbortError") {
+      if (resultEl) { resultEl.textContent = "Export cancelled."; resultEl.className = "exp-result"; }
+      else showToast("Export cancelled", 2200);
+    } else {
+      console.error("[health-xlsx] export failed:", err);
+      if (resultEl) { resultEl.textContent = `✗ ${err?.message || "Export failed"}`; resultEl.className = "exp-result error"; }
+      else showToast("Error: " + (err?.message || "Export failed"), 5000);
+    }
   } finally {
+    if (_healthExportAbort === ctrl) _healthExportAbort = null;
     btn.disabled = false;
+    if (cancelBtn) {
+      cancelBtn.removeEventListener("click", onCancel);
+      cancelBtn.disabled = true;
+    }
   }
 }
 

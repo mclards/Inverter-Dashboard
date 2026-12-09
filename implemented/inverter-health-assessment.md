@@ -23,15 +23,12 @@ Provide plant engineers and operators with an immediate, whole-inverter health v
   `0x0004` Current Control Fault, `0x0008` DSP Watchdog Reset, `0x0010` RMS Overcurrent, `0x0020` Overtemperature (`>80 °C`), `0x0040` ADC/Sync Error, `0x0080` Instantaneous Overcurrent, `0x0100` AC Protection Fault, `0x0200` DC Protection Fault, `0x0400` Insulation/Ground Fault, `0x0800` Contactor Fault (K1), `0x4000` DC Overvoltage (`>1000 Vdc`).
 - **Explicitly Excluded Non-Critical Alarm Bits (`0xB003` — 5 bits):**
   `0x0001` Frequency Alarm (external grid), `0x0002` Voltage Alarm (external grid), `0x1000` Manual Shutdown (info/operator), `0x2000` Configuration Change (info), `0x8000` DC Undervoltage / Low Power (normal sunrise/sunset/cloud irradiance).
-- **Noise, Glitch & Field Operational Artifact Protection (Model v2):**
-  - Frames with `popcount16(alarm_value) > 8` (e.g., `0xFFFF` comm reset glitch) are discarded; per-bit 15-minute flap deduplication collapses burst repeats into distinct episodes; live un-cleared critical alarms (`cleared_ts IS NULL`) bypass cutoffs and artifact filters.
-  - **External grid-coupled AC Protection (`0x0101`/`0x0102`/`0x0103`/`0x1103`)**: bit 8 paired with grid Freq/Vac (`0x0001`/`0x0002`) is stripped as an external grid follow-on (per `server/alarms.js`).
-  - **Operator manual-shutdown breaker isolation (`0x1100`/`0x1200`/`0x1008`/`0x1040`)**: `0x1000` paired only with isolation/boot bits (and zero hard-fault bits) is excluded as intentional maintenance/E-stop opening.
-  - **Sunrise/sunset/midnight DSP wake-up & sleep transients (`0x2240`, off-sun `< 06:30` / `>= 17:00` Manila `< 30s` cleared boot blips, off-sun standalone `0x0040`)**: excluded so daily solar startup/shutdown never masks real daytime hardware faults.
-  - **Plant-wide simultaneous grid trips**: `buildPlantWideEventBuckets` flags 60-second buckets where `>= 5` distinct inverters simultaneously trigger non-hard-fault bits so utility/feeder trips do not penalize individual inverters.
-  - **Hard-fault guarantee**: `0x0004`, `0x0010`, `0x0020`, `0x0080`, `0x0400`, `0x0800`, `0x4000` and live un-cleared alarms are **never** excluded by wake-up, manual-stop, or plant-wide rules.
-  - **Long-window rate normalization (`> 90` days)**: `180d`, `365d`, and `All History` normalize scoring rates to a 90-day equivalent so chronic vs. occasional inverters stay clearly separated while full raw historical episode counts are preserved in the UI and `.xlsx` reports.
-  - **Automatic one-time snapshot calibration rebuild**: `backfillInverterHealthHistory` tracks `inverter_health_model_version` (`"2"`) in `settings` and rebuilds historical snapshots once when calibration advances.
+- **Field-Inspection & Long-Downtime Critical Alarm Policy (Model v3):**
+  - Only alarms requiring **immediate field inspection** or causing **long continuous downtime (`>= 5 min`, or live un-cleared)** count as Critical Alarms — remotely-resettable / self-clearing transient blips (`< 5 min`, such as brief Watchdog `0x0008`, ADC/Sync `0x0040`, or Current Control `0x0004` blips) are strictly excluded.
+  - **Always field-inspection critical (`0x4C00`):** `0x0400` Insulation / Ground Fault, `0x0800` Contactor Fault (K1), `0x4000` DC Overvoltage (`> 1000 Vdc`).
+  - **Long-downtime hardware faults (`>= 5 min` continuous downtime or live):** `0x0100` AC Protection, `0x0200` DC Protection, `0x0010` RMS Overcurrent, `0x0020` Overtemperature, `0x0080` Instantaneous Overcurrent (and `0x0004`/`0x0008`/`0x0040` only if latched `>= 5 min` or live).
+  - **Excluded:** Non-critical bits (`0x0001`/`0x0002`/`0x1000`/`0x2000`/`0x8000`), glitches (`> 8` bits), grid-coupled `0x0103`, manual-stop isolation `0x1100`/`0x1200`, sunrise `0x2240` wake-up init, plant-wide `>= 5`-inverter grid outages, and `< 5 min` remotely-resettable transients.
+  - **Long-window rate normalization (`> 90` days)** keeps `All History` cleanly separated; `HEALTH_MODEL_VERSION = "3"` automatically rebuilds historical snapshots on startup.
 - **Stop-Reason Motives (`0..30`):** All 22 hardware-fault motives are mapped across pillars; all 9 normal/grid/informational motives (`0, 2, 3, 9, 10, 11, 12, 15, 19`) are excluded.
 
 ## 4. Six Physical Pillars & Scoring Rules
@@ -55,10 +52,10 @@ Provide plant engineers and operators with an immediate, whole-inverter health v
 ## 6. REST Endpoints & `.xlsx` Workbooks
 
 - `GET /api/inverter-health/fleet?days=90|all` — Ranked 27-inverter assessment + plant KPIs + history coverage + alarm policy.
-- `GET /api/inverter-health/fleet.xlsx?days=all` — 7-sheet Excel workbook (`Executive Summary`, `All Stages (N1-N4)`, `Critical Alarms`, `Critical Stop Reasons`, `Thermal & DC Analytics`, `Control, FW & Capacity`, `Maintenance & Action Plan` + spares tally).
-- `GET /api/inverter-health/fleet.csv?days=all` — Flat CSV capital-planning export.
-- `GET /api/inverter-health/:inverter?days=90|all` — Full single-inverter Health Passport (6 pillars, 4 stages, trend history, maintenance log, critical alarms & stops).
-- `GET /api/inverter-health/:inverter/passport.xlsx?days=all` — 5-sheet single-inverter Passport Excel workbook.
+- `GET /api/inverter-health/fleet.xlsx?days=all` — Tidy 3-sheet Excel workbook (`Daily Health` matrix with `Inverter 1..27` rows × `M/D/YYYY` date columns & clean status color fills, `Summary`, and `Critical Alarms`).
+- `GET /api/inverter-health/fleet.csv?days=all` — Flat CSV export.
+- `GET /api/inverter-health/:inverter?days=90|all` — Single-inverter Health Passport (6 pillars, 4 stages, trend history, maintenance log, field-inspection critical alarms & stops).
+- `GET /api/inverter-health/:inverter/passport.xlsx?days=all` — Tidy 3-sheet single-inverter Passport workbook (`Summary`, `Stages (N1-N4)`, `Critical Alarms`).
 - `GET /api/inverter-health/:inverter/maintenance`, `POST /api/inverter-health/:inverter/maintenance` (audit-logged), `DELETE /api/inverter-health/maintenance/:id` (dev/control auth).
 - `GET /api/igbt/fleet.xlsx?days=90`, `GET /api/contactor/fleet.xlsx?days=90` — Styled `.xlsx` workbooks for IGBT and AC Contactor (K1) fleets.
 

@@ -31,7 +31,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 365;
 const BACKFILL_MAX_DAYS = 180;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "2"; // v2: sunrise/manual/grid-wide artifact filtering + >90d rate normalization
+const HEALTH_MODEL_VERSION = "3"; // v3: field-inspection & long-downtime (>=5m) critical alarms only
 
 const VALID_SUBSYSTEMS = new Set([
   "all",
@@ -883,14 +883,149 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     exportAlarms.sort((a, b) => b.ts - a.ts);
 
     const ipToInv = new Map(inventory.map((e) => [e.ip, e.inverter]));
+    const exportStops = allCriticalStopEvents.map((e) => ({
+      inverter: ipToInv.get(e.inverter_ip) || 0,
+      ...e,
+    }));
+
+    // Build continuous day-by-day Daily Health Matrix (Inverter 1..27 × Dates)
+    const todayDateStr = _manilaDateDaysAgo(now, 0);
+    const startDateStr = win.allHistory
+      ? (historyCoverage.earliest_daily_report || historyCoverage.earliest_date || _manilaDateDaysAgo(now, 90))
+      : _manilaDateDaysAgo(now, Math.max(0, win.windowDays - 1));
+
+    const drRows = _safeAll(db, `
+      SELECT date, inverter, availability_pct, expected_nodes
+        FROM daily_report
+       WHERE date >= ? AND date <= ?
+       ORDER BY date ASC
+    `, [startDateStr, todayDateStr]);
+
+    const snapRows = _safeAll(db, `
+      SELECT timestamp_ms, inverter, health_pct, tier
+        FROM inverter_health_snapshot
+       WHERE timestamp_ms >= ? AND timestamp_ms <= ?
+       ORDER BY timestamp_ms ASC
+    `, [cutoffMs, now]);
+
+    const dateSet = new Set();
+    const drByInvDate = new Map();
+    for (const r of drRows) {
+      dateSet.add(r.date);
+      drByInvDate.set(`${Number(r.inverter)}|${r.date}`, {
+        avail: r.availability_pct != null ? Number(r.availability_pct) : null,
+        expected: Number(r.expected_nodes || 0),
+      });
+    }
+
+    const snapByInvDate = new Map();
+    for (const r of snapRows) {
+      const dStr = _manilaDateDaysAgo(Number(r.timestamp_ms), 0);
+      if (dStr >= startDateStr && dStr <= todayDateStr) {
+        dateSet.add(dStr);
+        snapByInvDate.set(`${Number(r.inverter)}|${dStr}`, {
+          health_pct: r.health_pct != null ? Number(r.health_pct) : null,
+          tier: r.tier || "offline",
+        });
+      }
+    }
+    dateSet.add(todayDateStr);
+
+    // Index long-downtime critical alarms & critical stops by (inv|date)
+    const alarmDays = new Map();
+    for (const a of exportAlarms) {
+      const dStr = _manilaDateDaysAgo(a.ts, 0);
+      const k = `${a.inverter}|${dStr}`;
+      const cur = alarmDays.get(k) || { count: 0, maxDurS: 0, hasSevere: false };
+      cur.count++;
+      if ((a.duration_s || 0) > cur.maxDurS) cur.maxDurS = a.duration_s || 0;
+      if (a.severity === "critical" || a.live || (a.duration_s || 0) >= 900) cur.hasSevere = true;
+      alarmDays.set(k, cur);
+    }
+    const stopDays = new Map();
+    for (const s of exportStops) {
+      if (!s.inverter) continue;
+      const dStr = _manilaDateDaysAgo(s.read_at_ms, 0);
+      const k = `${s.inverter}|${dStr}`;
+      const cur = stopDays.get(k) || { count: 0, severe: false };
+      cur.count++;
+      if ([5, 13, 14, 20, 28, 29, 30].includes(Number(s.motive_code))) cur.severe = true;
+      stopDays.set(k, cur);
+    }
+
+    const sortedDates = [...dateSet].sort();
+    const liveByInv = new Map(inverters.map((i) => [i.inverter, i]));
+    const matrixCells = {};
+
+    for (const entry of inventory) {
+      const inv = entry.inverter;
+      const cfgStages = entry.configured_slaves.length;
+      const invCells = {};
+      for (const dStr of sortedDates) {
+        if (dStr === todayDateStr) {
+          const live = liveByInv.get(inv);
+          if (live) {
+            invCells[dStr] = { tier: live.tier || "offline", health_pct: live.health_pct };
+            continue;
+          }
+        }
+        const key = `${inv}|${dStr}`;
+        const snap = snapByInvDate.get(key);
+        const dr = drByInvDate.get(key);
+        const al = alarmDays.get(key);
+        const st = stopDays.get(key);
+
+        if (cfgStages === 0 || (dr && dr.expected === 0)) {
+          invCells[dStr] = { tier: "offline", health_pct: 0 };
+          continue;
+        }
+        if (snap) {
+          // Use stored snapshot, elevating if a field-inspection critical alarm occurred that exact day
+          let tier = snap.tier;
+          let hp = snap.health_pct;
+          if (al?.hasSevere) {
+            tier = "eol";
+            hp = Math.min(hp ?? 20, 20);
+          }
+          invCells[dStr] = { tier, health_pct: hp };
+          continue;
+        }
+        if (!dr && !al && !st) continue; // No historical data recorded on this date
+
+        const avail = dr?.avail ?? 100;
+        let risk = 0;
+        if (avail <= 0) {
+          invCells[dStr] = { tier: "offline", health_pct: 0 };
+          continue;
+        }
+        if (avail < 50) risk = Math.max(risk, 80);
+        else if (avail < 80) risk = Math.max(risk, 55);
+        else if (avail < 95) risk = Math.max(risk, 30);
+
+        if (cfgStages <= 2) risk = Math.max(risk, 50);
+        else if (cfgStages === 3) risk = Math.max(risk, 28);
+
+        if (al) {
+          risk = Math.max(risk, al.hasSevere ? 82 : 58);
+        }
+        if (st) {
+          risk = Math.max(risk, st.severe ? 78 : 52);
+        }
+        const tier = inverterHealth.tierForRisk(risk);
+        invCells[dStr] = { tier, health_pct: Math.round((100 - risk) * 10) / 10 };
+      }
+      matrixCells[inv] = invCells;
+    }
+
     out.export_events = {
       critical_alarms: exportAlarms,
-      critical_stops: allCriticalStopEvents.map((e) => ({
-        inverter: ipToInv.get(e.inverter_ip) || 0,
-        ...e,
-      })),
+      critical_stops: exportStops,
       maintenance_log: listMaintenanceLogs(db, null, 200),
       peer_metrics_by_node: Object.fromEntries(peerMetricsMap.entries()),
+      daily_matrix: {
+        dates: sortedDates,
+        cells: matrixCells,
+      },
     };
   }
 

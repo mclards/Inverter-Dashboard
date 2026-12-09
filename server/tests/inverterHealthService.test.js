@@ -216,15 +216,15 @@ function createFixtureEnv() {
   );
 
   // Seed hot DB:
-  // INV 1 (4 stages): recent Overtemp + Instantaneous Overcurrent alarms + FRAMA stops -> Urgent/Degraded
+  // INV 1 (4 stages): sustained (>=10m downtime) Overtemp + Instantaneous Overcurrent alarms + FRAMA stops -> Urgent/Degraded
   db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
-    now - 5 * 86_400_000, now - 5 * 86_400_000 + 60_000, 1, 1, 0x0020,
+    now - 5 * 86_400_000, now - 5 * 86_400_000 + 600_000, 1, 1, 0x0020,
   );
   db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
-    now - 3 * 86_400_000, now - 3 * 86_400_000 + 60_000, 1, 1, 0x0080,
+    now - 3 * 86_400_000, now - 3 * 86_400_000 + 600_000, 1, 1, 0x0080,
   );
   db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
-    now - 2 * 86_400_000, now - 2 * 86_400_000 + 60_000, 1, 1, 0x0080,
+    now - 2 * 86_400_000, now - 2 * 86_400_000 + 600_000, 1, 1, 0x0080,
   );
   // Non-critical grid/sunrise alarms on INV 2 (must stay Healthy)
   db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
@@ -444,29 +444,29 @@ async function run() {
       const fleet = svc.computeFleetInverterHealth(ctx, { windowDays: "all", now, includeExportEvents: true });
       const passport = svc.computeSingleInverterPassport(ctx, 1, { windowDays: "all", now, allEvents: true });
 
-      // 1. Fleet 7-sheet XLSX
+      // 1. Tidy 3-sheet Fleet XLSX (Daily Health Matrix + Summary + Critical Alarms)
+      // Inject formula-like payload in a finding to verify formula neutralization on Summary sheet
+      fleet.inverters[0].top_findings.unshift({ severity: "watch", pillar: "igbt", node: 1, text: "=CMD|' /C calc'!A0 test" });
       const fleetBuf = await xlsx.buildFleetInverterHealthXlsx(fleet);
       assert.ok(Buffer.isBuffer(fleetBuf) && fleetBuf.length > 2000);
       assert.strictEqual(fleetBuf.slice(0, 2).toString("ascii"), "PK", "XLSX must be valid ZIP");
       const wbFleet = new ExcelJS.Workbook();
       await wbFleet.xlsx.load(fleetBuf);
-      assert.strictEqual(wbFleet.worksheets.length, 7, "Fleet XLSX must have 7 worksheets");
+      assert.strictEqual(wbFleet.worksheets.length, 3, "Tidy Fleet XLSX must have 3 worksheets");
       assert.deepStrictEqual(
         wbFleet.worksheets.map((w) => w.name),
-        [
-          "Executive Summary",
-          "All Stages (N1-N4)",
-          "Critical Alarms",
-          "Critical Stop Reasons",
-          "Thermal & DC Analytics",
-          "Control, FW & Capacity",
-          "Maintenance & Action Plan",
-        ],
+        ["Daily Health", "Summary", "Critical Alarms"],
       );
-      // Verify formula injection neutralization on Maintenance sheet
-      const maintWs = wbFleet.getWorksheet("Maintenance & Action Plan");
+      // Verify Daily Health Matrix layout (Inverter 1..5 in Col A, dates across Row 1)
+      const matWs = wbFleet.getWorksheet("Daily Health");
+      assert.strictEqual(matWs.getCell(2, 1).value, "Inverter 1");
+      assert.strictEqual(matWs.getCell(6, 1).value, "Inverter 5");
+      assert.ok(/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(String(matWs.getCell(1, 2).value)), "Row 1 cols must hold M/D/YYYY dates");
+
+      // Verify formula injection neutralization on Summary sheet
+      const sumWs = wbFleet.getWorksheet("Summary");
       let foundNeutralized = false;
-      maintWs.eachRow((row) => {
+      sumWs.eachRow((row) => {
         row.eachCell((cell) => {
           if (typeof cell.value === "string" && cell.value.startsWith("'=CMD|")) {
             foundNeutralized = true;
@@ -478,12 +478,13 @@ async function run() {
       });
       assert.strictEqual(foundNeutralized, true, "Expected leading apostrophe formula neutralization");
 
-      // 2. Single-inverter 5-sheet Passport XLSX
+      // 2. Single-inverter tidy 3-sheet Passport XLSX
       const passBuf = await xlsx.buildSingleInverterPassportXlsx(passport);
       assert.strictEqual(passBuf.slice(0, 2).toString("ascii"), "PK");
       const wbPass = new ExcelJS.Workbook();
       await wbPass.xlsx.load(passBuf);
-      assert.strictEqual(wbPass.worksheets.length, 5, "Passport XLSX must have 5 worksheets");
+      assert.strictEqual(wbPass.worksheets.length, 3, "Passport XLSX must have 3 worksheets");
+      assert.deepStrictEqual(wbPass.worksheets.map((w) => w.name), ["Summary", "Stages (N1-N4)", "Critical Alarms"]);
 
       // 3. IGBT Fleet XLSX
       const igbtBuf = await xlsx.buildIgbtFleetXlsx({

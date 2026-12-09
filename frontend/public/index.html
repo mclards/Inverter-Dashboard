@@ -136,7 +136,7 @@
           <span class="nav-label">Inverters</span>
           <span class="nav-btn-arrow mdi mdi-chevron-right" aria-hidden="true"></span>
         </button>
-        <button class="nav-btn" data-page="igbt-health" title="Whole-inverter health &amp; future-proofing (all 6 hardware pillars, all critical alarms) + IGBT &amp; AC contactor (K1) wear across the 27-inverter fleet.">
+        <button class="nav-btn" data-page="igbt-health" title="Inverter health &amp; future-proofing across all 6 hardware pillars, critical alarms, IGBT, and AC contactor (K1) wear.">
           <span class="nav-icon"><span class="mdi mdi-heart-pulse"></span></span>
           <span class="nav-label">Asset Health</span>
           <span class="nav-btn-arrow mdi mdi-chevron-right" aria-hidden="true"></span>
@@ -989,21 +989,21 @@
               <div class="exp-title">Inverter Health Export</div>
             </div>
             <div class="exp-desc">
-              Fleet-wide health ranking across all 6 hardware pillars, archive-aware critical
-              alarms, and subsystem wear reports.
+              Fleet-wide inverter health ranking across all 6 hardware pillars, critical alarms,
+              and subsystem wear reports.
             </div>
             <div class="exp-form">
               <label
                 >Report
                 <select id="expHealthReportSel" class="sel" title="Select which health assessment report to export.">
-                  <option value="inverter" selected>Whole Inverter (7-Sheet)</option>
-                  <option value="igbt">IGBT Modules Fleet</option>
-                  <option value="contactor">AC Contactor (K1) Fleet</option>
+                  <option value="inverter" selected>Inverter Health</option>
+                  <option value="igbt">IGBT Modules</option>
+                  <option value="contactor">AC Contactor (K1)</option>
                 </select>
               </label>
               <label
                 >Window
-                <select id="expHealthWindowSel" class="sel" title="History window (All History utilizes hot DB and all monthly archive shards).">
+                <select id="expHealthWindowSel" class="sel" title="History window (All History includes hot DB and all monthly archive shards).">
                   <option value="all" selected>All History</option>
                   <option value="365">Last 365 Days</option>
                   <option value="180">Last 180 Days</option>
@@ -1027,6 +1027,9 @@
                 title="Download the selected Inverter Health report."
               >
                 <span class="mdi mdi-download-outline" aria-hidden="true"></span><span>Export</span>
+              </button>
+              <button id="btnCancelInverterHealthExport" class="btn btn-outline exp-cancel-btn" type="button" disabled title="Cancel the health export in progress.">
+                <span class="mdi mdi-close-circle-outline" aria-hidden="true"></span><span>Cancel</span>
               </button>
             </div>
             <div class="exp-result" id="expIgbtFleetResult"></div>
@@ -1248,14 +1251,14 @@
         <div id="plantCapPageContainer" class="plant-cap-page-container"></div>
       </section>
 
-      <!-- --- PAGE: ASSET HEALTH (Whole Inverter + IGBT + AC Contactor) ----------- -->
+      <!-- --- PAGE: ASSET HEALTH (Inverter Health + IGBT + AC Contactor) ---------- -->
       <section id="page-igbt-health" class="page">
-        <!-- Subsystem tabs — Whole-Inverter Overview (default) + IGBT + AC Contactor -->
+        <!-- Subsystem tabs — Inverter Health (default) + IGBT + AC Contactor -->
         <div class="pe-tabs" id="peSubsystemTabs" role="tablist" aria-label="Asset health subsystem">
           <button class="pe-tab" data-pe-tab="inverter" data-selected="true" role="tab" aria-selected="true"
-                  title="Whole-inverter health &amp; future-proofing across all 6 hardware pillars: IGBT stages, AC switchgear/K1, cooling/derating, DC insulation/yield, control/commboard, and stage capacity.">
+                  title="Overall inverter health across all 6 hardware pillars: IGBT stages, AC switchgear/K1, cooling, DC insulation/yield, control/commboard, and stage capacity.">
             <span class="mdi mdi-shield-check-outline" aria-hidden="true"></span>
-            <span>Whole Inverter</span>
+            <span>Inverter Health</span>
           </button>
           <button class="pe-tab" data-pe-tab="igbt" data-selected="false" role="tab" aria-selected="false"
                   title="IGBT module aging — thermal trips, FRAMA branch faults, PI controller saturation, phase-current imbalance, year-over-year thermal drift.">
@@ -1319,7 +1322,7 @@
         </div>
 
         <div class="igbt-page-body">
-          <!-- Whole-Inverter Holistic Health & Future-Proofing (default tab) -->
+          <!-- Inverter Health Overview (default tab) -->
           <div class="igbt-fleet-grid-wrapper pe-tab-pane" data-pe-pane="inverter">
             <div id="invHealthKpiStrip" class="inv-health-kpi-strip"></div>
             <div id="inverterHealthGrid" class="inv-health-fleet-grid"></div>
@@ -3743,7 +3746,7 @@ Hover any pill in the column for the row-specific explanation.">Anchor</th>
 
     <script src="js/jsmpeg.min.js"></script>
     <script src="/vendor/hls.min.js"></script>
-    <script src="js/app.js?v=2.1.33"></script>
+    <script src="js/app.js?v=2.1.34"></script>
 
     <!-- Cap Schedule Form Modal -->
     <div id="capScheduleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="capScheduleFormTitle">

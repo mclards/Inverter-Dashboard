@@ -23,7 +23,15 @@ Provide plant engineers and operators with an immediate, whole-inverter health v
   `0x0004` Current Control Fault, `0x0008` DSP Watchdog Reset, `0x0010` RMS Overcurrent, `0x0020` Overtemperature (`>80 °C`), `0x0040` ADC/Sync Error, `0x0080` Instantaneous Overcurrent, `0x0100` AC Protection Fault, `0x0200` DC Protection Fault, `0x0400` Insulation/Ground Fault, `0x0800` Contactor Fault (K1), `0x4000` DC Overvoltage (`>1000 Vdc`).
 - **Explicitly Excluded Non-Critical Alarm Bits (`0xB003` — 5 bits):**
   `0x0001` Frequency Alarm (external grid), `0x0002` Voltage Alarm (external grid), `0x1000` Manual Shutdown (info/operator), `0x2000` Configuration Change (info), `0x8000` DC Undervoltage / Low Power (normal sunrise/sunset/cloud irradiance).
-- **Noise & Glitch Protection:** Frames with `popcount16(alarm_value) > 8` (e.g., `0xFFFF` comm reset glitch) are discarded; per-bit 15-minute flap deduplication collapses burst repeats into distinct episodes; live un-cleared critical alarms (`cleared_ts IS NULL`) bypass historical window cutoffs.
+- **Noise, Glitch & Field Operational Artifact Protection (Model v2):**
+  - Frames with `popcount16(alarm_value) > 8` (e.g., `0xFFFF` comm reset glitch) are discarded; per-bit 15-minute flap deduplication collapses burst repeats into distinct episodes; live un-cleared critical alarms (`cleared_ts IS NULL`) bypass cutoffs and artifact filters.
+  - **External grid-coupled AC Protection (`0x0101`/`0x0102`/`0x0103`/`0x1103`)**: bit 8 paired with grid Freq/Vac (`0x0001`/`0x0002`) is stripped as an external grid follow-on (per `server/alarms.js`).
+  - **Operator manual-shutdown breaker isolation (`0x1100`/`0x1200`/`0x1008`/`0x1040`)**: `0x1000` paired only with isolation/boot bits (and zero hard-fault bits) is excluded as intentional maintenance/E-stop opening.
+  - **Sunrise/sunset/midnight DSP wake-up & sleep transients (`0x2240`, off-sun `< 06:30` / `>= 17:00` Manila `< 30s` cleared boot blips, off-sun standalone `0x0040`)**: excluded so daily solar startup/shutdown never masks real daytime hardware faults.
+  - **Plant-wide simultaneous grid trips**: `buildPlantWideEventBuckets` flags 60-second buckets where `>= 5` distinct inverters simultaneously trigger non-hard-fault bits so utility/feeder trips do not penalize individual inverters.
+  - **Hard-fault guarantee**: `0x0004`, `0x0010`, `0x0020`, `0x0080`, `0x0400`, `0x0800`, `0x4000` and live un-cleared alarms are **never** excluded by wake-up, manual-stop, or plant-wide rules.
+  - **Long-window rate normalization (`> 90` days)**: `180d`, `365d`, and `All History` normalize scoring rates to a 90-day equivalent so chronic vs. occasional inverters stay clearly separated while full raw historical episode counts are preserved in the UI and `.xlsx` reports.
+  - **Automatic one-time snapshot calibration rebuild**: `backfillInverterHealthHistory` tracks `inverter_health_model_version` (`"2"`) in `settings` and rebuilds historical snapshots once when calibration advances.
 - **Stop-Reason Motives (`0..30`):** All 22 hardware-fault motives are mapped across pillars; all 9 normal/grid/informational motives (`0, 2, 3, 9, 10, 11, 12, 15, 19`) are excluded.
 
 ## 4. Six Physical Pillars & Scoring Rules
@@ -61,7 +69,7 @@ Provide plant engineers and operators with an immediate, whole-inverter health v
 - **HTML tag balance:** Tag diff verified balanced (`+2/-2` `<label>` delta vs `HEAD`; all structural tags matched).
 - **Runtime config validation:** `C:\ProgramData\Inverter-Dashboard\db\ipconfig.json` validated as valid JSON with all 4 required scalar maps (`inverters`, `poll_interval`, `units`, `losses`) and 27 inverters.
 - **Automated Tests:**
-  - `server/tests/inverterHealthCore.test.js`: **13/13 passed** (alarm/stop partitions, non-critical exclusion, glitch rejection, 15-min flap dedup, live alarm retention, Day-1 peer analytics, worst-pillar dominance, veto floors, legacy Boa commboard info, missing bays, offline/silent handling, 7-day trend velocity).
+  - `server/tests/inverterHealthCore.test.js`: **15/15 passed** (alarm/stop partitions, non-critical exclusion, glitch rejection, field operational artifact filters for sunrise `0x2240` / manual isolation / `0x0103` / plant-wide grid events, `>90d` rate normalization, 15-min flap dedup, live alarm retention, Day-1 peer analytics, worst-pillar dominance, veto floors, legacy Boa commboard info, missing bays, offline/silent handling, 7-day trend velocity).
   - `server/tests/inverterHealthService.test.js`: **6/6 passed** (hot + monthly archive shard merging, idempotent backfill, maintenance baseline reset & rollback, CSV export, round-trip ExcelJS verification of all 4 `.xlsx` workbooks including formula-injection neutralization).
   - Full Node smoke suite (`node scripts/smoke-all.js --skip-python --no-rebuild`): **123/123 passed** (0 failures, 0 regressions).
 - **Deployment / Activation Note:** A gateway/desktop restart (and Linux appliance production update via `LINUX-INSTALL-UPDATE-GUIDE.md` when ready to push) is required for live running servers to pick up the new routes, startup backfill, and updated frontend assets.

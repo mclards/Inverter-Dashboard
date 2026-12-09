@@ -44,8 +44,19 @@ const NON_CRITICAL_ALARM_MASK = 0xB003; // (1<<0)|(1<<1)|(1<<12)|(1<<13)|(1<<15)
 // All 11 hardware-fault and critical alarm bits INCLUDED in health assessment:
 //   0x4FFC = bits {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14}
 const CRITICAL_HEALTH_ALARM_MASK = 0x4FFC;
+// Hard-fault bits that are ALWAYS hardware faults regardless of time-of-day,
+// manual stop co-occurrence, or fleet-wide grid events:
+//   bit 2 (0x0004 CurrCtrl), bit 4 (0x0010 RMS OC), bit 5 (0x0020 Overtemp),
+//   bit 7 (0x0080 Inst OC), bit 10 (0x0400 Insul/Ground), bit 11 (0x0800 K1),
+//   bit 14 (0x4000 DC Overvoltage)
+const HARD_FAULT_ALARM_MASK = 0x4C94;
+// Bits susceptible to normal DSP sunrise/sunset wake-up, manual breaker opening,
+// or external utility grid blackout: bit 3 (WD), bit 6 (ADC), bit 8 (AC Prot), bit 9 (DC Prot)
+const ARTIFACT_SUSCEPTIBLE_MASK = 0x0348;
+const WAKEUP_INIT_BITS_MASK = 0x0248; // bits 3, 6, 9 (Watchdog, ADC/Sync, DC bus init)
 const MAX_PLAUSIBLE_ALARM_BITS = 8; // >8 bits simultaneously = comm reset glitch (0xFFFF)
 const DEFAULT_ALARM_FLAP_SPACING_MS = 15 * 60 * 1000; // 15 min per-bit flap dedup
+const PLANT_WIDE_GRID_MIN_INVERTERS = 5; // >=5 distinct inverters in +-60s = external grid event
 
 const HEALTH_ALARM_CATALOG = Object.freeze([
   Object.freeze({
@@ -287,17 +298,144 @@ function commboardGenerationForInverter(inv) {
 // ─── 1. Comprehensive Critical Alarm Classifier ──────────────────────────────
 
 /**
+ * buildPlantWideEventBuckets(allAlarmRows) → Set<number>
+ *
+ * Identifies 60-second time buckets where >= 5 distinct inverters alarmed
+ * simultaneously (external utility grid disturbance / substation feeder trip),
+ * so external grid blackouts do not penalize individual inverter hardware health.
+ */
+function buildPlantWideEventBuckets(allAlarmRows) {
+  const wideBuckets = new Set();
+  if (!Array.isArray(allAlarmRows) || allAlarmRows.length === 0) return wideBuckets;
+
+  const invsByBucket = new Map();
+  for (const row of allAlarmRows) {
+    const ts = Number(row?.ts || 0);
+    const inv = Number(row?.inverter || 0);
+    if (!Number.isFinite(ts) || ts <= 0 || inv <= 0) continue;
+    const b = Math.floor(ts / 60000);
+    let set = invsByBucket.get(b);
+    if (!set) {
+      set = new Set();
+      invsByBucket.set(b, set);
+    }
+    set.add(inv);
+  }
+
+  for (const [b, set] of invsByBucket) {
+    if (set.size >= PLANT_WIDE_GRID_MIN_INVERTERS) {
+      wideBuckets.add(b);
+      continue;
+    }
+    // Check adjacent +-60s window for cascading feeder trips
+    const combined = new Set(set);
+    const prev = invsByBucket.get(b - 1);
+    const next = invsByBucket.get(b + 1);
+    if (prev) for (const inv of prev) combined.add(inv);
+    if (next) for (const inv of next) combined.add(inv);
+    if (combined.size >= PLANT_WIDE_GRID_MIN_INVERTERS) wideBuckets.add(b);
+  }
+  return wideBuckets;
+}
+
+/**
+ * filterHardwareAlarmRow(row, opts) → { accepted, criticalBits, skipReason }
+ *
+ * Separates genuine inverter hardware-fault / critical alarm bits (0x4FFC)
+ * from the 5 non-critical bits (0xB003), comm-glitch bitmasks (>8 bits),
+ * and proven field operational artifacts (sunrise/sunset DSP wake-up 0x2240,
+ * operator manual-stop breaker isolation 0x1100/0x1200, grid-coupled 0x0103,
+ * and plant-wide >=5-inverter grid outages).
+ *
+ * Hard-fault bits (0x0004, 0x0010, 0x0020, 0x0080, 0x0400, 0x0800, 0x4000)
+ * and live un-cleared alarms (cleared_ts == null) are NEVER filtered out by
+ * wake-up, manual-stop, or plant-wide rules.
+ */
+function filterHardwareAlarmRow(row, opts = {}) {
+  const rawVal = Number(row?.alarm_value);
+  if (!Number.isFinite(rawVal) || rawVal === 0) {
+    return { accepted: false, criticalBits: 0, skipReason: "zero" };
+  }
+  const low16 = rawVal & 0xFFFF;
+  if (_popcount16(low16) > MAX_PLAUSIBLE_ALARM_BITS) {
+    return { accepted: false, criticalBits: 0, skipReason: "glitch" };
+  }
+
+  let effBits = low16 & CRITICAL_HEALTH_ALARM_MASK;
+  if (effBits === 0) {
+    return {
+      accepted: false,
+      criticalBits: 0,
+      skipReason: (low16 & NON_CRITICAL_ALARM_MASK) !== 0 ? "non_critical" : "zero",
+    };
+  }
+
+  const ts = Number(row?.ts || 0);
+  const isLive = row?.cleared_ts == null;
+  const durSec = !isLive && Number.isFinite(Number(row.cleared_ts))
+    ? Math.max(0, (Number(row.cleared_ts) - ts) / 1000)
+    : Infinity;
+
+  // Rule A: Strip grid-coupled AC Protection (bit 8 paired with bit 0 Freq or bit 1 Vac, e.g. 0x0103/0x1103)
+  if ((effBits & 0x0100) !== 0 && (low16 & 0x0003) !== 0 && !isLive) {
+    effBits &= ~0x0100;
+    if (effBits === 0) {
+      return { accepted: false, criticalBits: 0, skipReason: "grid_coupled_ac" };
+    }
+  }
+
+  const hasHardFault = (effBits & HARD_FAULT_ALARM_MASK) !== 0;
+
+  if (!isLive && !hasHardFault) {
+    // Rule B: Operator manual-shutdown breaker isolation (0x1000 paired ONLY with AC/DC/ADC/WD, e.g. 0x1100/0x1200)
+    if ((low16 & 0x1000) !== 0 && (effBits & ~ARTIFACT_SUSCEPTIBLE_MASK) === 0) {
+      return { accepted: false, criticalBits: 0, skipReason: "manual_stop_isolation" };
+    }
+
+    // Rule C: Sunrise / Sunset / Midnight DSP wake-up & sleep initialization artifacts
+    //   C1: 0x2000 (Config/Init) paired ONLY with {DC Prot, ADC/Sync, Watchdog} (e.g. 0x2240 daily wake-up)
+    if ((low16 & 0x2000) !== 0 && (effBits & ~WAKEUP_INIT_BITS_MASK) === 0) {
+      return { accepted: false, criticalBits: 0, skipReason: "wakeup_boot_transient" };
+    }
+    //   C2: Off-sun Manila hours (< 06:30 or >= 17:00 UTC+8) short cleared boot/sleep transient (<30s)
+    //       or off-sun standalone 0x0040 (midnight/sleep ADC sync)
+    if (ts > 0) {
+      const manila = new Date(ts + 8 * 3600 * 1000);
+      const minsOfDay = manila.getUTCHours() * 60 + manila.getUTCMinutes();
+      const isOffSun = minsOfDay < (6 * 60 + 30) || minsOfDay >= (17 * 60);
+      if (isOffSun && ((durSec < 30 && (effBits & ~ARTIFACT_SUSCEPTIBLE_MASK) === 0) || effBits === 0x0040)) {
+        return { accepted: false, criticalBits: 0, skipReason: "wakeup_boot_transient" };
+      }
+    }
+
+    // Rule D: Fleet-wide simultaneous external grid event (>=5 distinct inverters within +-60s)
+    const wideBuckets = opts.plantWideBuckets;
+    if (wideBuckets && typeof wideBuckets.has === "function" && ts > 0) {
+      const b = Math.floor(ts / 60000);
+      if (wideBuckets.has(b)) {
+        return { accepted: false, criticalBits: 0, skipReason: "plant_wide_grid" };
+      }
+    }
+  }
+
+  return { accepted: true, criticalBits: effBits, skipReason: null };
+}
+
+/**
  * classifyCriticalAlarms(alarmRows, opts) → summary
  *
  * Processes all alarm rows for a node or inverter within a rolling window,
- * strictly EXCLUDING the 5 non-critical alarm bits (0xB003) and comm-glitch
- * frames (>8 bits set), while counting and attributing ALL 11 hardware-fault
- * and critical alarm bits (0x4FFC) with per-bit flap deduplication.
+ * strictly EXCLUDING the 5 non-critical alarm bits (0xB003), comm-glitch
+ * frames (>8 bits set), and verified operational artifacts (sunrise/sunset
+ * DSP wake-up, manual breaker isolation, grid-coupled 0x0103, and plant-wide
+ * grid trips), while counting ALL 11 genuine hardware-fault & critical alarm
+ * bits (0x4FFC) with 15-min per-bit flap deduplication.
  *
  * @param {Array<{ts:number, cleared_ts?:number|null, alarm_value:number, unit?:number}>} alarmRows
  * @param {Object} [opts]
- * @param {number} [opts.flapSpacingMs=900000]  15-min per-bit flap dedup
- * @param {number} [opts.cutoffMs=0]            ignore rows with ts < cutoffMs unless still live
+ * @param {number} [opts.flapSpacingMs=900000]   15-min per-bit flap dedup
+ * @param {number} [opts.cutoffMs=0]             ignore rows with ts < cutoffMs unless still live
+ * @param {Set<number>} [opts.plantWideBuckets]  60s buckets with >=5 simultaneous inverters
  */
 function classifyCriticalAlarms(alarmRows, opts = {}) {
   const flapSpacingMs = opts.flapSpacingMs == null
@@ -323,30 +461,41 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
 
   let nonCriticalSkipped = 0;
   let glitchSkipped = 0;
+  let artifactSkipped = 0;
+  const skippedByReason = {
+    non_critical: 0,
+    glitch: 0,
+    grid_coupled_ac: 0,
+    manual_stop_isolation: 0,
+    wakeup_boot_transient: 0,
+    plant_wide_grid: 0,
+  };
 
   if (Array.isArray(alarmRows) && alarmRows.length > 0) {
     // Sort chronologically ascending so per-bit flap dedup is deterministic
     const sorted = [...alarmRows].sort((a, b) => Number(a?.ts || 0) - Number(b?.ts || 0));
 
     for (const row of sorted) {
-      const rawVal = Number(row?.alarm_value);
-      if (!Number.isFinite(rawVal) || rawVal === 0) continue;
-      const low16 = rawVal & 0xFFFF;
-      if (_popcount16(low16) > MAX_PLAUSIBLE_ALARM_BITS) {
-        glitchSkipped++;
-        continue;
-      }
-
-      const criticalBits = low16 & CRITICAL_HEALTH_ALARM_MASK;
-      if (criticalBits === 0) {
-        if ((low16 & NON_CRITICAL_ALARM_MASK) !== 0) nonCriticalSkipped++;
-        continue;
-      }
-
       const ts = Number(row?.ts || 0);
       const isLive = row?.cleared_ts == null;
       if (!isLive && cutoffMs > 0 && ts < cutoffMs) continue;
 
+      const verdict = filterHardwareAlarmRow(row, opts);
+      if (!verdict.accepted) {
+        if (verdict.skipReason === "glitch") {
+          glitchSkipped++;
+          skippedByReason.glitch++;
+        } else if (verdict.skipReason === "non_critical") {
+          nonCriticalSkipped++;
+          skippedByReason.non_critical++;
+        } else if (verdict.skipReason && skippedByReason[verdict.skipReason] != null) {
+          artifactSkipped++;
+          skippedByReason[verdict.skipReason]++;
+        }
+        continue;
+      }
+
+      const criticalBits = verdict.criticalBits;
       for (const spec of HEALTH_ALARM_CATALOG) {
         if ((criticalBits & spec.mask) === 0) continue;
         const entry = byBit[spec.bit];
@@ -401,6 +550,8 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
     live_critical_labels: liveLabels,
     non_critical_skipped: nonCriticalSkipped,
     glitch_skipped: glitchSkipped,
+    artifact_skipped: artifactSkipped,
+    skipped_by_reason: skippedByReason,
     by_bit: byBit,
     active_alarms: activeSpecs,
   };
@@ -737,6 +888,12 @@ function computeInverterHealth(inputs = {}) {
   const plantGeneratingNow = Boolean(inputs.plant_generating_now);
   const ratedKw = Number(inputs.rated_kw_per_node) > 0 ? Number(inputs.rated_kw_per_node) : DEFAULT_RATED_KW_PER_NODE;
   const now = Number.isFinite(Number(inputs.now)) ? Number(inputs.now) : Date.now();
+  // Normalize long-horizon windows (>90d, e.g. 180d/365d/All History) to a
+  // 90-day-equivalent fault rate so chronic vs occasional inverters stay cleanly
+  // separated instead of saturating all inverters at 100.
+  const effectiveWindowDays = Math.max(7, Number(inputs.effective_window_days) || 90);
+  const rateScale = effectiveWindowDays > 90 ? (90 / effectiveWindowDays) : 1;
+  const normRate = (n) => (Number(n) || 0) * rateScale;
 
   const nodeMap = new Map();
   for (const n of nodeInputs) {
@@ -850,12 +1007,12 @@ function computeInverterHealth(inputs = {}) {
     const bit7 = alarms.by_bit[7]?.episodes || 0;
     const bit14 = alarms.by_bit[14]?.episodes || 0;
 
-    // Include ALL IGBT hardware fault alarms & extra stop motives
+    // Include ALL IGBT hardware fault alarms & extra stop motives (rate-normalized for >90d windows)
     const igbtAlarmBoost =
-      Math.min(45, bit7 * 22 + Number(stops.iac_inst || 0) * 25) +
-      Math.min(35, bit4 * 12 + Number(stops.iac_rms || 0) * 15) +
-      Math.min(25, bit2 * 10) +
-      Math.min(30, bit14 * 18);
+      Math.min(45, normRate(bit7) * 20 + normRate(stops.iac_inst) * 22) +
+      Math.min(35, normRate(bit4) * 12 + normRate(stops.iac_rms) * 14) +
+      Math.min(25, normRate(bit2) * 8) +
+      Math.min(30, normRate(bit14) * 16);
     igbtRisk = _clamp(Math.max(igbtRisk, igbtRisk + igbtAlarmBoost * 0.45));
 
     // Single-factor Watch/Urgent promotion rules (fixes the imbalance <=20 ceiling!)
@@ -945,9 +1102,11 @@ function computeInverterHealth(inputs = {}) {
     const bit8 = alarms.by_bit[8]?.episodes || 0; // AC Protection Fault (critical)
     const varistorStops = Number(stops.varistors || 0);
     if (bit8 > 0) {
-      acRisk = _clamp(Math.max(acRisk + Math.min(40, bit8 * 20), bit8 >= 2 ? 62 : 35));
+      const bit8Rate = normRate(bit8);
+      const acProtScore = _clamp(bit8Rate * 14);
+      acRisk = _clamp(Math.max(acRisk + Math.min(35, bit8Rate * 12), acProtScore, bit8Rate >= 3 ? 55 : bit8Rate >= 1 ? 26 : 15));
       findings.push(_finding(
-        bit8 >= 2 ? "degraded" : "watch", "ac_switchgear", slave,
+        bit8Rate >= 5 ? "urgent" : bit8Rate >= 2 ? "degraded" : "watch", "ac_switchgear", slave,
         `N${slave} AC Protection Fault (0x0100 ×${bit8})`,
         "Inspect RVAC surge arresters (check red flag), FAC phase fuses, and Q2/Q4 breakers (TrinPM10).",
         "RVAC SPD / FAC fuses",
@@ -1008,7 +1167,7 @@ function computeInverterHealth(inputs = {}) {
     const tempIntPeerScore = _remap(peerIntDt, 2.5, 10.0);
     const tempIntScore = Math.max(tempIntAbsScore, tempIntPeerScore);
     const derateScore = _remap(derateMin, 10, 180);                // 30m → 12, 60m → 29, 180m → 100
-    const tripScore = _clamp(Math.max(thermalStops * 28, bit5 * 25));
+    const tripScore = _clamp(Math.max(normRate(thermalStops) * 24, normRate(bit5) * 20));
 
     let coolRisk = _clamp(
       Math.max(
@@ -1073,9 +1232,12 @@ function computeInverterHealth(inputs = {}) {
 
     const bit9 = alarms.by_bit[9]?.episodes || 0;   // DC Protection Fault
     const bit10 = alarms.by_bit[10]?.episodes || 0; // Insulation / Ground Fault
+    const bit9Rate = normRate(bit9);
+    const bit10Rate = normRate(bit10);
+    const bit14Rate = normRate(bit14);
     const dcAlarmScore = _clamp(
-      bit10 * 40 + bit9 * 35 + bit14 * 35 +
-      Number(stops.aisl_dc || 0) * 40 + Number(stops.fus_dc || 0) * 55 + Number(stops.vin || 0) * 35,
+      bit10Rate * 38 + Math.min(82, bit9Rate * 8.5) + bit14Rate * 28 +
+      normRate(stops.aisl_dc) * 38 + normRate(stops.fus_dc) * 45 + normRate(stops.vin) * 30,
     );
 
     let dcRisk = _clamp(
@@ -1090,10 +1252,11 @@ function computeInverterHealth(inputs = {}) {
 
     if (bit10 > 0 || Number(stops.aisl_dc || 0) > 0) {
       const cnt = Math.max(bit10, Number(stops.aisl_dc || 0));
-      dcRisk = Math.max(dcRisk, cnt >= 2 ? 78 : 52);
-      if (cnt >= 2) hardVetoFloor = Math.max(hardVetoFloor, 75);
+      const cntRate = Math.max(bit10Rate, normRate(stops.aisl_dc));
+      dcRisk = Math.max(dcRisk, cntRate >= 2 ? 78 : 52);
+      if (cntRate >= 2) hardVetoFloor = Math.max(hardVetoFloor, 75);
       findings.push(_finding(
-        cnt >= 2 ? "urgent" : "degraded", "dc_insulation", slave,
+        cntRate >= 2 ? "urgent" : "degraded", "dc_insulation", slave,
         `N${slave} DC Insulation / Ground Fault (0x0400 ×${cnt})`,
         "Isolate DC strings and megger-test PV cabling/combiner boxes for ground leakage.",
         "DC string cabling / Connectors",
@@ -1108,7 +1271,7 @@ function computeInverterHealth(inputs = {}) {
       ));
     }
     if (Number(stops.fus_dc || 0) > 0) {
-      dcRisk = Math.max(dcRisk, 62);
+      dcRisk = Math.max(dcRisk, normRate(stops.fus_dc) >= 2 ? 72 : 55);
       findings.push(_finding(
         "degraded", "dc_insulation", slave,
         `N${slave} Blown DC Fuse (MOTIVO_PARO_FUS_DC ×${stops.fus_dc})`,
@@ -1117,9 +1280,9 @@ function computeInverterHealth(inputs = {}) {
       ));
     }
     if (bit9 > 0) {
-      dcRisk = Math.max(dcRisk, bit9 >= 2 ? 65 : 38);
+      dcRisk = Math.max(dcRisk, bit9Rate >= 10 ? 78 : bit9Rate >= 4 ? 54 : bit9Rate >= 1 ? 26 : 16);
       findings.push(_finding(
-        bit9 >= 2 ? "degraded" : "watch", "dc_insulation", slave,
+        bit9Rate >= 10 ? "urgent" : bit9Rate >= 4 ? "degraded" : "watch", "dc_insulation", slave,
         `N${slave} DC Protection Fault (0x0200 ×${bit9})`,
         "Inspect XFDC fuses, RVDC surge arresters, and grounding-kit breaker.",
         "XFDC fuses / RVDC SPD",
@@ -1229,7 +1392,17 @@ function computeInverterHealth(inputs = {}) {
   const cmdFailRatePct = control.command_fail_rate_pct != null ? Number(control.command_fail_rate_pct) : null;
   const cmdTotal = Number(control.command_total_count || 0);
 
-  const dspFaultScore = _clamp(wdAlarmEpisodes * 20 + Math.min(45, adcAlarmEpisodes * 10) + dspStopCount * 22);
+  // Per Slice κ.7 field ruling: standalone 0x0040 (ADC/Sync without DC protection)
+  // is a mild watch indicator capped at 28 so lone ADC blips don't falsely push
+  // healthy inverters to Urgent; genuine Watchdog resets and DSP stops scale cleanly.
+  const wdRate = normRate(wdAlarmEpisodes);
+  const adcRate = normRate(adcAlarmEpisodes);
+  const dspStopRate = normRate(dspStopCount);
+  const dspFaultScore = _clamp(
+    Math.min(85, wdRate * 6.5) +
+    Math.min(28, adcRate * 1.4) +
+    Math.min(85, dspStopRate * 20),
+  );
   const availScore = availPct != null ? _remapInverse(availPct, 98, 55) : 0;
   const rtcScore = _clamp(
     rtcInvalidNodes * 25 +
@@ -1533,6 +1706,8 @@ module.exports = {
   NON_CRITICAL_ALARM_BITS,
   NON_CRITICAL_ALARM_MASK,
   CRITICAL_HEALTH_ALARM_MASK,
+  HARD_FAULT_ALARM_MASK,
+  ARTIFACT_SUSCEPTIBLE_MASK,
   HEALTH_ALARM_CATALOG,
   HEALTH_ALARM_BY_BIT,
   NON_CRITICAL_STOP_MOTIVES,
@@ -1547,6 +1722,8 @@ module.exports = {
   PWR_RED_BIT_HIGH_VDC,
   PWR_RED_BIT_MODBUS_APC,
   // Pure functions
+  buildPlantWideEventBuckets,
+  filterHardwareAlarmRow,
   classifyCriticalAlarms,
   computeFleetPeerMetrics,
   computeInverterHealth,

@@ -31,6 +31,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 365;
 const BACKFILL_MAX_DAYS = 180;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
+const HEALTH_MODEL_VERSION = "2"; // v2: sunrise/manual/grid-wide artifact filtering + >90d rate normalization
 
 const VALID_SUBSYSTEMS = new Set([
   "all",
@@ -480,6 +481,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
 
   // 2. Bulk ARCHIVE-AWARE alarms query (hot DB + all monthly archive shards!)
   const alarmRowsAll = _loadAlarmsArchiveAware(ctx, cutoffMs, now);
+  const plantWideBuckets = inverterHealth.buildPlantWideEventBuckets(alarmRowsAll);
   const alarmsByInvUnit = new Map();
   for (const r of alarmRowsAll) {
     const key = `${Number(r.inverter)}|${Number(r.unit)}`;
@@ -489,6 +491,18 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       alarmsByInvUnit.set(key, list);
     }
     list.push(r);
+  }
+
+  // History coverage & effective window length (for >90d rate normalization)
+  const historyCoverage = getHistoryCoverageSummary(ctx);
+  let effectiveWindowDays = win.windowDays;
+  if (win.allHistory) {
+    const earliestMs = historyCoverage.earliest_date
+      ? Date.parse(`${historyCoverage.earliest_date}T00:00:00Z`)
+      : NaN;
+    effectiveWindowDays = Number.isFinite(earliestMs) && now > earliestMs
+      ? Math.max(90, Math.min(3650, Math.round((now - earliestMs) / 86_400_000)))
+      : 180;
   }
 
   // 3. Bulk ARCHIVE-AWARE critical stop-reason events (std + vendor SCOPE hot & archive)
@@ -636,6 +650,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       const alarmResetCutoff = getResetCutoff(inv, slave, "all", cutoffMs);
       const critAlarmSummary = inverterHealth.classifyCriticalAlarms(rawNodeAlarms, {
         cutoffMs: alarmResetCutoff,
+        plantWideBuckets,
       });
 
       const acCutoff = getResetCutoff(inv, slave, "ac_switchgear", cutoffMs);
@@ -744,6 +759,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       },
       plant_generating_now: plantGeneratingNow,
       rated_kw_per_node: ratedKw,
+      effective_window_days: effectiveWindowDays,
       now,
     });
 
@@ -794,7 +810,8 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     all_history: win.allHistory,
     peer_window_days: PEER_WINDOW_DAYS,
     plant_generating_now: plantGeneratingNow,
-    history_coverage: getHistoryCoverageSummary(ctx),
+    history_coverage: historyCoverage,
+    effective_window_days: effectiveWindowDays,
     inverters,
     summary: {
       total_inverters: inverters.length,
@@ -828,18 +845,13 @@ function computeFleetInverterHealth(ctx, opts = {}) {
   };
 
   if (opts.includeExportEvents) {
-    // Full archive-aware critical alarm list & critical stop list for XLSX workbook
+    // Full archive-aware critical alarm list (filtered to real hardware faults) & critical stops for XLSX
     const exportAlarms = [];
     for (const r of alarmRowsAll) {
+      const verdict = inverterHealth.filterHardwareAlarmRow(r, { plantWideBuckets });
+      if (!verdict.accepted) continue;
       const v = Number(r.alarm_value) & 0xFFFF;
-      const critBits = v & inverterHealth.CRITICAL_HEALTH_ALARM_MASK;
-      if (critBits === 0) continue;
-      // Ignore glitch payloads (>8 bits)
-      let x = v;
-      x = x - ((x >> 1) & 0x5555);
-      x = (x & 0x3333) + ((x >> 2) & 0x3333);
-      const pc = (((x + (x >> 4)) & 0x0F0F) * 0x0101) >> 8 & 0xFF;
-      if (pc > 8) continue;
+      const critBits = verdict.criticalBits;
 
       const labels = [];
       const pillars = new Set();
@@ -878,6 +890,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     };
   }
 
+  if (opts._returnPlantWideBuckets) out._plantWideBuckets = plantWideBuckets;
   return out;
 }
 
@@ -891,18 +904,25 @@ function computeSingleInverterPassport(ctx, inv, opts = {}) {
   const win = parseHealthWindowOption(opts.windowDays);
   const cutoffMs = win.allHistory ? 0 : (now - win.windowDays * 86_400_000);
 
-  const fleet = computeFleetInverterHealth(ctx, { windowDays: opts.windowDays, now, onlyInverter: invNum });
+  const fleet = computeFleetInverterHealth(ctx, {
+    windowDays: opts.windowDays,
+    now,
+    onlyInverter: invNum,
+    _returnPlantWideBuckets: true,
+  });
   const detail = fleet.inverters[0];
   if (!detail) return null;
+  const plantWideBuckets = fleet._plantWideBuckets;
 
-  // Archive-aware critical alarms for this inverter
+  // Archive-aware genuine hardware critical alarms for this inverter
   const rawAlarms = _loadAlarmsArchiveAware(ctx, cutoffMs, now, invNum);
   const recentCriticalAlarms = [];
   for (let i = rawAlarms.length - 1; i >= 0; i--) {
     const r = rawAlarms[i];
+    const verdict = inverterHealth.filterHardwareAlarmRow(r, { plantWideBuckets });
+    if (!verdict.accepted) continue;
     const v = Number(r.alarm_value) & 0xFFFF;
-    const critBits = v & inverterHealth.CRITICAL_HEALTH_ALARM_MASK;
-    if (critBits === 0) continue;
+    const critBits = verdict.criticalBits;
     const labels = [];
     for (const spec of inverterHealth.HEALTH_ALARM_CATALOG) {
       if ((critBits & spec.mask) !== 0) labels.push(`${spec.label} (0x${spec.hex})`);
@@ -991,6 +1011,20 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
   const allDates = [...new Set([...reportDates, ...paramDates])].sort();
   if (allDates.length === 0) return { days_backfilled: 0, rows_inserted: 0 };
 
+  // One-time model calibration rebuild: if `settings` exists and stored
+  // inverter_health_model_version != HEALTH_MODEL_VERSION, clear older
+  // pre-calibration snapshots once so historical trends match the calibrated curve.
+  try {
+    const hasSettings = _safeGet(db, `SELECT name FROM sqlite_master WHERE type='table' AND name='settings'`);
+    if (hasSettings) {
+      const verRow = _safeGet(db, `SELECT value FROM settings WHERE key = 'inverter_health_model_version'`);
+      if (String(verRow?.value || "") !== HEALTH_MODEL_VERSION) {
+        db.prepare(`DELETE FROM inverter_health_snapshot`).run();
+        db.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES ('inverter_health_model_version', ?)`).run(HEALTH_MODEL_VERSION);
+      }
+    }
+  } catch (_) {}
+
   // Find dates that already have at least one snapshot
   const existingRows = _safeAll(db, `SELECT DISTINCT timestamp_ms FROM inverter_health_snapshot`);
   const existingDates = new Set(existingRows.map((r) => _manilaDateDaysAgo(r.timestamp_ms, 0)));
@@ -1005,6 +1039,7 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
   const fullStartMs = _manilaEndOfDayMs(missingDates[0]) - 90 * 86_400_000;
   const fullEndMs = _manilaEndOfDayMs(missingDates[missingDates.length - 1]);
   const allAlarms = _loadAlarmsArchiveAware(ctx, Math.max(0, fullStartMs), fullEndMs);
+  const plantWideBuckets = inverterHealth.buildPlantWideEventBuckets(allAlarms);
   const { byNode: allStopsByNode } = _loadCriticalStopEventsBulk(ctx, Math.max(0, fullStartMs), fullEndMs);
   const allReports = _safeAll(db, `
     SELECT date, inverter, availability_pct FROM daily_report WHERE date >= ? AND date <= ? AND expected_nodes > 0
@@ -1090,7 +1125,10 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
             // Treat alarm as cleared if cleared_ts <= dayEndMs, or historical snapshot non-live
             cleared_ts: a.cleared_ts != null && Number(a.cleared_ts) <= dayEndMs ? a.cleared_ts : dayEndMs,
           }));
-        const critAlarms = inverterHealth.classifyCriticalAlarms(rawAlarms, { cutoffMs: winStartMs });
+        const critAlarms = inverterHealth.classifyCriticalAlarms(rawAlarms, {
+          cutoffMs: winStartMs,
+          plantWideBuckets,
+        });
         const stops = (allStopsByNode.get(`${ip}|${slave}`) || [])
           .filter((e) => e.read_at_ms <= dayEndMs && e.read_at_ms >= winStartMs);
         const stopCounts = _countStopsForNode(stops, {

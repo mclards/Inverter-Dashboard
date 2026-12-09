@@ -88,10 +88,11 @@ test("classifyCriticalAlarms strictly excludes all 5 non-critical bits and glitc
 });
 
 test("classifyCriticalAlarms detects every single one of the 11 critical/fault bits", () => {
-  const t0 = 1_700_000_000_000;
+  // 09:00 AM Manila (01:00 UTC) daytime window so all 11 hardware-fault bits are active daytime events
+  const t0 = Date.UTC(2026, 6, 15, 1, 0, 0);
   const rows = ih.HEALTH_ALARM_CATALOG.map((spec, idx) => ({
-    ts: t0 + idx * 3_600_000,
-    cleared_ts: t0 + idx * 3_600_000 + 60_000,
+    ts: t0 + idx * 20 * 60_000, // 20 min apart within 09:00-12:20 Manila
+    cleared_ts: t0 + idx * 20 * 60_000 + 60_000,
     // Combine each critical bit with non-critical Low DC (0x8000) to confirm selective masking
     alarm_value: spec.mask | 0x8000,
   }));
@@ -102,6 +103,66 @@ test("classifyCriticalAlarms detects every single one of the 11 critical/fault b
   for (const spec of ih.HEALTH_ALARM_CATALOG) {
     assert.strictEqual(res.by_bit[spec.bit].episodes, 1, `Expected 1 episode for bit ${spec.bit}`);
   }
+});
+
+test("classifyCriticalAlarms filters sunrise wake-up, manual breaker isolation, grid-coupled 0x0103, and plant-wide grid events while retaining hard faults", () => {
+  const sunrise534Manila = Date.UTC(2026, 6, 15, 21, 34, 0) - 86_400_000; // 05:34 Manila
+  const midday1100Manila = Date.UTC(2026, 6, 15, 3, 0, 0); // 11:00 Manila
+  const plantWideTime    = Date.UTC(2026, 6, 15, 4, 0, 0); // 12:00 Manila
+
+  // Simulate 6 inverters alarming simultaneously at 12:00 Manila (NGCP utility trip)
+  const wideSample = [1, 2, 3, 4, 5, 6].map((inv) => ({
+    ts: plantWideTime + inv * 1000, cleared_ts: plantWideTime + 15_000, inverter: inv, unit: 1, alarm_value: 0x0100,
+  }));
+  const wideBuckets = ih.buildPlantWideEventBuckets(wideSample);
+
+  const rows = [
+    // Excluded artifacts:
+    { ts: sunrise534Manila,             cleared_ts: sunrise534Manila + 1600,   alarm_value: 0x2240 }, // Sunrise wake-up init
+    { ts: sunrise534Manila + 60_000,    cleared_ts: sunrise534Manila + 62_000, alarm_value: 0x0008 }, // Sunrise watchdog boot
+    { ts: sunrise534Manila + 120_000,   cleared_ts: sunrise534Manila + 123_000,alarm_value: 0x0040 }, // Sunrise ADC sync
+    { ts: midday1100Manila,             cleared_ts: midday1100Manila + 10_000, alarm_value: 0x1100 }, // Operator manual stop + AC breaker open
+    { ts: midday1100Manila + 60_000,    cleared_ts: midday1100Manila + 70_000, alarm_value: 0x1200 }, // Operator manual stop + DC breaker open
+    { ts: midday1100Manila + 120_000,   cleared_ts: midday1100Manila + 125_000,alarm_value: 0x0103 }, // External grid Freq+Vac+AC Prot
+    { ts: plantWideTime,                cleared_ts: plantWideTime + 15_000,    alarm_value: 0x0100 }, // Simultaneous 6-inverter grid trip
+    // Retained genuine hardware faults:
+    { ts: sunrise534Manila + 180_000,   cleared_ts: sunrise534Manila + 182_000,alarm_value: 0x0400 }, // Hard fault: Insulation (NEVER skipped at sunrise!)
+    { ts: midday1100Manila + 180_000,   cleared_ts: midday1100Manila + 200_000,alarm_value: 0x1210 }, // Hard fault: RMS OC + DC Prot even with manual stop
+    { ts: midday1100Manila + 240_000,   cleared_ts: midday1100Manila + 260_000,alarm_value: 0x0240 }, // Genuine daytime DC Substrate Breach
+  ];
+
+  const res = ih.classifyCriticalAlarms(rows, { plantWideBuckets: wideBuckets });
+  assert.strictEqual(res.artifact_skipped, 7, `Expected 7 artifacts skipped, got ${res.artifact_skipped}`);
+  assert.strictEqual(res.by_bit[10].episodes, 1, "Insulation hard fault must be retained even at sunrise");
+  assert.strictEqual(res.by_bit[4].episodes, 1, "RMS Overcurrent hard fault must be retained");
+  assert.strictEqual(res.by_bit[9].episodes, 1, "Daytime 0x0240 + 0x1210 DC Prot within 15m dedups to 1 episode");
+  assert.strictEqual(res.by_bit[6].episodes, 1, "Daytime 0x0240 ADC/Sync must be retained");
+  assert.strictEqual(res.by_bit[8].episodes, 0, "Grid-coupled, manual-stop, and plant-wide 0x0100 must be excluded");
+});
+
+test("Long-window rate normalization (>90d) prevents All History from saturating occasional faults", () => {
+  const now = Date.UTC(2026, 6, 15, 4, 0, 0);
+  const mkNodeWithDcProt = (count) => {
+    const n = makeHealthyNode(1, now);
+    const alarmRows = Array.from({ length: count }, (_, i) => ({
+      ts: now - (i + 1) * 86_400_000,
+      cleared_ts: now - (i + 1) * 86_400_000 + 30_000,
+      alarm_value: 0x0200,
+    }));
+    n.critical_alarms = ih.classifyCriticalAlarms(alarmRows);
+    return n;
+  };
+  const r90 = ih.computeInverterHealth({
+    inverter: 2, ip: "192.168.1.102", configured_slaves: [1, 2, 3, 4],
+    nodes: [mkNodeWithDcProt(6), makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    effective_window_days: 90, now,
+  });
+  const r360 = ih.computeInverterHealth({
+    inverter: 2, ip: "192.168.1.102", configured_slaves: [1, 2, 3, 4],
+    nodes: [mkNodeWithDcProt(6), makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    effective_window_days: 360, now,
+  });
+  assert.ok(r90.risk_score > r360.risk_score, `6 faults in 90d (${r90.risk_score}) must outrank 6 faults spread over 360d (${r360.risk_score})`);
 });
 
 test("classifyCriticalAlarms applies 15-min per-bit flap dedup and retains live alarms across cutoff", () => {

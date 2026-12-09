@@ -15391,10 +15391,17 @@ async function sendSelectedNodes(val) {
 function filterInverters() {
   const v = $("invFilter").value;
   document.querySelectorAll(".inv-card").forEach((c) => {
-    c.style.display = v === "all" || c.id === `inv-card-${v}` ? "" : "none";
+    if (v === "all") {
+      c.style.display = "";
+    } else if (v === "degraded") {
+      const t = c.dataset.healthTier || "";
+      c.style.display = (t === "watch" || t === "aging" || t === "eol") ? "" : "none";
+    } else {
+      c.style.display = c.id === `inv-card-${v}` ? "" : "none";
+    }
   });
   scheduleInverterCardsUpdate(true);
-  if (v === "all") {
+  if (v === "all" || v === "degraded") {
     clearInverterDetail();
   } else {
     loadInverterDetail(Number(v));
@@ -15721,7 +15728,10 @@ function buildSelects() {
     const el = $(id);
     if (!el) return;
     const prev = el.value;
-    el.innerHTML = allOpt + opts;
+    const extraOpt = id === "invFilter"
+      ? '<option value="degraded">Degraded / Watch Only</option>'
+      : "";
+    el.innerHTML = allOpt + extraOpt + opts;
     if (prev && el.querySelector(`option[value="${prev}"]`)) el.value = prev;
   });
 
@@ -29546,6 +29556,9 @@ async function init() {
 
     // Refresh alarm badge every 30s
     State.alarmBadgeTimer = setInterval(refreshAlarmBadge, 30000);
+    // Refresh subtle whole-inverter degradation badges on main Inverter cards
+    setTimeout(() => { refreshInverterCardHealthBadges().catch(() => {}); }, 2500);
+    State.invHealthBadgeTimer = setInterval(() => { refreshInverterCardHealthBadges().catch(() => {}); }, 5 * 60 * 1000);
 
     prefetchAllTabs({
       delayMs: 0,
@@ -29570,54 +29583,114 @@ const IGBT_WINDOW_DAYS_MAX = 365;
 const IGBT_WINDOW_DAYS_DEFAULT = 90;
 
 function getIgbtWindowDays() {
+  const preset = $("invHealthWindowPreset");
+  if (preset && preset.value) {
+    if (preset.value === "all") return 365;
+    const n = Number(preset.value);
+    if (Number.isFinite(n)) return Math.min(IGBT_WINDOW_DAYS_MAX, Math.max(IGBT_WINDOW_DAYS_MIN, Math.floor(n)));
+  }
   const el = $("igbtWindowDaysInput");
   const raw = Number(el?.value);
   if (!Number.isFinite(raw)) return IGBT_WINDOW_DAYS_DEFAULT;
   return Math.min(IGBT_WINDOW_DAYS_MAX, Math.max(IGBT_WINDOW_DAYS_MIN, Math.floor(raw)));
 }
 
-// v2.11.x Slice κ — which subsystem tab the user is viewing.
-// "igbt" (default) | "contactor". Persisted in-memory only; resets on reload.
-let _peActiveTab = "igbt";
+function getInverterHealthWindowParam() {
+  const preset = $("invHealthWindowPreset");
+  if (preset && preset.value) return preset.value;
+  return String(getIgbtWindowDays());
+}
+
+// Active subsystem tab inside Asset Health:
+// "inverter" (Whole Inverter, default) | "igbt" | "contactor"
+let _peActiveTab = "inverter";
+let _invHealthFleetCache = null;
+let _invPassportChart = null;
 function getActivePeTab() { return _peActiveTab; }
 
-function initIgbtHealthPage() {
-  // Re-sync JS tab state with the HTML default on every page entry. The
-  // markup always shows the IGBT tab selected by default; if the operator
-  // had previously been on Contactor, navigated away, and came back, the
-  // module-level _peActiveTab would still say "contactor" while the visual
-  // resets to "igbt" — the next fetch would target the wrong subsystem.
-  _peActiveTab = "igbt";
+function initIgbtHealthPage(opts = {}) {
+  const targetTab = (opts?.tab === "igbt" || opts?.tab === "contactor" || opts?.tab === "inverter")
+    ? opts.tab
+    : "inverter";
+  _peActiveTab = targetTab;
   document.querySelectorAll("#peSubsystemTabs .pe-tab").forEach((b) => {
-    const sel = b.dataset.peTab === "igbt";
+    const sel = b.dataset.peTab === targetTab;
     b.setAttribute("data-selected", sel ? "true" : "false");
     b.setAttribute("aria-selected", sel ? "true" : "false");
   });
   document.querySelectorAll("#page-igbt-health .pe-tab-pane").forEach((p) => {
-    const sel = p.getAttribute("data-pe-pane") === "igbt";
+    const sel = p.getAttribute("data-pe-pane") === targetTab;
     if (sel) p.removeAttribute("hidden");
     else p.setAttribute("hidden", "");
   });
+  const sortWrap = $("invHealthSortWrap");
+  if (sortWrap) sortWrap.style.display = targetTab === "inverter" ? "" : "none";
 
-  // Initialize tier filter chips
   attachTierFilterListeners();
-  // Initialize action buttons
   attachRefreshListeners();
   attachWindowDaysListener();
   attachExportListeners();
-  // Initialize subsystem tab switching (IGBT ↔ AC Contactor)
   attachPeTabListeners();
-  // Single delegated close listener for the shared drilldown panel.
-  // Replaces the two per-render bindings that raced on dataset.bound.
   attachPeDrilldownCloseListener();
-  // Render empty-state immediately so the table isn't a blank rectangle while loading
+  attachInverterHealthControls();
+
   renderIgbtFleetGrid([]);
   renderContactorFleetGrid([]);
-  // Load and render the fleet data for the default tab
-  loadAndRenderActivePeTab().catch((err) => {
+  loadAndRenderActivePeTab().then(() => {
+    if (opts?.openInverter != null && targetTab === "inverter") {
+      renderInverterHealthPassport(Number(opts.openInverter));
+    }
+  }).catch((err) => {
     console.error("[pe-health] Failed to load page:", err);
     showToast("Failed to load asset health data", 3000);
   });
+}
+
+function attachInverterHealthControls() {
+  const sortSel = $("invHealthSortSelect");
+  if (sortSel && !sortSel.dataset.bound) {
+    sortSel.dataset.bound = "1";
+    sortSel.addEventListener("change", () => {
+      if (_invHealthFleetCache) renderInverterHealthGrid(_invHealthFleetCache);
+    });
+  }
+  const winPreset = $("invHealthWindowPreset");
+  if (winPreset && !winPreset.dataset.bound) {
+    winPreset.dataset.bound = "1";
+    winPreset.addEventListener("change", () => {
+      const inp = $("igbtWindowDaysInput");
+      if (inp && winPreset.value !== "all") inp.value = winPreset.value;
+      loadAndRenderActivePeTab().catch((err) => {
+        console.error("[pe-health] window change failed:", err);
+      });
+    });
+  }
+  const xlsxBtn = $("btnExportPeXlsx");
+  if (xlsxBtn && !xlsxBtn.dataset.bound) {
+    xlsxBtn.dataset.bound = "1";
+    xlsxBtn.addEventListener("click", () => {
+      const tab = getActivePeTab();
+      if (tab === "inverter") {
+        triggerHealthXlsxDownload(
+          xlsxBtn,
+          `/api/inverter-health/fleet.xlsx?days=${encodeURIComponent(getInverterHealthWindowParam())}`,
+          `adsi-inverter-health-fleet-${getInverterHealthWindowParam()}-${new Date().toISOString().split("T")[0]}.xlsx`,
+        );
+      } else if (tab === "contactor") {
+        triggerHealthXlsxDownload(
+          xlsxBtn,
+          `/api/contactor/fleet.xlsx?days=${getIgbtWindowDays()}`,
+          `adsi-contactor-fleet-${getIgbtWindowDays()}d-${new Date().toISOString().split("T")[0]}.xlsx`,
+        );
+      } else {
+        triggerHealthXlsxDownload(
+          xlsxBtn,
+          `/api/igbt/fleet.xlsx?days=${getIgbtWindowDays()}`,
+          `adsi-igbt-fleet-${getIgbtWindowDays()}d-${new Date().toISOString().split("T")[0]}.xlsx`,
+        );
+      }
+    });
+  }
 }
 
 function attachPeTabListeners() {
@@ -29635,50 +29708,37 @@ function attachPeTabListeners() {
 }
 
 function setActivePeTab(which) {
-  if (which !== "igbt" && which !== "contactor") return;
-  if (which === _peActiveTab) return;  // no-op when already on the requested tab
+  if (which !== "inverter" && which !== "igbt" && which !== "contactor") return;
+  if (which === _peActiveTab) return;
   _peActiveTab = which;
-  // Update tab buttons
   document.querySelectorAll("#peSubsystemTabs .pe-tab").forEach((b) => {
     const sel = b.dataset.peTab === which;
     b.setAttribute("data-selected", sel ? "true" : "false");
     b.setAttribute("aria-selected", sel ? "true" : "false");
   });
-  // Show the matching pane, hide the other.  The selector `[data-pe-pane]`
-  // is what the panes carry; the `data-pe-tab` variant remains tolerated.
   document.querySelectorAll("#page-igbt-health .pe-tab-pane").forEach((p) => {
     const sel = p.getAttribute("data-pe-pane") === which || p.dataset.peTab === which;
     if (sel) p.removeAttribute("hidden");
     else p.setAttribute("hidden", "");
   });
-  // Close any open drilldown and clear the selected row on BOTH tables — the
-  // panel is shared between tabs, so a stale selection from the old tab
-  // would otherwise persist as a highlighted row that re-opens nothing.
+  const sortWrap = $("invHealthSortWrap");
+  if (sortWrap) sortWrap.style.display = which === "inverter" ? "" : "none";
   closeAssetDrilldownPanel();
-  // Reload data for the new tab
   loadAndRenderActivePeTab().catch((err) => {
     console.error("[pe-health] tab load failed:", err);
     showToast("Error loading tab data", 3000);
   });
 }
 
-// Single drilldown closer — used by tab switches AND by the close ✕ button.
-// Centralised so both tables get their `.selected` row cleared regardless of
-// which tab opened the drilldown.  Was previously two separate per-render
-// addEventListener calls that both set `dataset.bound = "1"` on the SAME
-// button DOM node, so whichever drilldown opened first won and the other
-// tab's close handler never ran (operator-reported regression 2026-05-11).
 function closeAssetDrilldownPanel() {
   const panel = $("igbtDetailPanel");
   if (panel) panel.hidden = true;
-  ["igbtFleetGrid", "contactorFleetGrid"].forEach((id) => {
+  ["inverterHealthGrid", "igbtFleetGrid", "contactorFleetGrid"].forEach((id) => {
     const container = $(id);
-    if (container) container.querySelectorAll(".igbt-card.selected").forEach((r) => r.classList.remove("selected"));
+    if (container) container.querySelectorAll(".igbt-card.selected, .inv-hl-card.selected").forEach((r) => r.classList.remove("selected"));
   });
 }
 
-// Wire the panel's ✕ close button ONCE on first init.  Delegated so it
-// survives drilldown re-renders that don't replace the button element.
 function attachPeDrilldownCloseListener() {
   const panel = $("igbtDetailPanel");
   if (!panel || panel.dataset.peCloseBound) return;
@@ -29692,9 +29752,565 @@ function attachPeDrilldownCloseListener() {
 }
 
 function loadAndRenderActivePeTab() {
+  if (_peActiveTab === "inverter") return loadAndRenderInverterHealthPage();
   return _peActiveTab === "contactor"
     ? loadAndRenderContactorPage()
     : loadAndRenderIgbtHealthPage();
+}
+
+// ─── Whole-Inverter Health Overview & Passport Drilldown ─────────────────────
+
+async function loadAndRenderInverterHealthPage() {
+  try {
+    showToast("Evaluating whole-inverter health across all 6 hardware pillars...", 0);
+    const winParam = getInverterHealthWindowParam();
+    const res = await fetch(`/api/inverter-health/fleet?days=${encodeURIComponent(winParam)}&_t=${Date.now()}`);
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "Failed to load whole-inverter health");
+
+    _invHealthFleetCache = data;
+    const computedAtEl = $("igbtComputedAt");
+    if (computedAtEl && data.generated_at_ms) {
+      computedAtEl.textContent = new Date(data.generated_at_ms).toLocaleString();
+    }
+
+    renderInverterHealthKpiStrip(data);
+    renderInverterHealthGrid(data);
+    applyInverterCardHealthBadges(data.inverters || []);
+    hideToast();
+  } catch (err) {
+    console.error("[inv-health] load failed:", err);
+    showToast("Error: " + (err?.message || "Failed to load inverter health"), 5000);
+  }
+}
+
+function renderInverterHealthKpiStrip(data) {
+  const strip = $("invHealthKpiStrip");
+  if (!strip) return;
+  const s = data?.summary || {};
+  const cov = data?.history_coverage || {};
+  const avgHealth = s.fleet_avg_health_pct != null ? `${s.fleet_avg_health_pct.toFixed(1)}%` : "—";
+  const lostMw = ((Number(s.lost_capacity_kw || 0)) / 1000).toFixed(2);
+  const atRiskMw = ((Number(s.at_risk_capacity_kw || 0)) / 1000).toFixed(2);
+  const spanSub = cov.earliest_date
+    ? `Since ${cov.earliest_date} · ${cov.archive_shard_count || 0} archive shard${cov.archive_shard_count === 1 ? "" : "s"}`
+    : `${cov.daily_report_days || 0} report days`;
+
+  strip.innerHTML = `
+    <div class="inv-hkpi kpi-urgent" title="Inverters requiring immediate engineering attention (EOL / Critical Precursor / Severe Hardware Fault).">
+      <div class="inv-hkpi-lbl">Urgent</div>
+      <div class="inv-hkpi-val">${s.urgent_count || 0}</div>
+      <div class="inv-hkpi-sub">${s.live_critical_inverters || 0} live critical alarm</div>
+    </div>
+    <div class="inv-hkpi kpi-degraded" title="Inverters with clear multi-symptom or severe single-subsystem degradation.">
+      <div class="inv-hkpi-lbl">Degraded</div>
+      <div class="inv-hkpi-val">${s.degraded_count || 0}</div>
+      <div class="inv-hkpi-sub">Plan near-term PMS</div>
+    </div>
+    <div class="inv-hkpi kpi-watch" title="Inverters showing early degradation precursors (thermal ΔT, derating, Zpos dip, imbalance, reduced bays).">
+      <div class="inv-hkpi-lbl">Watch</div>
+      <div class="inv-hkpi-val">${s.watch_count || 0}</div>
+      <div class="inv-hkpi-sub">${s.attention_needed_count || 0} total flagged</div>
+    </div>
+    <div class="inv-hkpi kpi-healthy" title="Inverters operating cleanly across all 6 pillars.">
+      <div class="inv-hkpi-lbl">Healthy</div>
+      <div class="inv-hkpi-val">${s.healthy_count || 0}</div>
+      <div class="inv-hkpi-sub">Avg health: ${avgHealth}</div>
+    </div>
+    <div class="inv-hkpi kpi-accent" title="Lost nameplate capacity from missing/disabled stages plus active stages in Watch/Degraded/Urgent.">
+      <div class="inv-hkpi-lbl">Capacity Impact</div>
+      <div class="inv-hkpi-val">${lostMw} MW</div>
+      <div class="inv-hkpi-sub">Lost · ${atRiskMw} MW at risk (${s.total_active_stages || 0}/${s.total_bays || 108} bays)</div>
+    </div>
+    <div class="inv-hkpi" title="Future-proofing readiness: Legacy 2014 Boa/RTOS commboards + archive-aware history span utilized.">
+      <div class="inv-hkpi-lbl">Future-Proofing</div>
+      <div class="inv-hkpi-val">${s.legacy_commboard_count || 0} Legacy</div>
+      <div class="inv-hkpi-sub">${escapeHtmlForPe(spanSub)}</div>
+    </div>
+  `;
+}
+
+function renderInverterHealthGrid(data) {
+  const container = $("inverterHealthGrid");
+  if (!container) return;
+  container.innerHTML = "";
+
+  const list = [...(data?.inverters || [])];
+  if (list.length === 0) {
+    container.innerHTML = `<div class="igbt-empty-state"><span class="mdi mdi-shield-alert-outline"></span><div class="igbt-empty-title">No inverters configured</div></div>`;
+    return;
+  }
+
+  const sortBy = $("invHealthSortSelect")?.value || "priority";
+  list.sort((a, b) => {
+    if (sortBy === "inverter") return a.inverter - b.inverter;
+    if (sortBy === "worsening") {
+      const da = a.trend?.delta_7d ?? -999;
+      const db = b.trend?.delta_7d ?? -999;
+      if (db !== da) return db - da;
+      return (b.priority_score || 0) - (a.priority_score || 0);
+    }
+    if (sortBy === "capacity") {
+      const la = (a.future_proofing?.lost_capacity_kw || 0) + (a.future_proofing?.at_risk_capacity_kw || 0);
+      const lb = (b.future_proofing?.lost_capacity_kw || 0) + (b.future_proofing?.at_risk_capacity_kw || 0);
+      if (lb !== la) return lb - la;
+      return (b.priority_score || 0) - (a.priority_score || 0);
+    }
+    const pa = Number(a.priority_score || 0);
+    const pb = Number(b.priority_score || 0);
+    if (pb !== pa) return pb - pa;
+    return a.inverter - b.inverter;
+  });
+
+  // Compute priority ranks (always based on priority_score DESC)
+  const rankMap = new Map();
+  [...list]
+    .sort((a, b) => (Number(b.priority_score || 0) - Number(a.priority_score || 0)) || (a.inverter - b.inverter))
+    .forEach((inv, idx) => rankMap.set(inv.inverter, idx + 1));
+
+  const pillarShort = [
+    ["igbt", "IGBT"],
+    ["ac_switchgear", "AC/K1"],
+    ["cooling", "Cool"],
+    ["dc_insulation", "DC"],
+    ["control_comms", "Ctrl"],
+    ["capacity_redundancy", "Bays"],
+  ];
+
+  list.forEach((inv) => {
+    const tier = inv.tier || "offline";
+    const card = document.createElement("div");
+    card.className = `inv-hl-card tier-${tier}`;
+    card.dataset.inverter = inv.inverter;
+    card.dataset.tier = tier;
+
+    const healthStr = inv.health_pct != null ? `${inv.health_pct.toFixed(0)}%` : "—";
+    const tDir = inv.trend?.direction || "new";
+    const d7 = inv.trend?.delta_7d;
+    let trendHtml = `<span class="inv-hl-trend new">New baseline</span>`;
+    if (d7 != null) {
+      if (tDir === "worsening") trendHtml = `<span class="inv-hl-trend worsening">▲ +${d7.toFixed(1)} risk (7d)</span>`;
+      else if (tDir === "improving") trendHtml = `<span class="inv-hl-trend improving">▼ ${d7.toFixed(1)} risk (7d)</span>`;
+      else trendHtml = `<span class="inv-hl-trend stable">→ Stable (7d)</span>`;
+    }
+
+    const legacyBadge = inv.future_proofing?.is_legacy_commboard
+      ? `<span class="inv-hl-legacy-tag" title="Legacy 2014 Boa/RTOS commboard — future-proofing upgrade candidate">2014 Boa</span>`
+      : "";
+
+    const pillarPillsHtml = pillarShort.map(([key, shortLbl]) => {
+      const p = inv.pillars?.[key];
+      const pTier = p?.tier || "healthy";
+      const valStr = key === "capacity_redundancy"
+        ? `${inv.future_proofing?.configured_stages ?? 0}/4`
+        : `${p?.health_pct != null ? Math.round(p.health_pct) + "%" : "—"}`;
+      return `<div class="inv-hl-ppill tier-${pTier}" title="${escapeHtmlForPe(p?.label || shortLbl)}: ${p?.health_pct ?? "—"}% health (risk ${p?.risk ?? "—"})"><span class="pp-lbl">${shortLbl}</span><span class="pp-val">${valStr}</span></div>`;
+    }).join("");
+
+    const stagesHtml = (inv.nodes || []).map((st) => {
+      if (!st.configured) {
+        return `<div class="inv-hl-stage-chip st-disabled" title="Stage N${st.slave} disabled / bay empty"><span>N${st.slave}</span><span>—</span></div>`;
+      }
+      const stVal = st.health_pct != null ? `${Math.round(st.health_pct)}%` : "Off";
+      return `<div class="inv-hl-stage-chip tier-${st.tier}" title="N${st.slave}: ${escapeHtmlForPe(st.top_issue || "")}"><span>N${st.slave}</span><span>${stVal}</span></div>`;
+    }).join("");
+
+    const topF = (inv.top_findings || []).slice(0, 3);
+    const findingsHtml = topF.length > 0
+      ? topF.map((f) => `<div class="inv-hl-finding-line sev-${f.severity}"><span class="f-dot"></span><span>${escapeHtmlForPe(f.text)}</span></div>`).join("")
+      : `<div class="inv-hl-finding-line"><span class="f-dot" style="background:var(--green,#22c55e)"></span><span>All 6 hardware pillars nominal · ${inv.critical_alarms?.total_episodes || 0} critical alarms</span></div>`;
+
+    card.innerHTML = `
+      <div class="inv-hl-head">
+        <div class="inv-hl-id-wrap">
+          <div class="inv-hl-title-row">
+            <span class="inv-hl-rank">#${rankMap.get(inv.inverter)}</span>
+            <span class="inv-hl-name">Inverter ${String(inv.inverter).padStart(2, "0")}</span>
+            <span class="tier-pill tier-${tier}">${escapeHtmlForPe(inv.tier_label || tier)}</span>
+            ${legacyBadge}
+          </div>
+          <div class="inv-hl-meta">
+            <span>${escapeHtmlForPe(inv.ip || "No IP")}</span>
+            <span>·</span>
+            <span>Crit Alarms: <b>${inv.critical_alarms?.total_episodes || 0}</b></span>
+          </div>
+        </div>
+        <div class="inv-hl-score-col">
+          <div class="inv-hl-health-pct">${healthStr}</div>
+          ${trendHtml}
+        </div>
+      </div>
+      <div class="inv-hl-pillars">${pillarPillsHtml}</div>
+      <div class="inv-hl-stages">${stagesHtml}</div>
+      <div class="inv-hl-findings">${findingsHtml}</div>
+    `;
+
+    card.addEventListener("click", () => {
+      container.querySelectorAll(".inv-hl-card.selected").forEach((c) => c.classList.remove("selected"));
+      card.classList.add("selected");
+      renderInverterHealthPassport(inv.inverter);
+    });
+
+    container.appendChild(card);
+  });
+
+  applyTierFilter();
+}
+
+async function renderInverterHealthPassport(invNum) {
+  const panel = $("igbtDetailPanel");
+  if (!panel) return;
+  try {
+    showToast(`Loading Inverter ${invNum} Health Passport...`, 0);
+    const winParam = getInverterHealthWindowParam();
+    const res = await fetch(`/api/inverter-health/${invNum}?days=${encodeURIComponent(winParam)}&_t=${Date.now()}`);
+    const data = await res.json();
+    if (!data.ok || !data.inverter) throw new Error(data.error || "Failed to load passport");
+
+    const inv = data.inverter;
+    const headerLabel = $("igbtDetailNodeId");
+    if (headerLabel) {
+      headerLabel.textContent = `Inverter ${String(inv.inverter).padStart(2, "0")} · Health Passport`;
+    }
+
+    const pillarsHtml = Object.values(inv.pillars || {}).map((p) => {
+      const w = Math.max(0, Math.min(100, Number(p.health_pct ?? 0)));
+      return `
+        <div class="ihp-pillar-bar-row">
+          <div class="ihp-pillar-bar-top">
+            <span>${escapeHtmlForPe(p.label)}</span>
+            <span>${p.health_pct != null ? p.health_pct.toFixed(1) + "%" : "—"} <small style="color:var(--text3)">(risk ${p.risk ?? "—"})</small></span>
+          </div>
+          <div class="ihp-bar-track"><div class="ihp-bar-fill tier-${p.tier}" style="width:${w}%"></div></div>
+        </div>
+      `;
+    }).join("");
+
+    const stageRowsHtml = (inv.nodes || []).map((st) => {
+      if (!st.configured) {
+        return `<tr style="opacity:0.5"><td>N${st.slave}</td><td colspan="7" style="text-align:center">Disabled / Empty Bay</td></tr>`;
+      }
+      const f1 = (v, sfx = "") => (v != null && Number.isFinite(Number(v))) ? `${Number(v).toFixed(1)}${sfx}` : "—";
+      const dtStr = st.peer_temp_delta_c != null ? `${st.peer_temp_delta_c >= 0 ? "+" : ""}${st.peer_temp_delta_c.toFixed(1)}°` : "—";
+      return `
+        <tr>
+          <td>N${st.slave}</td>
+          <td><b>${f1(st.health_pct, "%")}</b></td>
+          <td>${f1(st.temp_ci_c, "°")}</td>
+          <td>${dtStr}</td>
+          <td>${st.thermal_derate_min ? st.thermal_derate_min + "m" : "0"}</td>
+          <td>${st.zmin_kohm != null ? st.zmin_kohm : "—"}</td>
+          <td>${f1(st.peer_yield_pct, "%")}</td>
+          <td>${f1(st.iac_imbalance_pct, "%")}</td>
+        </tr>
+      `;
+    }).join("");
+
+    const findingsListHtml = (inv.top_findings || []).length > 0
+      ? inv.top_findings.map((f) => `<div class="inv-hl-finding-line sev-${f.severity}" style="padding:3px 0;"><span class="f-dot"></span><span>${escapeHtmlForPe(f.text)}</span></div>`).join("")
+      : `<div class="igbt-detail-empty">No active degradation findings in this window.</div>`;
+
+    const actionsListHtml = (inv.recommended_actions || []).length > 0
+      ? `<ul class="pe-linked-list">${inv.recommended_actions.map((a) => `<li><b>[${escapeHtmlForPe(a.severity.toUpperCase())}]</b> ${escapeHtmlForPe(a.action)}</li>`).join("")}</ul>`
+      : `<div class="igbt-detail-empty">Continue standard preventive maintenance schedule.</div>`;
+
+    const sparesHtml = (inv.future_proofing?.spares_suggested || []).length > 0
+      ? `<div style="margin-top:6px;font-size:11px;color:var(--text2)"><b>Suggested Spares:</b> ${escapeHtmlForPe(inv.future_proofing.spares_suggested.join(" · "))}</div>`
+      : "";
+
+    const alarmsHtml = (data.recent_critical_alarms || []).length > 0
+      ? `<div class="event-list">${data.recent_critical_alarms.slice(0, 10).map((a) => `
+          <div class="event-item">
+            <div class="event-item-time">N${a.unit} · ${new Date(a.ts).toLocaleString()} ${a.live ? '<b style="color:var(--red)">[LIVE]</b>' : `(${a.duration_s ?? 0}s)`}</div>
+            <div class="event-item-name">${escapeHtmlForPe((a.critical_labels || []).join(" + "))} (${escapeHtmlForPe(a.alarm_hex)})</div>
+          </div>
+        `).join("")}</div>`
+      : `<div class="igbt-detail-empty">No critical or hardware-fault alarms in this window (non-critical alarms excluded).</div>`;
+
+    const maintListHtml = (data.maintenance_log || []).length > 0
+      ? `<div class="event-list">${data.maintenance_log.slice(0, 8).map((m) => `
+          <div class="event-item">
+            <div class="event-item-time">${new Date(m.performed_at_ms).toLocaleString()} · ${m.slave ? "N" + m.slave : "Whole Inv"} · ${escapeHtmlForPe(m.subsystem)} ${m.reset_baseline ? "· [Reset]" : ""}</div>
+            <div class="event-item-name"><b>${escapeHtmlForPe(m.action_type)}</b> (${escapeHtmlForPe(m.performed_by)})${m.notes ? " — " + escapeHtmlForPe(m.notes) : ""}</div>
+          </div>
+        `).join("")}</div>`
+      : `<div class="igbt-detail-empty">No maintenance interventions logged yet.</div>`;
+
+    const hc = inv.historical_context || {};
+    const bodyEl = $("igbtDetailBody");
+    if (bodyEl) {
+      bodyEl.innerHTML = `
+        <div class="igbt-detail-section igbt-detail-score">
+          <div class="igbt-detail-row score-row">
+            <div class="igbt-detail-value score-value">
+              ${inv.health_pct != null ? inv.health_pct.toFixed(1) + "%" : "—"}
+              <span class="tier-badge ${inv.tier}">${escapeHtmlForPe(inv.tier_label || inv.tier)}</span>
+            </div>
+          </div>
+          <div style="font-size:11px;color:var(--text2);margin-top:4px;">
+            Risk Score: <b>${inv.risk_score ?? "—"}</b> · Stages: <b>${inv.future_proofing.configured_stages}/4</b> · Lost: <b>${inv.future_proofing.lost_capacity_kw} kW</b> · Commboard: <b>${escapeHtmlForPe(inv.future_proofing.commboard_label)}</b>
+          </div>
+          <div class="ihp-header-actions">
+            <button id="btnExportInvPassportXlsx" class="btn btn-accent btn-xs" type="button">
+              <span class="mdi mdi-file-excel-outline"></span><span>Export Passport (.xlsx)</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="igbt-detail-section">
+          <div class="igbt-detail-section-title">Historical Health Trend (${escapeHtmlForPe(data.window_label || "90d")})</div>
+          <div style="height: 175px; width: 100%; position: relative;">
+            <canvas id="invPassportHistoryChart"></canvas>
+          </div>
+        </div>
+
+        <div class="igbt-detail-section">
+          <div class="igbt-detail-section-title">6-Pillar Hardware Health Breakdown</div>
+          ${pillarsHtml}
+        </div>
+
+        <div class="igbt-detail-section">
+          <div class="igbt-detail-section-title">4-Stage Side-by-Side Matrix (N1–N4)</div>
+          <div style="overflow-x:auto;">
+            <table class="ihp-stage-matrix">
+              <thead><tr><th>Bay</th><th>Hlth</th><th>Temp</th><th>ΔT</th><th>Derate</th><th>Zmin</th><th>Yield</th><th>Iac%</th></tr></thead>
+              <tbody>${stageRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="igbt-detail-section">
+          <div class="igbt-detail-section-title">Primary Degradation Findings</div>
+          ${findingsListHtml}
+        </div>
+
+        <div class="igbt-detail-section">
+          <div class="igbt-detail-section-title">Future-Proofing Actions &amp; Spares</div>
+          ${actionsListHtml}
+          ${sparesHtml}
+        </div>
+
+        <div class="igbt-detail-section">
+          <div class="igbt-detail-section-title">Hardware, Firmware &amp; History Context</div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">Commboard</div><div class="igbt-detail-value">${escapeHtmlForPe(inv.future_proofing.commboard_label)}</div></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">Firmware</div><div class="igbt-detail-value">${escapeHtmlForPe((hc.firmware_versions || []).join(", ") || "Not scanned")}</div></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">Availability (14d / Window)</div><div class="igbt-detail-value">${inv.pillars.control_comms.metrics.availability_14d_pct ?? "—"}% / ${hc.availability_window_pct ?? "—"}%</div></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">Report History Used</div><div class="igbt-detail-value">${hc.report_days || 0} days (${hc.report_first_date || "—"} → ${hc.report_last_date || "—"})</div></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">Critical Alarm Policy</div><div class="igbt-detail-value">11 fault/crit bits (excl. 5 non-crit)</div></div>
+        </div>
+
+        <div class="igbt-detail-section">
+          <div class="igbt-detail-section-title">Critical Alarms (${inv.critical_alarms?.total_episodes || 0} episodes)</div>
+          ${alarmsHtml}
+        </div>
+
+        <div class="igbt-detail-section">
+          <div class="igbt-detail-section-title">Maintenance &amp; Baseline Reset Log</div>
+          <form id="ihpMaintForm" class="ihp-maint-form">
+            <div class="ihp-maint-row">
+              <select id="ihpMaintSlave" class="sel" title="Target stage or whole inverter">
+                <option value="0">Whole Inverter</option>
+                <option value="1">Stage N1</option>
+                <option value="2">Stage N2</option>
+                <option value="3">Stage N3</option>
+                <option value="4">Stage N4</option>
+              </select>
+              <select id="ihpMaintSub" class="sel" title="Subsystem repaired">
+                <option value="all">All Subsystems</option>
+                <option value="igbt">Power Stages (IGBT)</option>
+                <option value="ac_switchgear">AC Switchgear (K1)</option>
+                <option value="cooling">Cooling &amp; Filters</option>
+                <option value="dc_insulation">DC Field &amp; Insulation</option>
+                <option value="control_comms">Control / Commboard</option>
+              </select>
+            </div>
+            <input id="ihpMaintAction" class="inp" type="text" placeholder="Action (e.g., Cleaned cabinet filters, Replaced K1 on N2)" required />
+            <input id="ihpMaintNotes" class="inp" type="text" placeholder="Notes / spare part serial (optional)" />
+            <label class="chk-inline">
+              <input id="ihpMaintReset" type="checkbox" checked />
+              <span>Reset fault/alarm scoring baseline from now (preserves full archive history)</span>
+            </label>
+            <button id="ihpMaintSubmit" class="btn btn-accent btn-xs" type="submit">
+              <span class="mdi mdi-wrench-check-outline"></span><span>Log Maintenance</span>
+            </button>
+          </form>
+          <div style="margin-top:8px;">${maintListHtml}</div>
+        </div>
+      `;
+
+      const expBtn = $("btnExportInvPassportXlsx");
+      if (expBtn) {
+        expBtn.addEventListener("click", () => {
+          const invTag = `INV${String(inv.inverter).padStart(2, "0")}`;
+          triggerHealthXlsxDownload(
+            expBtn,
+            `/api/inverter-health/${inv.inverter}/passport.xlsx?days=${encodeURIComponent(getInverterHealthWindowParam())}`,
+            `adsi-health-passport-${invTag}-${new Date().toISOString().split("T")[0]}.xlsx`,
+          );
+        });
+      }
+
+      const maintForm = $("ihpMaintForm");
+      if (maintForm) {
+        maintForm.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          const submitBtn = $("ihpMaintSubmit");
+          try {
+            if (submitBtn) submitBtn.disabled = true;
+            const payload = {
+              slave: Number($("ihpMaintSlave")?.value || 0),
+              subsystem: $("ihpMaintSub")?.value || "all",
+              action_type: String($("ihpMaintAction")?.value || "").trim(),
+              notes: String($("ihpMaintNotes")?.value || "").trim(),
+              reset_baseline: Boolean($("ihpMaintReset")?.checked),
+            };
+            const r = await fetch(`/api/inverter-health/${inv.inverter}/maintenance`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+            const jr = await r.json();
+            if (!r.ok || !jr.ok) throw new Error(jr.error || `HTTP ${r.status}`);
+            showToast(`Maintenance logged for INV ${String(inv.inverter).padStart(2, "0")}`, "success", 2800);
+            await Promise.all([
+              loadAndRenderInverterHealthPage(),
+              renderInverterHealthPassport(inv.inverter),
+            ]);
+          } catch (e) {
+            showToast(`Maintenance log failed: ${e.message}`, "fault", 4500);
+          } finally {
+            if (submitBtn) submitBtn.disabled = false;
+          }
+        });
+      }
+    }
+
+    panel.style.display = "";
+    panel.removeAttribute("hidden");
+    renderInverterPassportChart(data.history || []);
+    hideToast();
+  } catch (err) {
+    console.error("[inv-health] passport failed:", err);
+    showToast("Error: " + (err?.message || "Failed to load passport"), 4000);
+  }
+}
+
+function renderInverterPassportChart(historyRows) {
+  const canvas = document.getElementById("invPassportHistoryChart");
+  if (!canvas || typeof Chart === "undefined") return;
+  if (_invPassportChart) {
+    _invPassportChart.destroy();
+    _invPassportChart = null;
+  }
+  if (!Array.isArray(historyRows) || historyRows.length === 0) {
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = "13px Inter, sans-serif";
+    ctx.fillStyle = "#888";
+    ctx.textAlign = "center";
+    ctx.fillText("Historical snapshots populate after startup backfill", canvas.width / 2, canvas.height / 2);
+    return;
+  }
+  const labels = historyRows.map((r) => new Date(r.timestamp_ms).toLocaleDateString(undefined, { month: "short", day: "numeric" }));
+  const healthSeries = historyRows.map((r) => r.health_pct);
+  const igbtSeries = historyRows.map((r) => r.igbt_risk);
+  const coolSeries = historyRows.map((r) => r.cooling_risk);
+
+  const ctx = canvas.getContext("2d");
+  _invPassportChart = new Chart(ctx, {
+    type: "line",
+    data: {
+      labels,
+      datasets: [
+        {
+          label: "Health %",
+          data: healthSeries,
+          borderColor: "#22c55e",
+          backgroundColor: "rgba(34, 197, 94, 0.14)",
+          borderWidth: 2,
+          pointRadius: historyRows.length > 40 ? 0 : 2,
+          fill: true,
+          tension: 0.3,
+        },
+        {
+          label: "IGBT Risk",
+          data: igbtSeries,
+          borderColor: "#ef4444",
+          borderWidth: 1.5,
+          borderDash: [4, 4],
+          pointRadius: 0,
+          tension: 0.3,
+        },
+        {
+          label: "Cooling Risk",
+          data: coolSeries,
+          borderColor: "#f59e0b",
+          borderWidth: 1.5,
+          borderDash: [4, 4],
+          pointRadius: 0,
+          tension: 0.3,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: { legend: { labels: { color: "#ccc", font: { size: 10.5 } } } },
+      scales: {
+        x: { grid: { color: "rgba(255,255,255,0.05)" }, ticks: { color: "#888", maxTicksLimit: 7 } },
+        y: { min: 0, max: 100, grid: { color: "rgba(255,255,255,0.05)" }, ticks: { color: "#ccc" } },
+      },
+    },
+  });
+}
+
+// ─── Main Inverters Page Degradation Badge Integration ───────────────────────
+
+async function refreshInverterCardHealthBadges() {
+  try {
+    const res = await fetch(`/api/inverter-health/fleet?days=90&_t=${Date.now()}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data?.ok || !Array.isArray(data.inverters)) return;
+    _invHealthFleetCache = data;
+    applyInverterCardHealthBadges(data.inverters);
+  } catch (_) {}
+}
+
+function applyInverterCardHealthBadges(inverters) {
+  if (!Array.isArray(inverters)) return;
+  for (const inv of inverters) {
+    const card = document.getElementById(`inv-card-${inv.inverter}`);
+    if (!card) continue;
+    const tier = inv.tier || "offline";
+    card.dataset.healthTier = tier;
+    const badgesWrap = card.querySelector(".card-badges");
+    if (!badgesWrap) continue;
+
+    let pill = badgesWrap.querySelector(".inv-card-health-pill");
+    if (tier === "watch" || tier === "aging" || tier === "eol") {
+      if (!pill) {
+        pill = document.createElement("span");
+        pill.className = "inv-card-health-pill";
+        pill.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (typeof switchPage === "function") switchPage("igbt-health");
+          setTimeout(() => {
+            initIgbtHealthPage({ tab: "inverter", openInverter: inv.inverter });
+          }, 40);
+        });
+        badgesWrap.insertBefore(pill, badgesWrap.firstChild);
+      }
+      pill.className = `inv-card-health-pill tier-${tier}`;
+      const pctStr = inv.health_pct != null ? ` ${Math.round(inv.health_pct)}%` : "";
+      pill.textContent = `${inv.tier_label || tier}${pctStr}`;
+      const topReason = inv.top_findings?.[0]?.text || "Click to open Inverter Health Passport";
+      pill.title = `Whole-Inverter Health: ${inv.tier_label} (${inv.health_pct ?? "—"}%) — ${topReason}`;
+    } else if (pill) {
+      pill.remove();
+    }
+  }
 }
 
 async function loadAndRenderIgbtHealthPage() {
@@ -31132,13 +31748,23 @@ function escapeHtmlForPe(s) {
 
 function attachTierFilterListeners() {
   const group = document.querySelector("#page-igbt-health .tier-filter-group");
-  if (!group) return;
+  if (!group || group.dataset.tierBound) return;
+  group.dataset.tierBound = "1";
 
   group.querySelectorAll(".tier-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       const tier = chip.dataset.tier;
-      const isSelected = chip.getAttribute("data-selected") === "true";
-      chip.setAttribute("data-selected", (!isSelected).toString());
+      const allChip = group.querySelector('.tier-chip[data-tier="all"]');
+      const otherChips = [...group.querySelectorAll('.tier-chip:not([data-tier="all"])')];
+      if (tier === "all") {
+        if (allChip) allChip.setAttribute("data-selected", "true");
+        otherChips.forEach((c) => c.setAttribute("data-selected", "false"));
+      } else {
+        const isSelected = chip.getAttribute("data-selected") === "true";
+        chip.setAttribute("data-selected", (!isSelected).toString());
+        const anyOtherSelected = otherChips.some((c) => c.getAttribute("data-selected") === "true");
+        if (allChip) allChip.setAttribute("data-selected", anyOtherSelected ? "false" : "true");
+      }
       applyTierFilter();
     });
   });
@@ -31159,7 +31785,18 @@ function applyTierFilter() {
     }
   });
 
-  // Apply filter to whichever tab body is currently visible.
+  if (_peActiveTab === "inverter") {
+    const container = $("inverterHealthGrid");
+    if (!container) return;
+    container.querySelectorAll(".inv-hl-card").forEach((card) => {
+      const tier = card.dataset.tier || "offline";
+      const shouldShow = selectAll || selectedTiers.size === 0 || selectedTiers.has(tier);
+      card.classList.toggle("hidden", !shouldShow);
+    });
+    return;
+  }
+
+  // Apply filter to IGBT / Contactor node grid AND hide empty Inverter N groups!
   const container = _peActiveTab === "contactor"
     ? $("contactorFleetGrid")
     : $("igbtFleetGrid");
@@ -31169,6 +31806,11 @@ function applyTierFilter() {
     const tier = card.dataset.tier || "offline";
     const shouldShow = selectAll || selectedTiers.size === 0 || selectedTiers.has(tier);
     card.classList.toggle("hidden", !shouldShow);
+  });
+
+  container.querySelectorAll(".igbt-inverter-group").forEach((grp) => {
+    const visibleCards = grp.querySelectorAll(".igbt-card:not(.hidden)").length;
+    grp.classList.toggle("hidden", visibleCards === 0);
   });
 }
 
@@ -31211,18 +31853,107 @@ function attachWindowDaysListener() {
 }
 
 function attachExportListeners() {
-  // Export-page button (canonical home for exports)
+  const getExpWin = () => String($("expHealthWindowSel")?.value || "all");
+  const getExpDays = () => {
+    const w = getExpWin();
+    return w === "all" ? 365 : Number(w) || 90;
+  };
+  const today = () => new Date().toISOString().split("T")[0];
+
+  const invXlsxBtn = $("btnExportInverterHealthXlsx");
+  if (invXlsxBtn && !invXlsxBtn.dataset.igbtBound) {
+    invXlsxBtn.dataset.igbtBound = "1";
+    invXlsxBtn.addEventListener("click", () => {
+      const w = getExpWin();
+      triggerHealthXlsxDownload(
+        invXlsxBtn,
+        `/api/inverter-health/fleet.xlsx?days=${encodeURIComponent(w)}`,
+        `adsi-inverter-health-fleet-${w === "all" ? "all-history" : w + "d"}-${today()}.xlsx`,
+        $("expIgbtFleetResult"),
+      );
+    });
+  }
+
+  const igbtXlsxBtn = $("btnExportIgbtFleetXlsx");
+  if (igbtXlsxBtn && !igbtXlsxBtn.dataset.igbtBound) {
+    igbtXlsxBtn.dataset.igbtBound = "1";
+    igbtXlsxBtn.addEventListener("click", () => {
+      const d = getExpDays();
+      triggerHealthXlsxDownload(
+        igbtXlsxBtn,
+        `/api/igbt/fleet.xlsx?days=${d}`,
+        `adsi-igbt-fleet-${d}d-${today()}.xlsx`,
+        $("expIgbtFleetResult"),
+      );
+    });
+  }
+
+  const ctXlsxBtn = $("btnExportContactorFleetXlsx");
+  if (ctXlsxBtn && !ctXlsxBtn.dataset.igbtBound) {
+    ctXlsxBtn.dataset.igbtBound = "1";
+    ctXlsxBtn.addEventListener("click", () => {
+      const d = getExpDays();
+      triggerHealthXlsxDownload(
+        ctXlsxBtn,
+        `/api/contactor/fleet.xlsx?days=${d}`,
+        `adsi-contactor-fleet-${d}d-${today()}.xlsx`,
+        $("expIgbtFleetResult"),
+      );
+    });
+  }
+
+  // Export-page legacy CSV button
   const exportBtn = $("btnExportIgbtFleetCsv");
   if (exportBtn && !exportBtn.dataset.igbtBound) {
     exportBtn.dataset.igbtBound = "1";
     exportBtn.addEventListener("click", () => triggerIgbtFleetCsvExport(exportBtn));
   }
-  // Legacy in-page button (no longer in HTML; kept for back-compat if a stray
-  // element still exists in a packaged build).
   const legacyBtn = $("btnExportIgbtCsv");
   if (legacyBtn && !legacyBtn.dataset.igbtBound) {
     legacyBtn.dataset.igbtBound = "1";
     legacyBtn.addEventListener("click", () => triggerIgbtFleetCsvExport(legacyBtn));
+  }
+}
+
+async function triggerHealthXlsxDownload(btn, endpointUrl, fallbackFilename, resultEl = null) {
+  if (!btn) return;
+  try {
+    btn.disabled = true;
+    if (resultEl) { resultEl.textContent = "Generating Excel workbook…"; resultEl.className = "exp-result"; }
+    else showToast("Generating Excel (.xlsx) workbook...", 0);
+
+    const response = await fetch(endpointUrl);
+    if (!response.ok) {
+      let msg = `Export failed (HTTP ${response.status})`;
+      try {
+        const j = await response.json();
+        if (j?.error) msg = j.error;
+      } catch (_) {}
+      throw new Error(msg);
+    }
+
+    const disp = String(response.headers.get("content-disposition") || "");
+    const m = /filename="?([^";\r\n]+)"?/i.exec(disp);
+    const filename = (m && m[1]) ? m[1] : fallbackFilename;
+
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    if (resultEl) { resultEl.textContent = `✓ Saved ${filename}`; resultEl.className = "exp-result success"; }
+    else showToast(`Saved ${filename}`, "success", 3200);
+  } catch (err) {
+    console.error("[health-xlsx] export failed:", err);
+    if (resultEl) { resultEl.textContent = `✗ ${err?.message || "Export failed"}`; resultEl.className = "exp-result error"; }
+    else showToast("Error: " + (err?.message || "Export failed"), 5000);
+  } finally {
+    btn.disabled = false;
   }
 }
 

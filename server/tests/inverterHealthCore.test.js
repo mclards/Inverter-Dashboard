@@ -1,0 +1,415 @@
+"use strict";
+
+/**
+ * Unit Tests: Whole-Inverter Health Scoring Core (`server/inverterHealth.js`)
+ *
+ * Covers:
+ *  - Complete 16-bit alarm partition (11 critical/fault bits vs 5 excluded non-critical bits)
+ *  - Complete 31-code stop-reason motive partition (22 critical vs 9 excluded non-critical)
+ *  - Comm-glitch rejection (>8 bits set), 15-min per-bit flap dedup, live alarm retention
+ *  - Day-1 peer-relative telemetry analytics (heatsink delta-T, cabinet TempINT,
+ *    open NTC sensor, silent thermal derating bit 5, Zpos/Zneg & VpvP/VpvN,
+ *    non-curtailed peer yield, conversion efficiency, 7-day rolling imbalance)
+ *  - Worst-pillar-dominant 6-pillar whole-inverter scoring, hard veto floors,
+ *    legacy 2014 Boa/RTOS obsolescence info, missing stage bays, silent/offline handling,
+ *    and 7-day trend velocity.
+ */
+
+const assert = require("assert");
+const ih = require("../inverterHealth");
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log(`  PASS  ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  FAIL  ${name}`);
+    console.error(`        ${err.stack || err.message}`);
+    process.exitCode = 1;
+  }
+}
+
+console.log("\n[inverterHealthCore.test.js]");
+
+// ── 1. Alarm & Stop-Reason Partition Invariants ─────────────────────────────
+
+test("16-bit alarm mask partitions cleanly into 11 critical + 5 non-critical bits", () => {
+  assert.strictEqual(ih.NON_CRITICAL_ALARM_BITS.length, 5);
+  assert.strictEqual(ih.HEALTH_ALARM_CATALOG.length, 11);
+  assert.strictEqual(ih.NON_CRITICAL_ALARM_MASK & ih.CRITICAL_HEALTH_ALARM_MASK, 0);
+  assert.strictEqual((ih.NON_CRITICAL_ALARM_MASK | ih.CRITICAL_HEALTH_ALARM_MASK) & 0xFFFF, 0xFFFF);
+
+  let catalogMask = 0;
+  for (const spec of ih.HEALTH_ALARM_CATALOG) {
+    catalogMask |= spec.mask;
+    assert.strictEqual(spec.mask, 1 << spec.bit);
+  }
+  assert.strictEqual(catalogMask, ih.CRITICAL_HEALTH_ALARM_MASK);
+});
+
+test("31 stop-reason motives (0..30) partition cleanly into 22 critical + 9 non-critical", () => {
+  assert.strictEqual(ih.NON_CRITICAL_STOP_MOTIVES.length, 9);
+  assert.strictEqual(ih.ALL_CRITICAL_STOP_MOTIVES.length, 22);
+  const nonCritSet = new Set(ih.NON_CRITICAL_STOP_MOTIVES);
+  const critSet = new Set(ih.ALL_CRITICAL_STOP_MOTIVES);
+  assert.strictEqual(critSet.size, 22, "Critical stop motives must have no duplicates");
+  for (const code of critSet) {
+    assert.strictEqual(nonCritSet.has(code), false, `Motive ${code} in both sets`);
+  }
+  for (let code = 0; code <= 30; code++) {
+    assert.strictEqual(critSet.has(code) || nonCritSet.has(code), true, `Motive ${code} unclassified`);
+  }
+});
+
+// ── 2. Critical Alarm Classifier ────────────────────────────────────────────
+
+test("classifyCriticalAlarms strictly excludes all 5 non-critical bits and glitches", () => {
+  const t0 = 1_700_000_000_000;
+  const rows = [
+    { ts: t0,              cleared_ts: t0 + 1000, alarm_value: 0x0001 }, // Freq
+    { ts: t0 + 1_000_000,  cleared_ts: t0 + 2000, alarm_value: 0x0002 }, // Grid Vac
+    { ts: t0 + 2_000_000,  cleared_ts: t0 + 3000, alarm_value: 0x1000 }, // Manual Stop
+    { ts: t0 + 3_000_000,  cleared_ts: t0 + 4000, alarm_value: 0x2000 }, // Config Change
+    { ts: t0 + 4_000_000,  cleared_ts: t0 + 5000, alarm_value: 0x8000 }, // Low DC / Sunrise-Sunset
+    { ts: t0 + 5_000_000,  cleared_ts: t0 + 6000, alarm_value: 0xB003 }, // All 5 non-critical combined
+    { ts: t0 + 6_000_000,  cleared_ts: t0 + 7000, alarm_value: 0xFFFF }, // Comm reset glitch (16 bits)
+    { ts: t0 + 7_000_000,  cleared_ts: t0 + 8000, alarm_value: 0x01FF }, // 9 bits (>8 glitch threshold)
+  ];
+  const res = ih.classifyCriticalAlarms(rows);
+  assert.strictEqual(res.total_episodes, 0);
+  assert.strictEqual(res.live_critical_mask, 0);
+  assert.strictEqual(res.non_critical_skipped, 6);
+  assert.strictEqual(res.glitch_skipped, 2);
+});
+
+test("classifyCriticalAlarms detects every single one of the 11 critical/fault bits", () => {
+  const t0 = 1_700_000_000_000;
+  const rows = ih.HEALTH_ALARM_CATALOG.map((spec, idx) => ({
+    ts: t0 + idx * 3_600_000,
+    cleared_ts: t0 + idx * 3_600_000 + 60_000,
+    // Combine each critical bit with non-critical Low DC (0x8000) to confirm selective masking
+    alarm_value: spec.mask | 0x8000,
+  }));
+  const res = ih.classifyCriticalAlarms(rows);
+  assert.strictEqual(res.total_episodes, 11);
+  assert.strictEqual(res.non_critical_skipped, 0);
+  assert.strictEqual(res.glitch_skipped, 0);
+  for (const spec of ih.HEALTH_ALARM_CATALOG) {
+    assert.strictEqual(res.by_bit[spec.bit].episodes, 1, `Expected 1 episode for bit ${spec.bit}`);
+  }
+});
+
+test("classifyCriticalAlarms applies 15-min per-bit flap dedup and retains live alarms across cutoff", () => {
+  const t0 = 1_700_000_000_000;
+  const rows = [
+    // Two rapid Overtemp flaps 3 min apart -> 1 episode
+    { ts: t0,                  cleared_ts: t0 + 30_000,  alarm_value: 0x0020 },
+    { ts: t0 + 3 * 60_000,     cleared_ts: t0 + 210_000, alarm_value: 0x0020 },
+    // Another Overtemp 20 min later -> 2nd episode
+    { ts: t0 + 20 * 60_000,    cleared_ts: t0 + 21 * 60_000, alarm_value: 0x0020 },
+    // Old cleared Insulation fault BEFORE cutoff -> skipped
+    { ts: t0 - 10 * 86_400_000, cleared_ts: t0 - 9 * 86_400_000, alarm_value: 0x0400 },
+    // Old UNCLEARED (live) AC Protection fault BEFORE cutoff -> MUST still be active!
+    { ts: t0 - 10 * 86_400_000, cleared_ts: null, alarm_value: 0x0100 },
+  ];
+  const res = ih.classifyCriticalAlarms(rows, { cutoffMs: t0 - 1000 });
+  assert.strictEqual(res.by_bit[5].episodes, 2);
+  assert.strictEqual(res.by_bit[5].raw_rows, 3);
+  assert.strictEqual(res.by_bit[10].episodes, 0, "Cleared alarm before cutoff must be excluded");
+  assert.strictEqual(res.by_bit[8].live_active, true, "Live uncleared critical alarm must bypass cutoff");
+  assert.strictEqual((res.live_critical_mask & 0x0100) !== 0, true);
+});
+
+// ── 3. Fleet Peer-Relative Telemetry Analytics ──────────────────────────────
+
+test("computeFleetPeerMetrics calculates Day-1 peer delta-T, cabinet TempINT, open NTC, derating, Zmin, non-curtailed yield & imbalance", () => {
+  const now = Date.UTC(2026, 6, 15, 6, 0, 0); // 14:00 Manila
+  const rows = [];
+
+  // Build 6 midday slots across 5 healthy peer nodes + 1 hot/degraded node + 1 APC-curtailed node
+  const slots = [126, 132, 138, 144, 150, 156]; // 10:30 - 13:00 local (>=6 samples required)
+  for (const slot of slots) {
+    const ts = now - (160 - slot) * 5 * 60_000;
+    for (let i = 1; i <= 5; i++) {
+      rows.push({
+        inverter_ip: `192.168.1.10${i}`,
+        slave: 1,
+        date_local: "2026-07-15",
+        slot_index: slot,
+        ts_ms: ts,
+        pac_w: 180_000,
+        pdc_w: 184_000,
+        temp_c: 55.0,
+        tempint_c_avg: 42.0,
+        tempint_c_max: 43.0,
+        zpos_kohm_min: 1800,
+        zneg_kohm_min: 1750,
+        vpv_p_v_avg: 360,
+        vpv_n_v_avg: 358,
+        iac1_a: 260, iac2_a: 260, iac3_a: 260,
+        vac1_v: 400, vac2_v: 400, vac3_v: 400,
+        power_reduction_bits_last: 0,
+      });
+    }
+    // Degraded node: +12 C hotter heatsink, +10 C hotter cabinet, bit-5 thermal derating,
+    // low Zpos (180 kOhm), low power yield (135 kW vs 180 kW peer = 75%), phase imbalance
+    rows.push({
+      inverter_ip: "192.168.1.110",
+      slave: 1,
+      date_local: "2026-07-15",
+      slot_index: slot,
+      ts_ms: ts,
+      pac_w: 135_000,
+      pdc_w: 145_000,
+      temp_c: 67.0,
+      tempint_c_avg: 52.0,
+      tempint_c_max: 58.0,
+      zpos_kohm_min: 180,
+      zneg_kohm_min: 950,
+      vpv_p_v_avg: 280,
+      vpv_n_v_avg: 440,
+      iac1_a: 210, iac2_a: 185, iac3_a: 205,
+      vac1_v: 406, vac2_v: 396, vac3_v: 401,
+      power_reduction_bits_last: ih.PWR_RED_BIT_HIGH_TEMP,
+    });
+    // APC-curtailed node (bit 1 set): low Pac must NOT penalize peer yield
+    rows.push({
+      inverter_ip: "192.168.1.111",
+      slave: 1,
+      date_local: "2026-07-15",
+      slot_index: slot,
+      ts_ms: ts,
+      pac_w: 90_000,
+      pdc_w: 93_000,
+      temp_c: null, // Open NTC sensor while generating 90 kW
+      tempint_c_avg: 41.0,
+      tempint_c_max: 42.0,
+      zpos_kohm_min: 1900,
+      zneg_kohm_min: 1900,
+      iac1_a: 130, iac2_a: 130, iac3_a: 130,
+      vac1_v: 400, vac2_v: 400, vac3_v: 400,
+      power_reduction_bits_last: ih.PWR_RED_BIT_MODBUS_APC,
+    });
+  }
+
+  const peerMap = ih.computeFleetPeerMetrics(rows, { now });
+  const healthy = peerMap.get("192.168.1.101|1");
+  const hot = peerMap.get("192.168.1.110|1");
+  const curtailed = peerMap.get("192.168.1.111|1");
+
+  assert.ok(healthy && hot && curtailed);
+  assert.strictEqual(healthy.peer_temp_delta_c, 0);
+  assert.strictEqual(hot.peer_temp_delta_c, 12);
+  assert.strictEqual(hot.peer_tempint_delta_c, 10);
+  assert.strictEqual(hot.tempint_max_c, 58);
+  assert.strictEqual(hot.thermal_derate_slots, 6);
+  assert.strictEqual(hot.thermal_derate_min, 30);
+  assert.strictEqual(hot.zmin_kohm, 180);
+  assert.ok(hot.vpv_asymmetry_pct > 20, `Expected high Vpv asymmetry, got ${hot.vpv_asymmetry_pct}`);
+  assert.strictEqual(hot.peer_yield_pct, 75);
+  assert.ok(hot.iac_imbalance_7d_pct > 5, `Expected Iac imbalance > 5%, got ${hot.iac_imbalance_7d_pct}`);
+  assert.ok(hot.vac_imbalance_7d_pct > 1, `Expected Vac imbalance > 1%, got ${hot.vac_imbalance_7d_pct}`);
+
+  // APC-curtailed node should NOT have a low peer_yield_pct penalty, and SHOULD detect open NTC
+  assert.strictEqual(curtailed.peer_yield_pct, null);
+  assert.strictEqual(curtailed.open_ntc_fault, true);
+});
+
+// ── 4. Whole-Inverter 6-Pillar Composite Scoring ────────────────────────────
+
+function makeHealthyNode(slave, now) {
+  return {
+    slave,
+    peer: {
+      peer_temp_delta_c: 0.5,
+      peer_tempint_delta_c: 0.2,
+      tempint_max_c: 43,
+      thermal_derate_min: 0,
+      zmin_kohm: 1800,
+      vpv_asymmetry_pct: 1.5,
+      peer_yield_pct: 99.5,
+      efficiency_delta_pct: 0.0,
+      iac_imbalance_7d_pct: 0.4,
+      vac_imbalance_7d_pct: 0.2,
+      is_online_now: true,
+      last_param_ts_ms: now - 300_000,
+    },
+    critical_alarms: ih.classifyCriticalAlarms([]),
+    stop_counts: {
+      frama: 0, thermal: 0, pi_ana: 0, iac_rms: 0, iac_inst: 0, error_fatal: 0,
+      contactor: 0, varistors: 0, dc_insul: 0, dc_prot: 0, dsp: 0,
+    },
+    is_online_now: true,
+    last_param_ts_ms: now - 300_000,
+  };
+}
+
+test("Healthy 4-stage modern inverter scores Healthy (>=90% health)", () => {
+  const now = Date.now();
+  const res = ih.computeInverterHealth({
+    inverter: 2, // modern Linux commboard
+    ip: "192.168.1.102",
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [1, 2, 3, 4].map((s) => makeHealthyNode(s, now)),
+    control: { availability_14d_pct: 99.8 },
+    now,
+  });
+  assert.strictEqual(res.tier, "healthy");
+  assert.ok(res.health_pct >= 95, `Expected >=95% health, got ${res.health_pct}`);
+  assert.strictEqual(res.future_proofing.is_legacy_commboard, false);
+  assert.strictEqual(res.future_proofing.lost_capacity_kw, 0);
+});
+
+test("Legacy 2014 Boa/RTOS commboard alone stays Healthy while emitting future-proofing info finding", () => {
+  const now = Date.now();
+  const res = ih.computeInverterHealth({
+    inverter: 1, // Legacy 2014 Boa/RTOS commboard
+    ip: "192.168.1.101",
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [1, 2, 3, 4].map((s) => makeHealthyNode(s, now)),
+    control: { availability_14d_pct: 99.5 },
+    now,
+  });
+  assert.strictEqual(res.tier, "healthy", `Pure legacy commboard should stay healthy, got ${res.tier} (risk ${res.risk_score})`);
+  assert.strictEqual(res.future_proofing.is_legacy_commboard, true);
+  assert.ok(res.top_findings.some((f) => f.severity === "info" && f.pillar === "control_comms"));
+  assert.ok(res.future_proofing.spares_suggested.some((s) => s.includes("Commboard")));
+});
+
+test("Worst-pillar dominance prevents 3 healthy stages from masking 1 dying IGBT stage", () => {
+  const now = Date.now();
+  const dyingN3 = makeHealthyNode(3, now);
+  dyingN3.stop_counts.frama = 4;
+  dyingN3.stop_counts.thermal = 4;
+  dyingN3.stop_counts.iac_inst = 2;
+  dyingN3.peer.iac_imbalance_7d_pct = 9.5;
+  dyingN3.peer.peer_temp_delta_c = 11.0;
+
+  const res = ih.computeInverterHealth({
+    inverter: 8,
+    ip: "192.168.1.108",
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [makeHealthyNode(1, now), makeHealthyNode(2, now), dyingN3, makeHealthyNode(4, now)],
+    control: { availability_14d_pct: 99.0 },
+    now,
+  });
+  assert.ok(res.pillars.igbt.risk >= 65, `Expected high IGBT pillar risk, got ${res.pillars.igbt.risk}`);
+  assert.ok(res.tier === "aging" || res.tier === "eol", `Expected Degraded/Urgent, got ${res.tier} (${res.risk_score})`);
+  assert.ok(res.health_pct <= 50, `Expected <=50% health, got ${res.health_pct}`);
+});
+
+test("Hard veto floors promote fatal stop #28 and live critical alarms immediately", () => {
+  const now = Date.now();
+  const fatalNode = makeHealthyNode(1, now);
+  fatalNode.stop_counts.error_fatal = 1;
+
+  const fatalRes = ih.computeInverterHealth({
+    inverter: 9,
+    ip: "192.168.1.109",
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [fatalNode, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    now,
+  });
+  assert.strictEqual(fatalRes.tier, "eol");
+  assert.ok(fatalRes.risk_score >= 78);
+
+  // Live uncleared Insulation / Ground Fault (0x0400) on otherwise clean inverter
+  const liveNode = makeHealthyNode(2, now);
+  liveNode.critical_alarms = ih.classifyCriticalAlarms([
+    { ts: now - 60_000, cleared_ts: null, alarm_value: 0x0400 },
+  ]);
+  const liveRes = ih.computeInverterHealth({
+    inverter: 10,
+    ip: "192.168.1.110",
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [makeHealthyNode(1, now), liveNode, makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    now,
+  });
+  assert.ok(liveRes.risk_score >= 65, `Live critical alarm must trigger >=65 risk, got ${liveRes.risk_score}`);
+  assert.ok(liveRes.tier === "aging" || liveRes.tier === "eol");
+  assert.strictEqual(liveRes.critical_alarms.live_mask, 0x0400);
+});
+
+test("Missing stage bays (2/4 active) elevate Capacity pillar and track lost kW + spares", () => {
+  const now = Date.now();
+  const res = ih.computeInverterHealth({
+    inverter: 22,
+    ip: "192.168.1.122",
+    configured_slaves: [1, 2],
+    nodes: [makeHealthyNode(1, now), makeHealthyNode(2, now)],
+    now,
+  });
+  assert.strictEqual(res.future_proofing.configured_stages, 2);
+  assert.strictEqual(res.pillars.capacity_redundancy.metrics.missing_bays, 2);
+  assert.ok(res.future_proofing.lost_capacity_kw > 490);
+  assert.ok(res.pillars.capacity_redundancy.risk >= 55);
+  assert.ok(res.tier !== "healthy", `2/4 inverter with zero redundancy must not be Healthy, got ${res.tier}`);
+  assert.ok(res.future_proofing.spares_suggested.some((s) => s.includes("Power Stage")));
+});
+
+test("Completely silent or 0-stage inverter reports Offline, never Healthy", () => {
+  const now = Date.now();
+  const zeroStage = ih.computeInverterHealth({
+    inverter: 19,
+    ip: "192.168.1.119",
+    configured_slaves: [],
+    nodes: [],
+    now,
+  });
+  assert.strictEqual(zeroStage.tier, "offline");
+  assert.strictEqual(zeroStage.health_pct, 0);
+
+  const silent = ih.computeInverterHealth({
+    inverter: 11,
+    ip: "192.168.1.111",
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [1, 2, 3, 4].map((s) => ({
+      slave: s,
+      peer: {},
+      critical_alarms: ih.classifyCriticalAlarms([]),
+      stop_counts: {},
+      is_online_now: false,
+      last_param_ts_ms: null,
+    })),
+    now,
+  });
+  assert.strictEqual(silent.tier, "offline");
+  assert.strictEqual(silent.data_quality.is_silent, true);
+});
+
+test("7-day trend velocity classifies worsening, improving, and stable correctly", () => {
+  const now = Date.now();
+  const node = makeHealthyNode(1, now);
+  node.stop_counts.thermal = 2;
+  node.peer.peer_temp_delta_c = 10;
+
+  const worsening = ih.computeInverterHealth({
+    inverter: 14,
+    ip: "192.168.1.114",
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [node, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    trend: { prev_risk_7d: 5 },
+    now,
+  });
+  assert.strictEqual(worsening.trend.direction, "worsening");
+  assert.ok(worsening.trend.delta_7d >= 5);
+
+  const improving = ih.computeInverterHealth({
+    inverter: 14,
+    ip: "192.168.1.114",
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [1, 2, 3, 4].map((s) => makeHealthyNode(s, now)),
+    trend: { prev_risk_7d: 40 },
+    now,
+  });
+  assert.strictEqual(improving.trend.direction, "improving");
+  assert.ok(improving.trend.delta_7d <= -5);
+});
+
+console.log(`\n[inverterHealthCore.test.js] ${passed} passed, ${failed} failed\n`);
+if (failed > 0) process.exit(1);

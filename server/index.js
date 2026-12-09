@@ -64,6 +64,9 @@ const {
   findAlarmByIdArchiveAware,
   findStopReasonByIdArchiveAware,
   findStopReasonByAlarmIdArchiveAware,
+  listArchiveMonthKeys,
+  queryAllAlarmsArchiveAware,
+  queryStopReasonsRangeArchiveAware,
   archiveStopReasonsBeforeCutoff,
   archiveReadingsRows,
   archiveEnergyRows,
@@ -174,6 +177,8 @@ const dailyAggregator = require("./dailyAggregator");
 const igbtHealth = require("./igbtHealth");
 const igbtThermal = require("./igbtThermal");
 const acContactor = require("./acContactorHealth");
+const inverterHealthService = require("./inverterHealthService");
+const inverterHealthXlsx = require("./inverterHealthXlsx");
 const stopReasonAggregator = require("./stopReasonAggregator");
 const criticalAlarmPatterns = require("./criticalAlarmPatterns");
 const { ApcVerifier } = require("./apcVerify");
@@ -6057,8 +6062,16 @@ async function proxyToRemote(req, res, tokenOverride = "", options = {}) {
       timeout: timeoutMs,
     }));
     const contentType = String(upstream.headers.get("content-type") || "");
-    const bodyText = await upstream.text();
+    const contentDisposition = upstream.headers.get("content-disposition");
     res.status(upstream.status);
+    if (contentDisposition) {
+      res.set("Content-Disposition", contentDisposition);
+    }
+    if (/spreadsheetml|octet-stream|application\/zip|application\/pdf/i.test(contentType)) {
+      res.set("Content-Type", contentType);
+      return res.send(Buffer.from(await upstream.arrayBuffer()));
+    }
+    const bodyText = await upstream.text();
     if (/application\/json/i.test(contentType)) {
       // Forward the gateway's JSON bytes verbatim instead of parsing then
       // re-stringifying (a wasteful CPU + allocation round-trip on the remote
@@ -6067,6 +6080,7 @@ async function proxyToRemote(req, res, tokenOverride = "", options = {}) {
       res.set("Content-Type", contentType || "application/json; charset=utf-8");
       return res.send(bodyText && bodyText.trim() ? bodyText : "{}");
     }
+    if (contentType) res.set("Content-Type", contentType);
     return res.send(bodyText);
   } catch (err) {
     return res
@@ -15163,6 +15177,10 @@ function computeIgbtFleetSummary(windowDays) {
   let totalImbalance = 0;
   let imbalanceCount = 0;
 
+  // Bulk 7-day rolling under-load imbalance fallback so night-time / cloudy
+  // periods do not silently zero out chronic phase-current imbalance.
+  const rolling7dMap = inverterHealthService.loadRollingImbalance7d(db, now);
+
   for (const { inverter: inv, ip, slave } of enumerateConfiguredNodes(ipConfig)) {
     const thermalCount = stopReasonAggregator.countMotivesCombined(db, ip, slave, cutoffMs, [7, 21]);
     const framaCount = stopReasonAggregator.countMotivesCombined(db, ip, slave, cutoffMs, [13, 29, 30]);
@@ -15177,9 +15195,18 @@ function computeIgbtFleetSummary(windowDays) {
         ORDER BY ts_ms DESC
     `).all(ip, slave, oneHourAgo);
 
-    const imbalancePct = igbtHealth.medianImbalance(paramRows);
+    const liveImbal = igbtHealth.medianImbalanceWithCount(paramRows);
+    const roll7d = rolling7dMap.get(`${ip}|${slave}`) || null;
+    const imbalancePct = liveImbal.sample_count > 0
+      ? liveImbal.value
+      : (roll7d?.iac_imbalance_pct ?? null);
+    const imbalanceSampleCount = liveImbal.sample_count > 0
+      ? liveImbal.sample_count
+      : (roll7d?.iac_sample_count || 0);
     const tempC = paramRows?.[0]?.temp_c || null;
     const currentAlarmBits = Number(paramRows?.[0]?.inv_alarms || 0) | 0;
+    const lastParamTs = paramRows?.[0]?.ts_ms ?? roll7d?.last_param_ts_ms ?? null;
+    const isOnlineNow = paramRows?.[0]?.ts_ms != null && (now - paramRows[0].ts_ms) < 10 * 60 * 1000;
 
     const yoyBlock = computeYoyThermalBlock(ip, slave);
 
@@ -15191,14 +15218,27 @@ function computeIgbtFleetSummary(windowDays) {
       yoy_drift_c: yoyBlock.yoy_drift_c,
     });
 
+    const dq = igbtHealth.dataQualityFlags({
+      thermalCount,
+      framaCount,
+      piAnaCount,
+      imbalanceSampleCount,
+      lastParamTsMs: lastParamTs,
+      now,
+    });
+    // Honest offline tier: never pretend a completely silent/unseen node is Healthy (0.0)
+    const effectiveTier = (dq.is_silent && !isOnlineNow && scoreResult.score === 0)
+      ? null
+      : scoreResult.tier;
+
     const lastEvent = stopReasonAggregator.findLastStopEvent(db, ip, slave);
 
     const node = {
       inverter: inv,
       ip,
       slave,
-      health_score: scoreResult.score,
-      tier: scoreResult.tier,
+      health_score: effectiveTier == null ? null : scoreResult.score,
+      tier: effectiveTier,
       frama_total: framaCount,
       frama_branch1: stopReasonAggregator.countMotivesCombined(db, ip, slave, cutoffMs, [29]),
       frama_branch2: stopReasonAggregator.countMotivesCombined(db, ip, slave, cutoffMs, [30]),
@@ -15207,12 +15247,15 @@ function computeIgbtFleetSummary(windowDays) {
       pi_ana_trips: piAnaCount,
       temp_pe_now_c: tempC,
       imbalance_pct: imbalancePct,
+      imbalance_sample_count: imbalanceSampleCount,
+      imbalance_source: liveImbal.sample_count > 0 ? "1h" : (roll7d?.iac_sample_count ? "7d_rolling" : "none"),
+      data_quality: dq,
       last_event_ms: lastEvent?.read_at_ms || null,
       last_event_motive_name: lastEvent ? getMotiveLabel(lastEvent.motive_code) : null,
       current_alarm_bits: currentAlarmBits,
       live_alarm_bits: getLiveAlarmBitmap(inv, slave),
-      last_param_ts_ms: paramRows?.[0]?.ts_ms || null,
-      is_online_now: paramRows?.[0]?.ts_ms != null && (now - paramRows[0].ts_ms) < 10 * 60 * 1000,
+      last_param_ts_ms: lastParamTs,
+      is_online_now: isOnlineNow,
       yoy_drift_c: yoyBlock.yoy_drift_c,
       baseline_ready: !!yoyBlock.progress?.ready,
       baseline_progress_ratio: Number((yoyBlock.progress?.ratio || 0).toFixed(3)),
@@ -15235,8 +15278,8 @@ function computeIgbtFleetSummary(windowDays) {
 
     nodes.push(node);
 
-    if (scoreResult.tier) {
-      tierCounts[scoreResult.tier]++;
+    if (effectiveTier) {
+      tierCounts[effectiveTier]++;
     } else {
       tierCounts.offline++;
     }
@@ -15988,14 +16031,33 @@ function loadContactorSignals(inv, ip, slave, cutoffMs, now) {
   );
   const alarm_episode_count  = acContactor.countContactorAlarmEpisodes(alarmRows);
   const chatter_count        = acContactor.detectChatter(alarmRows);
-  const vac_imbalance_pct    = acContactor.vacImbalanceUnderLoad(paramRows);
-  const iac_imbalance_pct    = acContactor.iacImbalanceUnderLoad(paramRows);
+  let vac_imbalance_pct      = acContactor.vacImbalanceUnderLoad(paramRows);
+  let iac_imbalance_pct      = acContactor.iacImbalanceUnderLoad(paramRows);
   // Sample count is the same shape we use for IGBT: rows where iac avg > 0.
   let imbalance_sample_count = 0;
   for (const r of paramRows) {
     const i1 = Number(r?.iac1_a), i2 = Number(r?.iac2_a), i3 = Number(r?.iac3_a);
     if (![i1, i2, i3].every(Number.isFinite)) continue;
     if ((i1 + i2 + i3) / 3 >= acContactor.VAC_LOAD_FLOOR_A) imbalance_sample_count++;
+  }
+  // 7-day rolling fallback when last 1h had no under-load samples (night / clouds)
+  if (imbalance_sample_count === 0) {
+    const sevenDayRows = db.prepare(`
+      SELECT vac1_v, vac2_v, vac3_v, iac1_a, iac2_a, iac3_a, ts_ms
+        FROM inverter_5min_param
+       WHERE inverter_ip = ? AND slave = ? AND ts_ms > ?
+       ORDER BY ts_ms DESC
+    `).all(ip, slave, now - 7 * 86_400_000);
+    if (sevenDayRows.length > 0) {
+      vac_imbalance_pct = acContactor.vacImbalanceUnderLoad(sevenDayRows);
+      iac_imbalance_pct = acContactor.iacImbalanceUnderLoad(sevenDayRows);
+      for (const r of sevenDayRows) {
+        const i1 = Number(r?.iac1_a), i2 = Number(r?.iac2_a), i3 = Number(r?.iac3_a);
+        if ([i1, i2, i3].every(Number.isFinite) && (i1 + i2 + i3) / 3 >= acContactor.VAC_LOAD_FLOOR_A) {
+          imbalance_sample_count++;
+        }
+      }
+    }
   }
 
   // v2.11.x Slice κ — cycle-rate (Δ-Conex per day, 30-day rolling).
@@ -16359,6 +16421,288 @@ app.get("/api/contactor/fleet.csv", (req, res) => {
     res.send(csv);
   } catch (err) {
     console.error("[Contactor] /api/contactor/fleet.csv error:", err.message);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// ─── Comprehensive Whole-Inverter Health & Future-Proofing API + XLSX ────────
+
+function _buildInverterHealthCtx() {
+  return {
+    db,
+    loadIpConfigFromDb,
+    computeYoyThermalBlock,
+    loadCriticalPatterns,
+    queryAllAlarmsArchiveAware,
+    queryStopReasonsRangeArchiveAware,
+    listArchiveMonthKeys,
+    ratedKwPerNode: NODE_KW_MAX,
+    totalInverters: Math.max(1, Number(getSetting("inverterCount", 27)) || 27),
+  };
+}
+
+// GET /api/inverter-health/fleet — Holistic 6-pillar health for all 27 inverters
+app.get("/api/inverter-health/fleet", (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
+  try {
+    const rawDays = req.query?.days;
+    const data = inverterHealthService.computeFleetInverterHealth(
+      _buildInverterHealthCtx(),
+      { windowDays: rawDays },
+    );
+    res.json(data);
+  } catch (err) {
+    console.error("[InverterHealth] /api/inverter-health/fleet error:", err.message);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/inverter-health/fleet.xlsx — Full 7-sheet styled XLSX workbook
+app.get("/api/inverter-health/fleet.xlsx", async (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
+  try {
+    const rawDays = req.query?.days;
+    const fleetData = inverterHealthService.computeFleetInverterHealth(
+      _buildInverterHealthCtx(),
+      { windowDays: rawDays, includeExportEvents: true },
+    );
+    const buf = await inverterHealthXlsx.buildFleetInverterHealthXlsx(fleetData, {
+      plantName: getSetting("plantName", "ADSI Solar Plant"),
+    });
+    const dateStr = new Date().toISOString().split("T")[0];
+    const winTag = fleetData.all_history ? "all-history" : `${fleetData.rolling_window_days}d`;
+    res.set({
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "Content-Disposition": `attachment; filename="adsi-inverter-health-fleet-${winTag}-${dateStr}.xlsx"`,
+    });
+    res.send(buf);
+  } catch (err) {
+    console.error("[InverterHealth] /api/inverter-health/fleet.xlsx error:", err.message);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/inverter-health/fleet.csv — CSV export
+app.get("/api/inverter-health/fleet.csv", (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
+  try {
+    const rawDays = req.query?.days;
+    const fleetData = inverterHealthService.computeFleetInverterHealth(
+      _buildInverterHealthCtx(),
+      { windowDays: rawDays },
+    );
+    const csv = inverterHealthService.buildInverterHealthCsv(fleetData);
+    const dateStr = new Date().toISOString().split("T")[0];
+    res.set({
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="adsi-inverter-health-fleet-${dateStr}.csv"`,
+    });
+    res.send(csv);
+  } catch (err) {
+    console.error("[InverterHealth] /api/inverter-health/fleet.csv error:", err.message);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/igbt/fleet.xlsx — IGBT Fleet XLSX workbook
+app.get("/api/igbt/fleet.xlsx", async (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
+  try {
+    const windowDays = parseWindowDays(req);
+    const data = computeIgbtFleetSummary(windowDays);
+    const buf = await inverterHealthXlsx.buildIgbtFleetXlsx(
+      { generated_at_ms: Date.now(), rolling_window_days: windowDays, ...data },
+      { plantName: getSetting("plantName", "ADSI Solar Plant") },
+    );
+    const dateStr = new Date().toISOString().split("T")[0];
+    res.set({
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "Content-Disposition": `attachment; filename="adsi-igbt-fleet-${windowDays}d-${dateStr}.xlsx"`,
+    });
+    res.send(buf);
+  } catch (err) {
+    console.error("[IGBT] /api/igbt/fleet.xlsx error:", err.message);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/contactor/fleet.xlsx — AC Contactor (K1) Fleet XLSX workbook
+app.get("/api/contactor/fleet.xlsx", async (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
+  try {
+    const now = Date.now();
+    const windowDays = parseWindowDays(req);
+    const cutoffMs = now - windowDays * 24 * 60 * 60 * 1000;
+    const ipConfig = loadIpConfigFromDb();
+    const nodes = [];
+    for (const { inverter: inv, ip, slave } of enumerateConfiguredNodes(ipConfig)) {
+      const sig = loadContactorSignals(inv, ip, slave, cutoffMs, now);
+      const scoreResult = acContactor.computeContactorScore({
+        stop_count: sig.stop_count,
+        alarm_episode_count: sig.alarm_episode_count,
+        chatter_count: sig.chatter_count,
+        vac_imbalance_pct: sig.vac_imbalance_pct,
+        iac_imbalance_pct: sig.iac_imbalance_pct,
+        cycle_rate_per_day: sig.cycle_rate_per_day,
+      });
+      const lastStop = sig.recent_stop_events[0] || null;
+      nodes.push({
+        inverter: inv, ip, slave,
+        health_score: scoreResult.score,
+        tier: scoreResult.tier,
+        stop_count: sig.stop_count,
+        alarm_episode_count: sig.alarm_episode_count,
+        chatter_count: sig.chatter_count,
+        vac_imbalance_pct: sig.vac_imbalance_pct,
+        iac_imbalance_pct: sig.iac_imbalance_pct,
+        conex_lifetime: sig.conex_lifetime_last,
+        cycle_rate_per_day: sig.cycle_rate_per_day,
+        is_online_now: sig.last_param_ts_ms !== null && (now - sig.last_param_ts_ms) < 10 * 60 * 1000,
+        last_event_motive_name: lastStop ? getMotiveLabel(lastStop.motive_code) : null,
+      });
+    }
+    const buf = await inverterHealthXlsx.buildContactorFleetXlsx(
+      { generated_at_ms: now, rolling_window_days: windowDays, nodes },
+      { plantName: getSetting("plantName", "ADSI Solar Plant") },
+    );
+    const dateStr = new Date(now).toISOString().split("T")[0];
+    res.set({
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "Content-Disposition": `attachment; filename="adsi-contactor-fleet-${windowDays}d-${dateStr}.xlsx"`,
+    });
+    res.send(buf);
+  } catch (err) {
+    console.error("[Contactor] /api/contactor/fleet.xlsx error:", err.message);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// DELETE /api/inverter-health/maintenance/:id — Delete maintenance record
+app.delete("/api/inverter-health/maintenance/:id", (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res, "", { forwardOperatorAuth: true });
+  try {
+    const auth = req.dashboardAuth;
+    const isDevOrLocal =
+      auth?.mode === "loopback" ||
+      auth?.mode === "remote-token" ||
+      browserAuth.isDeveloperSession(auth?.session) ||
+      isAuthorizedPlantWideControl(req.body || {}, req);
+    if (!isDevOrLocal) {
+      return res.status(403).json({ ok: false, error: "Developer or control authorization required" });
+    }
+    const out = inverterHealthService.deleteMaintenanceLog(db, req.params.id);
+    if (!out.deleted) return res.status(404).json({ ok: false, error: "Maintenance log not found" });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/inverter-health/:inverter/passport.xlsx — Single-inverter XLSX passport
+app.get("/api/inverter-health/:inverter/passport.xlsx", async (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
+  try {
+    const inv = Number(req.params.inverter);
+    const invMax = Math.max(27, Number(getSetting("inverterCount", 27)) || 27);
+    if (!Number.isFinite(inv) || inv < 1 || inv > invMax) {
+      return res.status(400).json({ ok: false, error: "Invalid inverter number" });
+    }
+    const passport = inverterHealthService.computeSingleInverterPassport(
+      _buildInverterHealthCtx(),
+      inv,
+      { windowDays: req.query?.days, allEvents: true },
+    );
+    if (!passport) return res.status(404).json({ ok: false, error: "Inverter not found" });
+    const buf = await inverterHealthXlsx.buildSingleInverterPassportXlsx(passport, {
+      plantName: getSetting("plantName", "ADSI Solar Plant"),
+    });
+    const dateStr = new Date().toISOString().split("T")[0];
+    const invTag = `INV${String(inv).padStart(2, "0")}`;
+    res.set({
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "Content-Disposition": `attachment; filename="adsi-health-passport-${invTag}-${dateStr}.xlsx"`,
+    });
+    res.send(buf);
+  } catch (err) {
+    console.error("[InverterHealth] passport.xlsx error:", err.message);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/inverter-health/:inverter/maintenance — List maintenance records for inverter
+app.get("/api/inverter-health/:inverter/maintenance", (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
+  try {
+    const inv = Number(req.params.inverter);
+    if (!Number.isFinite(inv) || inv < 1 || inv > 99) {
+      return res.status(400).json({ ok: false, error: "Invalid inverter number" });
+    }
+    const rows = inverterHealthService.listMaintenanceLogs(db, inv, req.query?.limit || 50);
+    res.json({ ok: true, inverter: inv, entries: rows });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// POST /api/inverter-health/:inverter/maintenance — Log maintenance & optional baseline reset
+app.post("/api/inverter-health/:inverter/maintenance", express.json(), (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res, "", { forwardOperatorAuth: true });
+  try {
+    const inv = Number(req.params.inverter);
+    const invMax = Math.max(27, Number(getSetting("inverterCount", 27)) || 27);
+    if (!Number.isFinite(inv) || inv < 1 || inv > invMax) {
+      return res.status(400).json({ ok: false, error: "Invalid inverter number" });
+    }
+    const body = req.body || {};
+    const headerActor = String(req.headers["x-dashboard-operator"] || "").trim();
+    const sessionUser = req.dashboardAuth?.session?.username || "";
+    const performedBy = String(body.performed_by || headerActor || sessionUser || getSetting("operatorName", "OPERATOR")).trim() || "OPERATOR";
+    const entry = inverterHealthService.addMaintenanceLog(db, {
+      inverter: inv,
+      slave: Number(body.slave || 0),
+      subsystem: body.subsystem || "all",
+      action_type: body.action_type,
+      notes: body.notes || "",
+      performed_by: performedBy,
+      performed_at_ms: body.performed_at_ms,
+      reset_baseline: body.reset_baseline !== false,
+    });
+    try {
+      insertAuditLogRow({
+        ts: Date.now(),
+        operator: performedBy,
+        inverter: inv,
+        node: Number(body.slave || 0),
+        action: "health_maintenance_logged",
+        scope: String(body.subsystem || "all"),
+        result: "ok",
+        reason: `${entry.action_type}${entry.reset_baseline ? " [baseline-reset]" : ""}${entry.notes ? `: ${entry.notes}` : ""}`.slice(0, 300),
+      });
+    } catch (_) {}
+    res.json({ ok: true, entry });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/inverter-health/:inverter — Single-Inverter Health Passport
+app.get("/api/inverter-health/:inverter", (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
+  try {
+    const inv = Number(req.params.inverter);
+    const invMax = Math.max(27, Number(getSetting("inverterCount", 27)) || 27);
+    if (!Number.isFinite(inv) || inv < 1 || inv > invMax) {
+      return res.status(400).json({ ok: false, error: "Invalid inverter number" });
+    }
+    const passport = inverterHealthService.computeSingleInverterPassport(
+      _buildInverterHealthCtx(),
+      inv,
+      { windowDays: req.query?.days },
+    );
+    if (!passport) return res.status(404).json({ ok: false, error: "Inverter not found" });
+    res.json(passport);
+  } catch (err) {
+    console.error("[InverterHealth] /api/inverter-health/:inverter error:", err.message);
     res.status(500).json({ ok: false, error: err.message });
   }
 });
@@ -27158,6 +27502,45 @@ setInterval(_captureIgbtHealthSnapshots, 5 * 60 * 1000).unref();
 // Prune once at boot (10 min offset) then every 6 h.
 setTimeout(_pruneIgbtHealthSnapshots, 10 * 60 * 1000).unref();
 setInterval(_pruneIgbtHealthSnapshots, 6 * 60 * 60 * 1000).unref();
+
+// Whole-Inverter 6-pillar health snapshots & historical backfill (gateway-only).
+function _backfillAndCaptureInverterHealth() {
+  if (isRemoteMode() || !db || !db.open) return;
+  try {
+    const bf = inverterHealthService.backfillInverterHealthHistory(_buildInverterHealthCtx());
+    if (bf.rows_inserted > 0) {
+      console.log(`[inverter-health] backfilled ${bf.rows_inserted} historical snapshots across ${bf.days_backfilled} days`);
+    }
+  } catch (err) {
+    console.warn("[inverter-health] historical backfill failed:", err?.message || err);
+  }
+  try {
+    inverterHealthService.captureInverterHealthSnapshots(_buildInverterHealthCtx());
+  } catch (err) {
+    console.warn("[inverter-health] initial snapshot capture failed:", err?.message || err);
+  }
+}
+function _captureInverterHealthPeriodic() {
+  if (isRemoteMode() || !db || !db.open) return;
+  try {
+    inverterHealthService.captureInverterHealthSnapshots(_buildInverterHealthCtx());
+  } catch (err) {
+    console.warn("[inverter-health] periodic snapshot failed:", err?.message || err);
+  }
+}
+function _pruneInverterHealthPeriodic() {
+  if (isRemoteMode() || !db || !db.open) return;
+  try {
+    const pruned = inverterHealthService.pruneInverterHealthSnapshots(db);
+    if (pruned > 0) console.log(`[inverter-health] pruned ${pruned} snapshots older than 365 d`);
+  } catch (err) {
+    console.warn("[inverter-health] prune failed:", err?.message || err);
+  }
+}
+setTimeout(_backfillAndCaptureInverterHealth, 45 * 1000).unref();
+setInterval(_captureInverterHealthPeriodic, 30 * 60 * 1000).unref();
+setTimeout(_pruneInverterHealthPeriodic, 12 * 60 * 1000).unref();
+setInterval(_pruneInverterHealthPeriodic, 6 * 60 * 60 * 1000).unref();
 
 // ─── v2.11.x Slice κ.3 — Critical Alarm Pattern auto-block enforcer ──────────
 // Operator rule (2026-05-11): "2-day recurring 0x0240 or 0x0210 episode count

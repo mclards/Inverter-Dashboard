@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="ADSI Dashboard" />
     <link rel="apple-touch-icon" href="/assets/icon-256.png" />
-    <link rel="stylesheet" href="css/style.css?v=2.2.1" />
+    <link rel="stylesheet" href="css/style.css?v=2.2.2" />
     <script>
       // Pre-paint calibrator-mode gate. Runs during <head> parsing — before
       // <body> exists — so the fleet dashboard chrome is hidden on the very
@@ -136,7 +136,7 @@
           <span class="nav-label">Inverters</span>
           <span class="nav-btn-arrow mdi mdi-chevron-right" aria-hidden="true"></span>
         </button>
-        <button class="nav-btn" data-page="igbt-health" title="Power electronics asset health: IGBT module aging + AC contactor (K1) wear across the 27-inverter fleet.">
+        <button class="nav-btn" data-page="igbt-health" title="Whole-inverter health &amp; future-proofing (all 6 hardware pillars, all critical alarms) + IGBT &amp; AC contactor (K1) wear across the 27-inverter fleet.">
           <span class="nav-icon"><span class="mdi mdi-heart-pulse"></span></span>
           <span class="nav-label">Asset Health</span>
           <span class="nav-btn-arrow mdi mdi-chevron-right" aria-hidden="true"></span>
@@ -986,25 +986,63 @@
           <div class="exp-card">
             <div class="exp-head">
               <div class="exp-icon exp-icon-report"><span class="mdi mdi-heart-pulse" aria-hidden="true"></span></div>
-              <div class="exp-title">Asset Health Snapshot</div>
+              <div class="exp-title">Inverter Health &amp; Future-Proofing (XLSX)</div>
             </div>
             <div class="exp-desc">
-              Fleet-wide IGBT health snapshot for capital planning. One row per node
-              with composite score, tier, FRAMA / thermal / PI counts (90-day window),
-              current temperature, phase imbalance, and last stop event.
+              Complete 7-sheet Excel workbook ranking all 27 inverters across all 6 hardware
+              pillars (IGBT, AC/K1, Cooling, DC/Insulation, Control/Commboard, Capacity),
+              all 108 stages (N1–N4), archive-aware critical alarms &amp; stops (excluding
+              non-critical alarms), peer thermal/yield analytics, and spares action plan.
+            </div>
+            <div class="exp-row">
+              <label for="expHealthWindowSel">History Window</label>
+              <select id="expHealthWindowSel" class="sel">
+                <option value="all" selected>All History (Hot + Archive Shards)</option>
+                <option value="365">Last 365 Days</option>
+                <option value="180">Last 180 Days</option>
+                <option value="90">Last 90 Days</option>
+                <option value="30">Last 30 Days</option>
+              </select>
             </div>
             <div class="exp-note">
-              Live snapshot — no date range; reflects the moment Export is clicked.
-              UTF-8 with BOM for Excel compatibility.
+              Utilizes all existing hot + monthly archive shard history. Styled multi-sheet
+              .xlsx workbooks ready for engineering review and capital planning.
             </div>
-            <div class="exp-actions">
+            <div class="exp-actions" style="display:flex;flex-wrap:wrap;gap:6px;">
               <button
-                id="btnExportIgbtFleetCsv"
+                id="btnExportInverterHealthXlsx"
                 class="btn btn-accent btn-full"
                 type="button"
-                title="Download the current fleet health snapshot as CSV."
+                title="Download complete 7-sheet Whole-Inverter Health &amp; Future-Proofing Excel workbook (.xlsx)."
               >
-                <span class="mdi mdi-download-outline" aria-hidden="true"></span><span>Export</span>
+                <span class="mdi mdi-file-excel-outline" aria-hidden="true"></span><span>Whole-Inverter Report (.xlsx)</span>
+              </button>
+              <button
+                id="btnExportIgbtFleetXlsx"
+                class="btn btn-outline"
+                type="button"
+                style="flex:1 1 46%;"
+                title="Download IGBT Modules Fleet assessment as .xlsx."
+              >
+                <span class="mdi mdi-file-excel-outline" aria-hidden="true"></span><span>IGBT (.xlsx)</span>
+              </button>
+              <button
+                id="btnExportContactorFleetXlsx"
+                class="btn btn-outline"
+                type="button"
+                style="flex:1 1 46%;"
+                title="Download AC Contactor (K1) Fleet assessment as .xlsx."
+              >
+                <span class="mdi mdi-file-excel-outline" aria-hidden="true"></span><span>AC K1 (.xlsx)</span>
+              </button>
+              <button
+                id="btnExportIgbtFleetCsv"
+                class="btn btn-outline"
+                type="button"
+                style="flex:1 1 100%;"
+                title="Download legacy IGBT fleet health snapshot as CSV."
+              >
+                <span class="mdi mdi-download-outline" aria-hidden="true"></span><span>Legacy IGBT CSV</span>
               </button>
             </div>
             <div class="exp-result" id="expIgbtFleetResult"></div>
@@ -1226,15 +1264,16 @@
         <div id="plantCapPageContainer" class="plant-cap-page-container"></div>
       </section>
 
-      <!-- --- PAGE: POWER ELECTRONICS HEALTH (IGBT + AC Contactor) ---------------- -->
-      <!-- v2.11.x Slice κ — IGBT and AC contactor are coupled by the AC current/voltage
-           flow path; this page surfaces both subsystems together with a linked-findings
-           banner in each drilldown. Internal id kept as page-igbt-health for back-compat
-           with deep links + nav routing. -->
+      <!-- --- PAGE: ASSET HEALTH (Whole Inverter + IGBT + AC Contactor) ----------- -->
       <section id="page-igbt-health" class="page">
-        <!-- Subsystem tabs — switch between IGBT and AC Contactor health views -->
-        <div class="pe-tabs" id="peSubsystemTabs" role="tablist" aria-label="Power electronics subsystem">
-          <button class="pe-tab" data-pe-tab="igbt" data-selected="true" role="tab" aria-selected="true"
+        <!-- Subsystem tabs — Whole-Inverter Overview (default) + IGBT + AC Contactor -->
+        <div class="pe-tabs" id="peSubsystemTabs" role="tablist" aria-label="Asset health subsystem">
+          <button class="pe-tab" data-pe-tab="inverter" data-selected="true" role="tab" aria-selected="true"
+                  title="Whole-inverter health &amp; future-proofing across all 6 hardware pillars: IGBT stages, AC switchgear/K1, cooling/derating, DC insulation/yield, control/commboard, and stage capacity.">
+            <span class="mdi mdi-shield-check-outline" aria-hidden="true"></span>
+            <span>Whole Inverter</span>
+          </button>
+          <button class="pe-tab" data-pe-tab="igbt" data-selected="false" role="tab" aria-selected="false"
                   title="IGBT module aging — thermal trips, FRAMA branch faults, PI controller saturation, phase-current imbalance, year-over-year thermal drift.">
             <span class="mdi mdi-chip" aria-hidden="true"></span>
             <span>IGBT Modules</span>
@@ -1249,23 +1288,42 @@
         <div class="page-toolbar">
           <div class="tl-left">
             <div class="tier-filter-group" id="igbtTierFilters">
-              <button class="tier-chip tier-all" data-tier="all" data-selected="true">All Nodes</button>
-              <button class="tier-chip tier-healthy" data-tier="healthy">Healthy</button>
-              <button class="tier-chip tier-watch" data-tier="watch">Watch</button>
-              <button class="tier-chip tier-aging" data-tier="aging">Aging</button>
-              <button class="tier-chip tier-eol" data-tier="eol">EOL</button>
+              <button class="tier-chip tier-all" data-tier="all" data-selected="true">All</button>
+              <button class="tier-chip tier-eol" data-tier="eol" data-selected="false">Urgent</button>
+              <button class="tier-chip tier-aging" data-tier="aging" data-selected="false">Degraded</button>
+              <button class="tier-chip tier-watch" data-tier="watch" data-selected="false">Watch</button>
+              <button class="tier-chip tier-healthy" data-tier="healthy" data-selected="false">Healthy</button>
+              <button class="tier-chip tier-offline" data-tier="offline" data-selected="false">Offline</button>
             </div>
+            <label class="toolbar-info inv-health-sort-wrap" id="invHealthSortWrap" for="invHealthSortSelect" title="Sort the 27 inverters by urgency, degradation velocity, lost capacity, or inverter number.">
+              Sort:
+              <select id="invHealthSortSelect" class="sel inv-health-sel">
+                <option value="priority" selected>Urgent First</option>
+                <option value="worsening">Fastest Worsening (7d Δ)</option>
+                <option value="capacity">Capacity Lost</option>
+                <option value="inverter">Inverter #1–27</option>
+              </select>
+            </label>
           </div>
           <div class="tl-right">
             <span class="toolbar-info" title="Timestamp of last fleet computation.">Computed: <b id="igbtComputedAt">—</b></span>
-            <label class="toolbar-info" for="igbtWindowDaysInput" title="Rolling window for stop-reason counts. Range 7–365 days.">
+            <label class="toolbar-info" for="invHealthWindowPreset" title="History window (All History utilizes hot DB + all monthly archive shards).">
               Window:
+              <select id="invHealthWindowPreset" class="sel inv-health-sel">
+                <option value="30">30 days</option>
+                <option value="90" selected>90 days</option>
+                <option value="180">180 days</option>
+                <option value="365">365 days</option>
+                <option value="all">All History</option>
+              </select>
               <input type="number" id="igbtWindowDaysInput" class="toolbar-num-input"
-                     min="7" max="365" step="1" value="90" inputmode="numeric"
-                     title="Adjust the rolling window for stop-reason counts (7–365 days). Press Enter or click Refresh to apply." />
-              days
+                     min="7" max="365" step="1" value="90" inputmode="numeric" hidden
+                     title="Rolling window days for IGBT/Contactor." />
             </label>
-            <button id="btnRefreshIgbt" class="btn btn-accent btn-xs" title="Refresh health scores from latest stop-reason and telemetry data.">
+            <button id="btnExportPeXlsx" class="btn btn-outline btn-xs" type="button" title="Export full styled Excel workbook (.xlsx) for the active health view.">
+              <span class="mdi mdi-file-excel-outline" aria-hidden="true"></span><span>Export XLSX</span>
+            </button>
+            <button id="btnRefreshIgbt" class="btn btn-accent btn-xs" type="button" title="Refresh health scores from latest archive-aware alarms, stop reasons, and telemetry data.">
               <span class="mdi mdi-refresh" aria-hidden="true"></span><span>Refresh</span>
             </button>
             <button id="popout-btn-igbt-health" class="btn-popout" type="button"
@@ -1277,30 +1335,29 @@
         </div>
 
         <div class="igbt-page-body">
-          <!-- IGBT fleet (default tab) — column groups: identity, score,
-               fault counts, telemetry, alarms, last event. -->
-          <div class="igbt-fleet-grid-wrapper pe-tab-pane" data-pe-pane="igbt">
-            <!-- Modern Card Grid for IGBT Asset Health -->
-            <div id="igbtFleetGrid" class="igbt-fleet-grid">
-              <!-- Cards injected by renderIgbtFleetGrid() -->
-            </div>
+          <!-- Whole-Inverter Holistic Health & Future-Proofing (default tab) -->
+          <div class="igbt-fleet-grid-wrapper pe-tab-pane" data-pe-pane="inverter">
+            <div id="invHealthKpiStrip" class="inv-health-kpi-strip"></div>
+            <div id="inverterHealthGrid" class="inv-health-fleet-grid"></div>
           </div>
 
-          <!-- AC Contactor fleet (Slice κ) -->
+          <!-- IGBT fleet tab -->
+          <div class="igbt-fleet-grid-wrapper pe-tab-pane" data-pe-pane="igbt" hidden>
+            <div id="igbtFleetGrid" class="igbt-fleet-grid"></div>
+          </div>
+
+          <!-- AC Contactor fleet tab -->
           <div class="igbt-fleet-grid-wrapper pe-tab-pane" data-pe-pane="contactor" hidden>
-            <div id="contactorFleetGrid" class="igbt-fleet-grid">
-              <!-- Cards injected by renderContactorFleetGrid() -->
-            </div>
+            <div id="contactorFleetGrid" class="igbt-fleet-grid"></div>
           </div>
 
           <!-- Drilldown side panel (shared — body content swapped per tab) -->
           <div id="igbtDetailPanel" class="igbt-detail-panel" hidden>
             <div class="igbt-detail-header">
-              <div class="igbt-detail-node-id" id="igbtDetailNodeId">No node selected</div>
-              <button class="igbt-detail-close" title="Close detail panel">✕</button>
+              <div class="igbt-detail-node-id" id="igbtDetailNodeId">No selection</div>
+              <button class="igbt-detail-close" type="button" title="Close detail panel">✕</button>
             </div>
-            <div class="igbt-detail-body" id="igbtDetailBody">
-            </div>
+            <div class="igbt-detail-body" id="igbtDetailBody"></div>
           </div>
         </div>
       </section>
@@ -3702,7 +3759,7 @@ Hover any pill in the column for the row-specific explanation.">Anchor</th>
 
     <script src="js/jsmpeg.min.js"></script>
     <script src="/vendor/hls.min.js"></script>
-    <script src="js/app.js?v=2.1.30"></script>
+    <script src="js/app.js?v=2.1.31"></script>
 
     <!-- Cap Schedule Form Modal -->
     <div id="capScheduleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="capScheduleFormTitle">

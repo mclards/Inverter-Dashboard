@@ -1,0 +1,545 @@
+"use strict";
+
+/**
+ * Integration Tests: Archive-Aware Health Service, Historical Backfill,
+ * Maintenance Baseline Reset, and All 4 ExcelJS (.xlsx) Exporters
+ *
+ * Tests `server/inverterHealthService.js` + `server/inverterHealthXlsx.js`
+ * against an isolated temporary SQLite hot DB + simulated monthly archive shard.
+ */
+
+const assert = require("assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const Database = require("better-sqlite3");
+const ExcelJS = require("exceljs");
+
+const svc = require("../inverterHealthService");
+const xlsx = require("../inverterHealthXlsx");
+
+let passed = 0;
+let failed = 0;
+
+async function test(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  PASS  ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  FAIL  ${name}`);
+    console.error(`        ${err.stack || err.message}`);
+    process.exitCode = 1;
+  }
+}
+
+function createFixtureEnv() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "adsi-inv-health-test-"));
+  const archiveDir = path.join(tmpDir, "archive");
+  fs.mkdirSync(archiveDir, { recursive: true });
+
+  const hotDbPath = path.join(tmpDir, "adsi.db");
+  const archDbPath = path.join(archiveDir, "2025-11.db");
+  const db = new Database(hotDbPath);
+  const archDb = new Database(archDbPath);
+
+  // Minimal hot DB schema matching server/db.js
+  db.exec(`
+    CREATE TABLE alarms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts INTEGER NOT NULL,
+      cleared_ts INTEGER,
+      inverter INTEGER NOT NULL,
+      unit INTEGER NOT NULL,
+      alarm_value INTEGER NOT NULL
+    );
+    CREATE TABLE inverter_stop_reasons_std (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      inverter_ip TEXT NOT NULL,
+      slave INTEGER NOT NULL,
+      slot TEXT,
+      timestamp_iso TEXT NOT NULL,
+      motive_code INTEGER NOT NULL,
+      read_at_ms INTEGER NOT NULL
+    );
+    CREATE TABLE inverter_stop_reasons (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      inverter_ip TEXT NOT NULL,
+      slave INTEGER NOT NULL,
+      motparo INTEGER NOT NULL,
+      event_at_ms INTEGER,
+      read_at_ms INTEGER NOT NULL
+    );
+    CREATE TABLE inverter_stop_histogram (
+      inverter_ip TEXT NOT NULL,
+      slave INTEGER NOT NULL,
+      read_at_ms INTEGER NOT NULL,
+      total_count INTEGER NOT NULL DEFAULT 0,
+      counters_json TEXT NOT NULL,
+      PRIMARY KEY (inverter_ip, slave, read_at_ms)
+    );
+    CREATE TABLE inverter_5min_param (
+      inverter_ip TEXT NOT NULL,
+      slave INTEGER NOT NULL,
+      date_local TEXT NOT NULL,
+      slot_index INTEGER NOT NULL,
+      ts_ms INTEGER NOT NULL,
+      vdc_v REAL, idc_a REAL, pdc_w REAL, pac_w REAL,
+      vac1_v REAL, vac2_v REAL, vac3_v REAL,
+      iac1_a REAL, iac2_a REAL, iac3_a REAL,
+      temp_c REAL, tempint_c_avg REAL, tempint_c_max REAL,
+      zpos_kohm_min REAL, zpos_kohm_last REAL,
+      zneg_kohm_min REAL, zneg_kohm_last REAL,
+      vpv_p_v_avg REAL, vpv_n_v_avg REAL,
+      power_reduction_bits_last INTEGER
+    );
+    CREATE INDEX idx_p5m_date ON inverter_5min_param(date_local, inverter_ip);
+    CREATE TABLE daily_report (
+      date TEXT NOT NULL,
+      inverter INTEGER NOT NULL,
+      availability_pct REAL,
+      expected_nodes INTEGER,
+      energy_kwh REAL,
+      PRIMARY KEY (date, inverter)
+    );
+    CREATE TABLE inverter_counter_state (
+      inverter_ip TEXT NOT NULL,
+      slave INTEGER NOT NULL,
+      ts_ms INTEGER NOT NULL,
+      conexiones_total INTEGER,
+      conexiones_delta INTEGER,
+      rtc_drift_s REAL,
+      rtc_valid INTEGER,
+      frozen_counter INTEGER
+    );
+    CREATE TABLE inverter_firmware_state (
+      inverter_ip TEXT NOT NULL,
+      slave INTEGER NOT NULL,
+      fw_dsp TEXT,
+      fw_comm TEXT,
+      is_non_canonical INTEGER DEFAULT 0
+    );
+    CREATE TABLE apc_verify_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts_ms INTEGER NOT NULL,
+      inverter INTEGER NOT NULL,
+      verified INTEGER NOT NULL
+    );
+    CREATE TABLE grid_control_verify_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts_ms INTEGER NOT NULL,
+      inverter INTEGER NOT NULL,
+      verified INTEGER NOT NULL
+    );
+    CREATE TABLE igbt_thermal_baseline (
+      inverter_ip TEXT NOT NULL,
+      slave INTEGER NOT NULL,
+      month INTEGER NOT NULL,
+      baseline_delta_c REAL,
+      sample_count INTEGER,
+      PRIMARY KEY (inverter_ip, slave, month)
+    );
+    CREATE TABLE inverter_health_snapshot (
+      timestamp_ms INTEGER NOT NULL,
+      inverter INTEGER NOT NULL,
+      health_pct REAL,
+      risk_score REAL,
+      tier TEXT,
+      igbt_risk REAL,
+      ac_risk REAL,
+      cooling_risk REAL,
+      dc_risk REAL,
+      control_risk REAL,
+      capacity_risk REAL,
+      active_stages INTEGER,
+      critical_alarm_count INTEGER,
+      peer_temp_delta_c REAL,
+      thermal_derate_min REAL,
+      zmin_kohm REAL,
+      peer_yield_pct REAL,
+      PRIMARY KEY (timestamp_ms, inverter)
+    );
+    CREATE TABLE inverter_maintenance_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      inverter INTEGER NOT NULL,
+      slave INTEGER NOT NULL DEFAULT 0,
+      subsystem TEXT NOT NULL DEFAULT 'all',
+      action_type TEXT NOT NULL,
+      notes TEXT DEFAULT '',
+      performed_by TEXT NOT NULL DEFAULT 'OPERATOR',
+      performed_at_ms INTEGER NOT NULL,
+      reset_baseline INTEGER NOT NULL DEFAULT 1,
+      created_at_ms INTEGER NOT NULL
+    );
+  `);
+
+  // Monthly archive shard schema (alarms + inverter_stop_reasons)
+  archDb.exec(`
+    CREATE TABLE alarms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts INTEGER NOT NULL,
+      cleared_ts INTEGER,
+      inverter INTEGER NOT NULL,
+      unit INTEGER NOT NULL,
+      alarm_value INTEGER NOT NULL
+    );
+    CREATE TABLE inverter_stop_reasons (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      inverter_ip TEXT NOT NULL,
+      slave INTEGER NOT NULL,
+      motparo INTEGER NOT NULL,
+      event_at_ms INTEGER,
+      read_at_ms INTEGER NOT NULL
+    );
+  `);
+
+  const now = Date.UTC(2026, 6, 15, 6, 0, 0); // 2026-07-15 14:00 Manila
+  const oldArchTs = Date.UTC(2025, 10, 12, 4, 0, 0); // 2025-11-12 (in archive shard!)
+
+  // Seed archive shard: INV 3 had 2 historical Insulation Faults (0x0400) + 2 FRAMA1 vendor stops,
+  // plus non-critical Low DC (0x8000) which must be ignored
+  archDb.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+    oldArchTs, oldArchTs + 120_000, 3, 2, 0x0400,
+  );
+  archDb.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+    oldArchTs + 3_600_000, oldArchTs + 3_720_000, 3, 2, 0x0400,
+  );
+  archDb.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+    oldArchTs + 7_200_000, oldArchTs + 7_300_000, 3, 1, 0x8000, // non-critical
+  );
+  archDb.prepare(`INSERT INTO inverter_stop_reasons (inverter_ip, slave, motparo, event_at_ms, read_at_ms) VALUES (?, ?, ?, ?, ?)`).run(
+    "192.168.1.103", 2, 29, oldArchTs, oldArchTs,
+  );
+  archDb.prepare(`INSERT INTO inverter_stop_reasons (inverter_ip, slave, motparo, event_at_ms, read_at_ms) VALUES (?, ?, ?, ?, ?)`).run(
+    "192.168.1.103", 2, 29, oldArchTs + 3_600_000, oldArchTs + 3_600_000,
+  );
+
+  // Seed hot DB:
+  // INV 1 (4 stages): recent Overtemp + Instantaneous Overcurrent alarms + FRAMA stops -> Urgent/Degraded
+  db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+    now - 5 * 86_400_000, now - 5 * 86_400_000 + 60_000, 1, 1, 0x0020,
+  );
+  db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+    now - 3 * 86_400_000, now - 3 * 86_400_000 + 60_000, 1, 1, 0x0080,
+  );
+  db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+    now - 2 * 86_400_000, now - 2 * 86_400_000 + 60_000, 1, 1, 0x0080,
+  );
+  // Non-critical grid/sunrise alarms on INV 2 (must stay Healthy)
+  db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+    now - 2 * 86_400_000, now - 2 * 86_400_000 + 60_000, 2, 1, 0x0001,
+  );
+  db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+    now - 1 * 86_400_000, now - 1 * 86_400_000 + 60_000, 2, 1, 0x8000,
+  );
+
+  db.prepare(`INSERT INTO inverter_stop_reasons_std (inverter_ip, slave, slot, timestamp_iso, motive_code, read_at_ms) VALUES (?, ?, ?, ?, ?, ?)`).run(
+    "192.168.1.101", 1, "S1", "2026-07-12T10:00:00Z", 29, now - 3 * 86_400_000,
+  );
+  db.prepare(`INSERT INTO inverter_stop_reasons_std (inverter_ip, slave, slot, timestamp_iso, motive_code, read_at_ms) VALUES (?, ?, ?, ?, ?, ?)`).run(
+    "192.168.1.101", 1, "S2", "2026-07-13T11:00:00Z", 7, now - 2 * 86_400_000,
+  );
+
+  // Lifetime NVRAM histogram (31-entry ARRAYHISTMOTPARO JSON)
+  const histArr = new Array(31).fill(0);
+  histArr[29] = 7; // 7 lifetime FRAMA1 stops
+  histArr[7] = 4;  // 4 lifetime TEMP stops
+  db.prepare(`INSERT INTO inverter_stop_histogram (inverter_ip, slave, read_at_ms, total_count, counters_json) VALUES (?, ?, ?, ?, ?)`).run(
+    "192.168.1.101", 1, now - 3 * 86_400_000, 11, JSON.stringify(histArr),
+  );
+
+  // Seed 5-min parameters across 5 inverters for 3 days (2026-07-13..15) so backfill & peer baselines work
+  const pStmt = db.prepare(`
+    INSERT INTO inverter_5min_param
+      (inverter_ip, slave, date_local, slot_index, ts_ms,
+       pdc_w, pac_w, vac1_v, vac2_v, vac3_v, iac1_a, iac2_a, iac3_a,
+       temp_c, tempint_c_avg, tempint_c_max,
+       zpos_kohm_min, zneg_kohm_min, vpv_p_v_avg, vpv_n_v_avg, power_reduction_bits_last)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const dStmt = db.prepare(`
+    INSERT INTO daily_report (date, inverter, availability_pct, expected_nodes, energy_kwh)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+
+  const dates = ["2026-07-13", "2026-07-14", "2026-07-15"];
+  const invConfigs = [
+    { inv: 1, ip: "192.168.1.101", slaves: [1, 2, 3, 4], temp: 68, tint: 55, pac: 155_000, z: 1600, derate: 0x20, avail: 88 },
+    { inv: 2, ip: "192.168.1.102", slaves: [1, 2, 3, 4], temp: 54, tint: 41, pac: 182_000, z: 1900, derate: 0,    avail: 99.8 },
+    { inv: 3, ip: "192.168.1.103", slaves: [1, 2, 3, 4], temp: 55, tint: 42, pac: 180_000, z: 1850, derate: 0,    avail: 99.2 },
+    { inv: 4, ip: "192.168.1.104", slaves: [1, 2],       temp: 55, tint: 42, pac: 180_000, z: 1850, derate: 0,    avail: 99.0 },
+    { inv: 5, ip: "192.168.1.105", slaves: [1, 2, 3, 4], temp: 54, tint: 41, pac: 181_000, z: 1850, derate: 0,    avail: 99.6 },
+  ];
+
+  for (let dIdx = 0; dIdx < dates.length; dIdx++) {
+    const dt = dates[dIdx];
+    const dayBaseMs = now - (2 - dIdx) * 86_400_000;
+    for (const cfg of invConfigs) {
+      dStmt.run(dt, cfg.inv, cfg.avail, cfg.slaves.length, 4200);
+      for (const s of cfg.slaves) {
+        for (const slot of [132, 138, 144]) {
+          pStmt.run(
+            cfg.ip, s, dt, slot, dayBaseMs - (150 - slot) * 300_000,
+            cfg.pac * 1.025, cfg.pac,
+            400, 400, 400,
+            cfg.inv === 1 && s === 1 ? 235 : 260,
+            cfg.inv === 1 && s === 1 ? 210 : 260,
+            cfg.inv === 1 && s === 1 ? 230 : 260,
+            cfg.temp, cfg.tint, cfg.tint + 2,
+            cfg.z, cfg.z, 360, 360, cfg.derate,
+          );
+        }
+      }
+    }
+  }
+
+  // Archive-aware query callbacks mirroring server/db.js
+  function queryAllAlarmsArchiveAware(startTs, endTs, opts = {}) {
+    const inv = opts.inverter != null ? Number(opts.inverter) : null;
+    const sql = inv != null
+      ? `SELECT id, ts, cleared_ts, inverter, unit, alarm_value FROM alarms WHERE inverter = ? AND ((ts >= ? AND ts <= ?) OR cleared_ts IS NULL)`
+      : `SELECT id, ts, cleared_ts, inverter, unit, alarm_value FROM alarms WHERE (ts >= ? AND ts <= ?) OR cleared_ts IS NULL`;
+    const params = inv != null ? [inv, startTs, endTs] : [startTs, endTs];
+    const aRows = archDb.prepare(sql).all(...params);
+    const hRows = db.prepare(sql).all(...params);
+    return [...aRows, ...hRows].sort((a, b) => a.ts - b.ts);
+  }
+
+  function queryStopReasonsRangeArchiveAware(startTs, endTs, motiveCodes) {
+    const ph = motiveCodes.map(() => "?").join(", ");
+    const sql = `SELECT inverter_ip, slave, motparo AS code, event_at_ms, read_at_ms FROM inverter_stop_reasons WHERE read_at_ms >= ? AND read_at_ms <= ? AND motparo IN (${ph})`;
+    const aRows = archDb.prepare(sql).all(startTs, endTs, ...motiveCodes);
+    const hRows = db.prepare(sql).all(startTs, endTs, ...motiveCodes);
+    return [...aRows, ...hRows].sort((a, b) => a.read_at_ms - b.read_at_ms);
+  }
+
+  const ipConfig = {
+    inverters: Object.fromEntries(invConfigs.map((c) => [String(c.inv), c.ip])),
+    units: Object.fromEntries(invConfigs.map((c) => [String(c.inv), c.slaves])),
+    poll_interval: Object.fromEntries(invConfigs.map((c) => [String(c.inv), 0.1])),
+    losses: Object.fromEntries(invConfigs.map((c) => [String(c.inv), 0])),
+  };
+
+  const ctx = {
+    db,
+    totalInverters: 5,
+    ratedKwPerNode: 249.41,
+    loadIpConfigFromDb: () => ipConfig,
+    getLatestSnapshot: () => ({}),
+    listArchiveMonthKeys: () => ["2025-11"],
+    queryAllAlarmsArchiveAware,
+    queryStopReasonsRangeArchiveAware,
+  };
+
+  return {
+    tmpDir,
+    db,
+    archDb,
+    ctx,
+    now,
+    cleanup() {
+      try { db.close(); } catch (_) {}
+      try { archDb.close(); } catch (_) {}
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+    },
+  };
+}
+
+async function run() {
+  console.log("\n[inverterHealthService.test.js]");
+  const env = createFixtureEnv();
+  try {
+    const { ctx, db, now } = env;
+
+    await test("Archive-aware All History incorporates 2025-11 archive shard alarms & stops while 30-day window stays recent", () => {
+      const fleet30 = svc.computeFleetInverterHealth(ctx, { windowDays: 30, now });
+      const fleetAll = svc.computeFleetInverterHealth(ctx, { windowDays: "all", now });
+
+      assert.strictEqual(fleet30.ok, true);
+      assert.strictEqual(fleetAll.all_history, true);
+      assert.strictEqual(fleetAll.history_coverage.archive_shard_count, 1);
+
+      const inv3_30 = fleet30.inverters.find((i) => i.inverter === 3);
+      const inv3_all = fleetAll.inverters.find((i) => i.inverter === 3);
+      assert.strictEqual(inv3_30.critical_alarms.total_episodes, 0, "30d window should not include 2025-11 shard");
+      assert.strictEqual(inv3_all.critical_alarms.total_episodes, 2, "All History must merge 2025-11 archive shard Insulation Faults");
+      assert.ok(inv3_all.risk_score > inv3_30.risk_score, "Archive faults must raise All-History risk score");
+
+      // INV 2 only had non-critical 0x0001 and 0x8000 alarms -> MUST remain Healthy with 0 critical episodes
+      const inv2 = fleetAll.inverters.find((i) => i.inverter === 2);
+      assert.strictEqual(inv2.critical_alarms.total_episodes, 0);
+      assert.strictEqual(inv2.tier, "healthy");
+
+      // INV 1 (hot, derating, FRAMA, overcurrent) must rank highest urgency
+      assert.strictEqual(fleet30.inverters[0].inverter, 1);
+      assert.ok(fleet30.inverters[0].tier === "aging" || fleet30.inverters[0].tier === "eol");
+
+      // INV 4 (2/4 stages) reports lost capacity
+      const inv4 = fleet30.inverters.find((i) => i.inverter === 4);
+      assert.strictEqual(inv4.future_proofing.configured_stages, 2);
+      assert.ok(inv4.future_proofing.lost_capacity_kw > 490);
+    });
+
+    await test("backfillInverterHealthHistory populates historical snapshots and is idempotent", () => {
+      const first = svc.backfillInverterHealthHistory(ctx, { now, maxDays: 30 });
+      assert.strictEqual(first.days_backfilled, 2, "Should backfill 2026-07-13 and 2026-07-14");
+      assert.strictEqual(first.rows_inserted, 10, "2 days * 5 inverters = 10 snapshots");
+
+      const second = svc.backfillInverterHealthHistory(ctx, { now, maxDays: 30 });
+      assert.strictEqual(second.days_backfilled, 0);
+      assert.strictEqual(second.rows_inserted, 0);
+
+      // Also test live snapshot capture + retention pruner
+      const captured = svc.captureInverterHealthSnapshots(ctx, now);
+      assert.strictEqual(captured, 5);
+      const pruned = svc.pruneInverterHealthSnapshots(db, now);
+      assert.strictEqual(pruned, 0);
+    });
+
+    await test("Maintenance baseline reset lowers post-repair risk score while preserving raw history", () => {
+      const before = svc.computeFleetInverterHealth(ctx, { windowDays: 90, now });
+      const inv1Before = before.inverters.find((i) => i.inverter === 1);
+      assert.ok(inv1Before.critical_alarms.total_episodes >= 3);
+
+      // Log repair with formula-injection attempt in notes (also verifies XLSX sanitization below!)
+      const rec = svc.addMaintenanceLog(db, {
+        inverter: 1,
+        slave: 1,
+        subsystem: "all",
+        action_type: "IGBT Module Replaced",
+        notes: "=CMD|' /C calc'!A0 replaced N1 power stage and cleaned cabinet filters",
+        performed_by: "ENG_TEST",
+        performed_at_ms: now - 60_000,
+        reset_baseline: 1,
+      });
+      assert.ok(rec && rec.id > 0);
+
+      const after = svc.computeFleetInverterHealth(ctx, { windowDays: 90, now });
+      const inv1After = after.inverters.find((i) => i.inverter === 1);
+      assert.strictEqual(inv1After.critical_alarms.total_episodes, 0, "Reset baseline must clear pre-repair alarm count from score");
+      assert.ok(inv1After.risk_score < inv1Before.risk_score, "Risk must drop after baseline-reset maintenance");
+
+      // Raw alarms table is untouched (audit history preserved)
+      const rawCount = db.prepare(`SELECT COUNT(*) AS n FROM alarms WHERE inverter = 1`).get().n;
+      assert.strictEqual(rawCount, 3);
+
+      // Single-inverter passport includes history, maintenance log, and alarms
+      const passport = svc.computeSingleInverterPassport(ctx, 1, { windowDays: "all", now, allEvents: true });
+      assert.strictEqual(passport.ok, true);
+      assert.ok(passport.history.length >= 2);
+      assert.strictEqual(passport.maintenance_log.length, 1);
+      assert.ok(passport.recent_critical_alarms.length >= 3);
+    });
+
+    await test("CSV export builds valid tabular output with all 5 inverters", () => {
+      const fleet = svc.computeFleetInverterHealth(ctx, { windowDays: "all", now });
+      const csv = svc.buildInverterHealthCsv(fleet);
+      const lines = csv.trim().split(/\r?\n/);
+      assert.strictEqual(lines.length, 6, "Header + 5 inverters");
+      assert.ok(lines[0].includes("Priority_Rank") && lines[0].includes("Health_Pct") && lines[0].includes("Suggested_Spares"));
+    });
+
+    await test("All 4 ExcelJS .xlsx workbooks generate valid round-trippable XLSX with formula neutralization", async () => {
+      const fleet = svc.computeFleetInverterHealth(ctx, { windowDays: "all", now, includeExportEvents: true });
+      const passport = svc.computeSingleInverterPassport(ctx, 1, { windowDays: "all", now, allEvents: true });
+
+      // 1. Fleet 7-sheet XLSX
+      const fleetBuf = await xlsx.buildFleetInverterHealthXlsx(fleet);
+      assert.ok(Buffer.isBuffer(fleetBuf) && fleetBuf.length > 2000);
+      assert.strictEqual(fleetBuf.slice(0, 2).toString("ascii"), "PK", "XLSX must be valid ZIP");
+      const wbFleet = new ExcelJS.Workbook();
+      await wbFleet.xlsx.load(fleetBuf);
+      assert.strictEqual(wbFleet.worksheets.length, 7, "Fleet XLSX must have 7 worksheets");
+      assert.deepStrictEqual(
+        wbFleet.worksheets.map((w) => w.name),
+        [
+          "Executive Summary",
+          "All Stages (N1-N4)",
+          "Critical Alarms",
+          "Critical Stop Reasons",
+          "Thermal & DC Analytics",
+          "Control, FW & Capacity",
+          "Maintenance & Action Plan",
+        ],
+      );
+      // Verify formula injection neutralization on Maintenance sheet
+      const maintWs = wbFleet.getWorksheet("Maintenance & Action Plan");
+      let foundNeutralized = false;
+      maintWs.eachRow((row) => {
+        row.eachCell((cell) => {
+          if (typeof cell.value === "string" && cell.value.startsWith("'=CMD|")) {
+            foundNeutralized = true;
+          }
+          if (typeof cell.value === "string" && cell.value.startsWith("=CMD|")) {
+            assert.fail("Unescaped formula injection found in XLSX!");
+          }
+        });
+      });
+      assert.strictEqual(foundNeutralized, true, "Expected leading apostrophe formula neutralization");
+
+      // 2. Single-inverter 5-sheet Passport XLSX
+      const passBuf = await xlsx.buildSingleInverterPassportXlsx(passport);
+      assert.strictEqual(passBuf.slice(0, 2).toString("ascii"), "PK");
+      const wbPass = new ExcelJS.Workbook();
+      await wbPass.xlsx.load(passBuf);
+      assert.strictEqual(wbPass.worksheets.length, 5, "Passport XLSX must have 5 worksheets");
+
+      // 3. IGBT Fleet XLSX
+      const igbtBuf = await xlsx.buildIgbtFleetXlsx({
+        generated_at_ms: now,
+        rolling_window_days: 90,
+        nodes: [{
+          inverter: 1, slave: 1, inverter_ip: "192.168.1.101",
+          health_score: 64.2, tier: "aging",
+          counts: { frama: 3, thermal: 2, pi_sat: 0 },
+          current_state: { temp_c: 68, iac_imbalance_pct: 5.5, temp_delta_yoy_c: 4.1 },
+          last_event: { motive_label: "FRAMA1", read_at_ms: now - 3600_000 },
+          data_quality_flags: [],
+        }],
+      });
+      assert.strictEqual(igbtBuf.slice(0, 2).toString("ascii"), "PK");
+      const wbIgbt = new ExcelJS.Workbook();
+      await wbIgbt.xlsx.load(igbtBuf);
+      assert.strictEqual(wbIgbt.worksheets.length, 1);
+
+      // 4. AC Contactor (K1) Fleet XLSX
+      const ctBuf = await xlsx.buildContactorFleetXlsx({
+        generated_at_ms: now,
+        rolling_window_days: 90,
+        nodes: [{
+          inverter: 1, slave: 1, inverter_ip: "192.168.1.101",
+          health_score: 42.5, tier: "watch",
+          counts: { contactor: 1, ac_prot: 0, chatter: 2 },
+          current_state: { vac_imbalance_pct: 1.4, conexiones_total: 12400, conexiones_30d: 42 },
+          last_event: { motive_label: "CONTACTOR", read_at_ms: now - 7200_000 },
+          data_quality_flags: [],
+        }],
+      });
+      assert.strictEqual(ctBuf.slice(0, 2).toString("ascii"), "PK");
+      const wbCt = new ExcelJS.Workbook();
+      await wbCt.xlsx.load(ctBuf);
+      assert.strictEqual(wbCt.worksheets.length, 1);
+    });
+
+    await test("deleteMaintenanceLog removes entry and restores pre-reset risk score", () => {
+      const logs = svc.listMaintenanceLogs(db, 1, 10);
+      assert.strictEqual(logs.length, 1);
+      const del = svc.deleteMaintenanceLog(db, logs[0].id);
+      assert.strictEqual(del.deleted, true);
+      const restored = svc.computeFleetInverterHealth(ctx, { windowDays: 90, now });
+      const inv1 = restored.inverters.find((i) => i.inverter === 1);
+      assert.ok(inv1.critical_alarms.total_episodes >= 3);
+    });
+  } finally {
+    env.cleanup();
+  }
+
+  console.log(`\n[inverterHealthService.test.js] ${passed} passed, ${failed} failed\n`);
+  if (failed > 0) process.exit(1);
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

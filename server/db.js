@@ -1589,6 +1589,46 @@ db.exec(`
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS idx_igbt_health_snap_node ON igbt_health_snapshot (inverter, slave, timestamp_ms DESC);
 
+  -- Whole-inverter holistic health snapshots (6-pillar future-proofing history).
+  -- One row per (timestamp_ms, inverter). Pruned > 180 days on gateway.
+  CREATE TABLE IF NOT EXISTS inverter_health_snapshot (
+    timestamp_ms         INTEGER NOT NULL,
+    inverter             INTEGER NOT NULL,
+    health_pct           REAL,
+    risk_score           REAL,
+    tier                 TEXT,
+    igbt_risk            REAL,
+    ac_risk              REAL,
+    cooling_risk         REAL,
+    dc_risk              REAL,
+    control_risk         REAL,
+    capacity_risk        REAL,
+    active_stages        INTEGER,
+    critical_alarm_count INTEGER,
+    peer_temp_delta_c    REAL,
+    thermal_derate_min   INTEGER,
+    zmin_kohm            INTEGER,
+    peer_yield_pct       REAL,
+    PRIMARY KEY (timestamp_ms, inverter)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS idx_inv_health_snap_inv ON inverter_health_snapshot (inverter, timestamp_ms DESC);
+
+  -- Inverter maintenance & repair ledger (enables timeline markers and optional
+  -- post-repair baseline resets without deleting historical forensic records).
+  CREATE TABLE IF NOT EXISTS inverter_maintenance_log (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    inverter        INTEGER NOT NULL,
+    slave           INTEGER NOT NULL DEFAULT 0, -- 0 = whole inverter, 1..4 = specific node
+    subsystem       TEXT    NOT NULL DEFAULT 'all', -- all|igbt|ac_switchgear|cooling|dc_insulation|control_comms|capacity_redundancy
+    action_type     TEXT    NOT NULL,
+    notes           TEXT    DEFAULT '',
+    performed_by    TEXT    DEFAULT 'OPERATOR',
+    performed_at_ms INTEGER NOT NULL,
+    reset_baseline  INTEGER NOT NULL DEFAULT 1,
+    created_at_ms   INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_inv_maint_inv_ts ON inverter_maintenance_log (inverter, performed_at_ms DESC);
+
   -- v2.11.0 Plant Controller — NGCP PGC 2016 compliance test storage.
   -- One row per test run (started → completed/aborted/failed).
   -- Plan: plans/2026-05-10-modbus-registers-official-revamp.md §4 Slice θ.1
@@ -6417,6 +6457,101 @@ function findStopReasonByAlarmIdArchiveAware(alarmId) {
   return null;
 }
 
+// List available archive shard month keys ("YYYY-MM") sorted ascending.
+function listArchiveMonthKeys() {
+  try {
+    return fs
+      .readdirSync(ARCHIVE_DIR)
+      .filter((name) => /^\d{4}-\d{2}\.db$/.test(name))
+      .map((name) => name.replace(/\.db$/i, ""))
+      .sort();
+  } catch (_) {
+    return [];
+  }
+}
+
+// Uncapped archive-aware alarms reader for holistic health assessment & full-history
+// XLSX exports. Combines hot `alarms` (including still-active cleared_ts IS NULL)
+// with every matching monthly shard in `db/archive/YYYY-MM.db`.
+function queryAllAlarmsArchiveAware(startTs, endTs, { inverter } = {}) {
+  const s = Math.max(0, Number(startTs || 0));
+  const e = Number(endTs || Date.now());
+  if (!(e >= s)) return [];
+  const invNum = Math.trunc(Number(inverter || 0));
+  const hasInv = Number.isFinite(invNum) && invNum > 0;
+  const out = new Map();
+
+  const hotRows = hasInv
+    ? db
+        .prepare(
+          `SELECT id, ts, inverter, unit, alarm_code, alarm_value, severity, cleared_ts, acknowledged, updated_ts
+             FROM alarms
+            WHERE inverter = ? AND (ts BETWEEN ? AND ? OR cleared_ts IS NULL)
+            ORDER BY ts ASC`,
+        )
+        .all(invNum, s, e)
+    : db
+        .prepare(
+          `SELECT id, ts, inverter, unit, alarm_code, alarm_value, severity, cleared_ts, acknowledged, updated_ts
+             FROM alarms
+            WHERE ts BETWEEN ? AND ? OR cleared_ts IS NULL
+            ORDER BY ts ASC`,
+        )
+        .all(s, e);
+  pushUniqueRows(out, hotRows, alarmsNaturalKey);
+
+  const monthKeys = s <= 0 ? listArchiveMonthKeys() : iterateMonthKeys(s, e);
+  for (const monthKey of monthKeys) {
+    const entry = getArchiveEntry(monthKey, false);
+    if (!entry) continue;
+    try {
+      const archRows = hasInv
+        ? entry.selectAlarmsRangeByInv.all(invNum, s, e)
+        : entry.selectAlarmsRangeAll.all(s, e);
+      pushUniqueRows(out, archRows, alarmsNaturalKey);
+    } catch (_) {}
+  }
+  return Array.from(out.values()).sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+}
+
+// Archive-aware vendor SCOPE stop-reasons reader across hot DB + all archive shards.
+function queryStopReasonsRangeArchiveAware(startTs, endTs, motiveCodes = null) {
+  const s = Math.max(0, Number(startTs || 0));
+  const e = Number(endTs || Date.now());
+  if (!(e >= s)) return [];
+  const codes = Array.isArray(motiveCodes) && motiveCodes.length > 0
+    ? [...new Set(motiveCodes.map((c) => Math.trunc(Number(c))).filter((n) => Number.isFinite(n)))]
+    : null;
+  const whereCode = codes ? `AND motparo IN (${codes.map(() => "?").join(", ")})` : "";
+  const sql = `
+    SELECT inverter_ip, slave, motparo, read_at_ms, event_at_ms, fingerprint
+      FROM inverter_stop_reasons
+     WHERE read_at_ms BETWEEN ? AND ? ${whereCode}
+  `;
+  const params = codes ? [s, e, ...codes] : [s, e];
+
+  const seen = new Set();
+  const merged = [];
+  const collect = (rows) => {
+    for (const r of rows || []) {
+      const key = `${r.inverter_ip}|${r.slave}|${r.motparo}|${r.fingerprint || Math.floor(Number(r.read_at_ms || 0) / 300000)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(r);
+    }
+  };
+
+  try { collect(db.prepare(sql).all(...params)); } catch (_) {}
+
+  const monthKeys = s <= 0 ? listArchiveMonthKeys() : iterateMonthKeys(s, e);
+  for (const monthKey of monthKeys) {
+    const entry = getArchiveEntry(monthKey, false);
+    if (!entry || !entry.db) continue;
+    try { collect(entry.db.prepare(sql).all(...params)); } catch (_) {}
+  }
+  return merged;
+}
+
 async function pruneOldData(options = {}) {
   const opts =
     options && typeof options === "object" ? options : {};
@@ -7569,6 +7704,9 @@ module.exports = {
   queryAuditRangeArchiveAware,
   findStopReasonByIdArchiveAware,
   findStopReasonByAlarmIdArchiveAware,
+  listArchiveMonthKeys,
+  queryAllAlarmsArchiveAware,
+  queryStopReasonsRangeArchiveAware,
   archiveStopReasonsBeforeCutoff,
   archiveTableBeforeCutoff,
   _resetArchiveCachesForTest,

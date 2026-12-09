@@ -30019,9 +30019,18 @@ async function renderInverterHealthPassport(invNum) {
       }
       const f1 = (v, sfx = "") => (v != null && Number.isFinite(Number(v))) ? `${Number(v).toFixed(1)}${sfx}` : "—";
       const dtStr = st.peer_temp_delta_c != null ? `${st.peer_temp_delta_c >= 0 ? "+" : ""}${st.peer_temp_delta_c.toFixed(1)}°` : "—";
+      const pb = st.power_block || null;
+      let pbTag = "";
+      if (pb?.is_new_power_block) {
+        const mwhStr = pb.etotal_kwh != null ? ` · ${(pb.etotal_kwh / 1000).toFixed(1)} MWh` : "";
+        const pbTitle = pb.verified_by_serial
+          ? `New Power Block (S/N verified old→newer: ${pb.original_serial || "orig"} → ${pb.observed_serial || "new"}${mwhStr})`
+          : `New Power Block (installed ${pb.installed_date || "—"} · orig S/N ${pb.original_serial || "—"} · verify via serial scan old→newer${mwhStr})`;
+        pbTag = ` <span class="pb-new-tag" title="${escapeHtmlForPe(pbTitle)}">NEW PB</span>`;
+      }
       return `
         <tr>
-          <td>N${st.slave}</td>
+          <td>N${st.slave}${pbTag}</td>
           <td><b>${f1(st.health_pct, "%")}</b></td>
           <td>${f1(st.temp_ci_c, "°")}</td>
           <td>${dtStr}</td>
@@ -30054,16 +30063,48 @@ async function renderInverterHealthPassport(invNum) {
         `).join("")}</div>`
       : `<div class="igbt-detail-empty">No critical or hardware-fault alarms in this window (non-critical alarms excluded).</div>`;
 
-    const maintListHtml = (data.maintenance_log || []).length > 0
-      ? `<div class="event-list">${data.maintenance_log.slice(0, 8).map((m) => `
+    const allMaintLogs = Array.isArray(data.maintenance_log) ? data.maintenance_log : [];
+    const spareLogsCount = allMaintLogs.filter((m) => m.record_type === "spare_part").length;
+    const pmsLogsCount = allMaintLogs.filter((m) => m.record_type === "pms").length;
+    const fmtMaintDate = (ms) => {
+      if (!Number.isFinite(Number(ms))) return "—";
+      const d = new Date(Number(ms) + 8 * 3600 * 1000);
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+    };
+    const renderMaintItems = (filterType) => {
+      const list = filterType === "all"
+        ? allMaintLogs
+        : allMaintLogs.filter((m) => (m.record_type || "maintenance") === filterType);
+      if (!list.length) {
+        return `<div class="igbt-detail-empty">No matching records logged yet.</div>`;
+      }
+      return `<div class="event-list ihp-maint-scroll">${list.map((m) => {
+        const rType = m.record_type || "maintenance";
+        const tagClass = rType === "spare_part" ? "type-spare" : (rType === "pms" ? "type-pms" : "type-maint");
+        const tagLabel = rType === "spare_part" ? "SPARE" : (rType === "pms" ? "PMS" : "LOG");
+        const stageLabel = m.slave ? `N${m.slave}` : "All Stages";
+        return `
           <div class="event-item">
-            <div class="event-item-time">${new Date(m.performed_at_ms).toLocaleString()} · ${m.slave ? "N" + m.slave : "All Stages"} · ${escapeHtmlForPe(m.subsystem)} ${m.reset_baseline ? "· [Reset]" : ""}</div>
-            <div class="event-item-name"><b>${escapeHtmlForPe(m.action_type)}</b> (${escapeHtmlForPe(m.performed_by)})${m.notes ? " — " + escapeHtmlForPe(m.notes) : ""}</div>
+            <div class="event-item-time">
+              <span class="maint-type-tag ${tagClass}">${tagLabel}</span>
+              <span>${fmtMaintDate(m.performed_at_ms)} · ${stageLabel} · ${escapeHtmlForPe(m.subsystem)}${m.reset_baseline ? " · [Reset]" : ""}</span>
+            </div>
+            <div class="event-item-name"><b>${escapeHtmlForPe(m.action_type)}</b> <span style="color:var(--text3)">(${escapeHtmlForPe(m.performed_by)})</span>${m.notes ? `<div class="ihp-maint-note">${escapeHtmlForPe(m.notes)}</div>` : ""}</div>
           </div>
-        `).join("")}</div>`
-      : `<div class="igbt-detail-empty">No maintenance interventions logged yet.</div>`;
+        `;
+      }).join("")}</div>`;
+    };
 
     const hc = inv.historical_context || {};
+    const newPbList = Array.isArray(hc.new_power_blocks) ? hc.new_power_blocks : [];
+    const newPbSummary = newPbList.length > 0
+      ? newPbList.map((pb) => {
+          const sfx = pb.verified_by_serial
+            ? `S/N ${pb.observed_serial || "newer"}`
+            : (pb.installed_date ? pb.installed_date : `orig ${pb.original_serial || "—"}`);
+          return `N${pb.slave} (${sfx})`;
+        }).join(", ")
+      : "";
     const bodyEl = $("igbtDetailBody");
     if (bodyEl) {
       bodyEl.innerHTML = `
@@ -30121,6 +30162,9 @@ async function renderInverterHealthPassport(invNum) {
           <div class="igbt-detail-section-title">Hardware, Firmware &amp; History Context</div>
           <div class="igbt-detail-row"><div class="igbt-detail-label">Commboard</div><div class="igbt-detail-value">${escapeHtmlForPe(inv.future_proofing.commboard_label)}</div></div>
           <div class="igbt-detail-row"><div class="igbt-detail-label">Firmware</div><div class="igbt-detail-value">${escapeHtmlForPe((hc.firmware_versions || []).join(", ") || "Not scanned")}</div></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">Last PMS</div><div class="igbt-detail-value">${escapeHtmlForPe(hc.last_pms_date || "—")} (${hc.pms_count || 0} logged)</div></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">Spare Parts Used</div><div class="igbt-detail-value">${hc.spare_parts_count || 0} logged</div></div>
+          ${newPbSummary ? `<div class="igbt-detail-row"><div class="igbt-detail-label">New Power Blocks</div><div class="igbt-detail-value" style="color:var(--green,#10b981);font-weight:600">${escapeHtmlForPe(newPbSummary)}</div></div>` : ""}
           <div class="igbt-detail-row"><div class="igbt-detail-label">Availability (14d / Window)</div><div class="igbt-detail-value">${inv.pillars.control_comms.metrics.availability_14d_pct ?? "—"}% / ${hc.availability_window_pct ?? "—"}%</div></div>
           <div class="igbt-detail-row"><div class="igbt-detail-label">Report History Used</div><div class="igbt-detail-value">${hc.report_days || 0} days (${hc.report_first_date || "—"} → ${hc.report_last_date || "—"})</div></div>
           <div class="igbt-detail-row"><div class="igbt-detail-label">Critical Alarm Policy</div><div class="igbt-detail-value">Field-inspection &amp; ≥5m downtime faults</div></div>
@@ -30132,11 +30176,16 @@ async function renderInverterHealthPassport(invNum) {
         </div>
 
         <div class="igbt-detail-section">
-          <div class="igbt-detail-section-title">Maintenance &amp; Baseline Reset Log</div>
+          <div class="igbt-detail-section-title">Maintenance, PMS &amp; Spare Parts Log (${allMaintLogs.length})</div>
           <form id="ihpMaintForm" class="ihp-maint-form">
-            <div class="ihp-maint-row">
+            <div class="ihp-maint-row cols-3">
+              <select id="ihpMaintType" class="sel" title="Record category">
+                <option value="maintenance">Maintenance</option>
+                <option value="spare_part">Spare Part</option>
+                <option value="pms">Quarterly PMS</option>
+              </select>
               <select id="ihpMaintSlave" class="sel" title="Target stage or all stages">
-                <option value="0">All Stages (Inverter)</option>
+                <option value="0">All Stages</option>
                 <option value="1">Stage N1</option>
                 <option value="2">Stage N2</option>
                 <option value="3">Stage N3</option>
@@ -30151,19 +30200,36 @@ async function renderInverterHealthPassport(invNum) {
                 <option value="control_comms">Control / Commboard</option>
               </select>
             </div>
-            <input id="ihpMaintAction" class="inp" type="text" placeholder="Action (e.g., Cleaned cabinet filters, Replaced K1 on N2)" required />
-            <input id="ihpMaintNotes" class="inp" type="text" placeholder="Notes / spare part serial (optional)" />
+            <input id="ihpMaintAction" class="inp" type="text" placeholder="Action / part replaced (e.g., Replaced Contactor K1 on N2)" required />
+            <input id="ihpMaintNotes" class="inp" type="text" placeholder="Notes / part code / serial number (optional)" />
             <label class="chk-inline">
               <input id="ihpMaintReset" type="checkbox" checked />
               <span>Reset fault/alarm scoring baseline from now (preserves full archive history)</span>
             </label>
             <button id="ihpMaintSubmit" class="btn btn-accent btn-xs" type="submit">
-              <span class="mdi mdi-wrench-check-outline"></span><span>Log Maintenance</span>
+              <span class="mdi mdi-wrench-check-outline"></span><span>Log Record</span>
             </button>
           </form>
-          <div style="margin-top:8px;">${maintListHtml}</div>
+          <div class="maint-filter-bar" id="ihpMaintFilterBar">
+            <button type="button" class="maint-filter-btn active" data-mfilter="all">All (${allMaintLogs.length})</button>
+            <button type="button" class="maint-filter-btn" data-mfilter="spare_part">Spare Parts (${spareLogsCount})</button>
+            <button type="button" class="maint-filter-btn" data-mfilter="pms">PMS (${pmsLogsCount})</button>
+          </div>
+          <div id="ihpMaintLogList" style="margin-top:6px;">${renderMaintItems("all")}</div>
         </div>
       `;
+
+      const filterBar = $("ihpMaintFilterBar");
+      const listHost = $("ihpMaintLogList");
+      if (filterBar && listHost) {
+        filterBar.querySelectorAll(".maint-filter-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            filterBar.querySelectorAll(".maint-filter-btn").forEach((b) => b.classList.remove("active"));
+            btn.classList.add("active");
+            listHost.innerHTML = renderMaintItems(btn.getAttribute("data-mfilter") || "all");
+          });
+        });
+      }
 
       const expBtn = $("btnExportInvPassportXlsx");
       if (expBtn) {
@@ -30185,6 +30251,7 @@ async function renderInverterHealthPassport(invNum) {
           try {
             if (submitBtn) submitBtn.disabled = true;
             const payload = {
+              record_type: $("ihpMaintType")?.value || "maintenance",
               slave: Number($("ihpMaintSlave")?.value || 0),
               subsystem: $("ihpMaintSub")?.value || "all",
               action_type: String($("ihpMaintAction")?.value || "").trim(),
@@ -30198,7 +30265,7 @@ async function renderInverterHealthPassport(invNum) {
             });
             const jr = await r.json();
             if (!r.ok || !jr.ok) throw new Error(jr.error || `HTTP ${r.status}`);
-            showToast(`Maintenance logged for INV ${String(inv.inverter).padStart(2, "0")}`, "success", 2800);
+            showToast(`Record logged for INV ${String(inv.inverter).padStart(2, "0")}`, "success", 2800);
             await Promise.all([
               loadAndRenderInverterHealthPage(),
               renderInverterHealthPassport(inv.inverter),

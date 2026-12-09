@@ -21130,6 +21130,73 @@ body.mode-transition-active {
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
+.ihp-maint-row.cols-3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+.pb-new-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--green, #10b981);
+  background: color-mix(in srgb, var(--green, #10b981) 14%, transparent);
+  vertical-align: middle;
+}
+.maint-filter-bar {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+.maint-filter-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text2);
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.maint-filter-btn.active {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent);
+  border-color: var(--accent, #3b82f6);
+  color: var(--text1);
+  font-weight: 600;
+}
+.ihp-maint-scroll {
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.maint-type-tag {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.maint-type-tag.type-spare {
+  color: var(--orange, #f59e0b);
+  background: color-mix(in srgb, var(--orange, #f59e0b) 15%, transparent);
+}
+.maint-type-tag.type-pms {
+  color: var(--green, #10b981);
+  background: color-mix(in srgb, var(--green, #10b981) 14%, transparent);
+}
+.maint-type-tag.type-maint {
+  color: var(--accent, #3b82f6);
+  background: color-mix(in srgb, var(--accent, #3b82f6) 15%, transparent);
+}
+.ihp-maint-note {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--text3);
+  line-height: 1.35;
+}
 .ihp-maint-form .sel, .ihp-maint-form .inp {
   width: 100%;
   box-sizing: border-box;

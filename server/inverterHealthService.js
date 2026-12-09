@@ -19,11 +19,15 @@
  * module can be unit- and integration-tested against temporary SQLite DBs.
  */
 
+const fs = require("fs");
+const path = require("path");
 const inverterHealth = require("./inverterHealth");
 const acContactor = require("./acContactorHealth");
 const igbtHealth = require("./igbtHealth");
 const criticalAlarmPatterns = require("./criticalAlarmPatterns");
 const { MOTIVE_LABELS_STD } = require("./motiveLabelsStd");
+const { getTargetSerial, lookupSerialOrigin } = require("./serialFixedMap");
+const serialNumber = require("./serialNumber");
 
 const DEFAULT_WINDOW_DAYS = 90;
 const PEER_WINDOW_DAYS = 14;
@@ -41,6 +45,12 @@ const VALID_SUBSYSTEMS = new Set([
   "dc_insulation",
   "control_comms",
   "capacity_redundancy",
+]);
+
+const VALID_RECORD_TYPES = new Set([
+  "maintenance",
+  "spare_part",
+  "pms",
 ]);
 
 function _manilaDateDaysAgo(nowMs, daysAgo) {
@@ -77,6 +87,109 @@ function _safeGet(db, sql, params = []) {
 
 function _motiveLabel(code) {
   return MOTIVE_LABELS_STD[Number(code)] || `MOTIVO_${code}`;
+}
+
+/**
+ * Extract 4-digit build year from standard 12-char INGECON SUN Motorola serials
+ * e.g. `400152914R91` -> 2014, `400152915R01` -> 2015, `400152A17R53` -> 2017,
+ * `400152A19R01` -> 2019, `400152A25R01` -> 2025.
+ */
+function parseIngeconSerialYear(serial) {
+  const s = String(serial || "").trim().toUpperCase();
+  if (!s) return null;
+  const m = /^400152[0-9A-Z](\d{2})R/.exec(s);
+  if (m) {
+    const yr = 2000 + Number(m[1]);
+    if (yr >= 2010 && yr <= 2039) return yr;
+  }
+  const m2 = /^400152(\d{2})/.exec(s);
+  if (m2) {
+    const yr = 2000 + Number(m2[1]);
+    if (yr >= 2010 && yr <= 2039) return yr;
+  }
+  return null;
+}
+
+/**
+ * Determine whether a node's Power Block is a newer replacement vs original
+ * factory hardware by comparing observed/logged serials against the locked
+ * original serial map (`FIXED_SERIAL_MAP`, old -> newer) alongside logged
+ * `INV-PB` Power Block replacements and lifetime energy counter context.
+ */
+function classifyNodePowerBlock({
+  inverter,
+  slave,
+  liveSerial = null,
+  serialLogs = [],
+  pbMaintRow = null,
+  etotalKwh = null,
+} = {}) {
+  const originalSerial = getTargetSerial(inverter, slave);
+  const originalYear = parseIngeconSerialYear(originalSerial);
+  const cleanLive = String(liveSerial || "").trim();
+
+  let verifiedBySerial = false;
+  let observedSerial = null;
+  let observedYear = null;
+  let relocatedFrom = null;
+  let serialStatus = "original";
+
+  if (cleanLive && originalSerial && cleanLive !== originalSerial) {
+    observedSerial = cleanLive;
+    observedYear = parseIngeconSerialYear(cleanLive);
+    const origin = lookupSerialOrigin(cleanLive);
+    if (!origin && (observedYear == null || originalYear == null || observedYear > originalYear)) {
+      verifiedBySerial = true;
+      serialStatus = "newer_serial";
+    } else if (origin && (origin.inverter !== Number(inverter) || Number(origin.node) !== Number(slave))) {
+      serialStatus = "relocated";
+      relocatedFrom = `INV ${origin.inverter} N${origin.node}`;
+    } else if (observedYear != null && originalYear != null && observedYear > originalYear) {
+      verifiedBySerial = true;
+      serialStatus = "newer_serial";
+    } else {
+      serialStatus = "changed_serial";
+    }
+  } else if (Array.isArray(serialLogs) && serialLogs.length > 0) {
+    // Check historical serial_change_log for an observed foreign newer serial prior to re-serialization
+    for (const log of serialLogs) {
+      const oldS = String(log.old_serial || "").trim();
+      if (!oldS || oldS === originalSerial) continue;
+      const oldYr = parseIngeconSerialYear(oldS);
+      if (log.origin_inverter == null && oldYr != null && originalYear != null && oldYr > originalYear) {
+        verifiedBySerial = true;
+        observedSerial = oldS;
+        observedYear = oldYr;
+        serialStatus = "newer_serial_logged";
+        break;
+      }
+    }
+  }
+
+  const isRecordedNewPb = Boolean(pbMaintRow);
+  const installedDate = pbMaintRow?.performed_at_ms
+    ? _manilaDateDaysAgo(pbMaintRow.performed_at_ms, 0)
+    : null;
+  const isNewPowerBlock = Boolean(verifiedBySerial || isRecordedNewPb);
+
+  let status = "original";
+  if (verifiedBySerial) status = "verified_new";
+  else if (isRecordedNewPb) status = "new_power_block";
+  else if (serialStatus === "relocated") status = "relocated";
+
+  return {
+    status,
+    is_new_power_block: isNewPowerBlock,
+    verified_by_serial: verifiedBySerial,
+    serial_status: serialStatus,
+    original_serial: originalSerial,
+    original_year: originalYear,
+    observed_serial: observedSerial,
+    observed_year: observedYear,
+    installed_date: installedDate,
+    etotal_kwh: Number.isFinite(Number(etotalKwh)) ? Number(etotalKwh) : null,
+    relocated_from: relocatedFrom,
+  };
 }
 
 function _escapeCsv(v) {
@@ -530,17 +643,21 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     list.push({ ts_ms: r.ts_ms, value: r.conex_lifetime_last });
   }
 
-  // 5. Bulk counter/RTC state
+  // 5. Bulk counter/RTC state (including lifetime etotal_kwh for new-PB context)
   const counterRows = _safeAll(db, `
-    SELECT inverter, unit, rtc_valid, rtc_drift_s, counter_advancing
+    SELECT inverter, unit, rtc_valid, rtc_drift_s, counter_advancing, etotal_kwh
       FROM inverter_counter_state
   `);
   const countersByInv = new Map();
+  const etotalByInvUnit = new Map();
   for (const r of counterRows) {
     const inv = Number(r.inverter);
     let list = countersByInv.get(inv);
     if (!list) { list = []; countersByInv.set(inv, list); }
     list.push(r);
+    if (r.etotal_kwh != null && Number.isFinite(Number(r.etotal_kwh))) {
+      etotalByInvUnit.set(`${inv}|${Number(r.unit)}`, Number(r.etotal_kwh));
+    }
   }
 
   // 6. Bulk firmware homogeneity state
@@ -615,6 +732,56 @@ function computeFleetInverterHealth(ctx, opts = {}) {
   `, [snap7dCutoff, snap7dMin]);
   const priorSnapByInv = new Map();
   for (const r of priorSnaps) priorSnapByInv.set(Number(r.inverter), r);
+
+  // 9b. Bulk maintenance / spare-parts / PMS counts per inverter
+  try { ensureMaintenanceSchema(db); } catch (_) {}
+  const maintStatRows = _safeAll(db, `
+    SELECT inverter,
+           SUM(CASE WHEN record_type = 'spare_part' THEN 1 ELSE 0 END) AS spare_parts_count,
+           SUM(CASE WHEN record_type = 'pms' THEN 1 ELSE 0 END) AS pms_count,
+           MAX(CASE WHEN record_type = 'pms' THEN performed_at_ms ELSE NULL END) AS last_pms_ms,
+           MAX(CASE WHEN record_type = 'spare_part' THEN performed_at_ms ELSE NULL END) AS last_spare_ms,
+           COUNT(*) AS total_maint_count
+      FROM inverter_maintenance_log
+     GROUP BY inverter
+  `);
+  const maintStatsByInv = new Map();
+  for (const r of maintStatRows) {
+    maintStatsByInv.set(Number(r.inverter), {
+      spare_parts_count: Number(r.spare_parts_count || 0),
+      pms_count: Number(r.pms_count || 0),
+      last_pms_ms: r.last_pms_ms != null ? Number(r.last_pms_ms) : null,
+      last_spare_ms: r.last_spare_ms != null ? Number(r.last_spare_ms) : null,
+      total_maint_count: Number(r.total_maint_count || 0),
+    });
+  }
+
+  // 9c. Bulk Power Block replacements + serial_change_log for old->newer serial verification
+  const pbMaintRows = _safeAll(db, `
+    SELECT inverter, slave, part_code, action_type, performed_at_ms
+      FROM inverter_maintenance_log
+     WHERE slave BETWEEN 1 AND 4
+       AND (part_code = 'INV-PB' OR action_type LIKE '%Power Block%')
+     ORDER BY performed_at_ms DESC
+  `);
+  const pbMaintByNode = new Map();
+  for (const r of pbMaintRows) {
+    const k = `${Number(r.inverter)}|${Number(r.slave)}`;
+    if (!pbMaintByNode.has(k)) pbMaintByNode.set(k, r);
+  }
+  const serialLogRows = _safeAll(db, `
+    SELECT inverter_id, slave, old_serial, new_serial, acted_at_ms, origin_inverter, origin_node
+      FROM serial_change_log
+     WHERE slave BETWEEN 1 AND 4
+     ORDER BY acted_at_ms DESC
+  `);
+  const serialLogsByNode = new Map();
+  for (const r of serialLogRows) {
+    const k = `${Number(r.inverter_id)}|${Number(r.slave)}`;
+    let list = serialLogsByNode.get(k);
+    if (!list) { list = []; serialLogsByNode.set(k, list); }
+    list.push(r);
+  }
 
   // 10. Assemble holistic health for every inverter
   const inverters = [];
@@ -767,7 +934,36 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       now,
     });
 
-    // Attach enriched historical context (daily_report window stats, firmware list, lifetime histograms, YoY)
+    // Attach per-node Power Block serial verification (old->newer) & new-PB markers
+    const newPowerBlocks = [];
+    for (const node of invResult.nodes || []) {
+      const s = Number(node.slave);
+      const cached = ip ? serialNumber.getCachedSerial(ip, s) : null;
+      const liveSerial = cached && !cached.error && cached.serial ? cached.serial : null;
+      const pbInfo = classifyNodePowerBlock({
+        inverter: inv,
+        slave: s,
+        liveSerial,
+        serialLogs: serialLogsByNode.get(`${inv}|${s}`) || [],
+        pbMaintRow: pbMaintByNode.get(`${inv}|${s}`) || null,
+        etotalKwh: etotalByInvUnit.has(`${inv}|${s}`) ? etotalByInvUnit.get(`${inv}|${s}`) : null,
+      });
+      node.power_block = pbInfo;
+      if (pbInfo.is_new_power_block) {
+        newPowerBlocks.push({
+          slave: s,
+          status: pbInfo.status,
+          verified_by_serial: pbInfo.verified_by_serial,
+          original_serial: pbInfo.original_serial,
+          observed_serial: pbInfo.observed_serial,
+          installed_date: pbInfo.installed_date,
+          etotal_kwh: pbInfo.etotal_kwh,
+        });
+      }
+    }
+
+    // Attach enriched historical context (daily_report window stats, firmware list, lifetime histograms, YoY, PMS & spares)
+    const maintStat = maintStatsByInv.get(inv) || null;
     invResult.historical_context = {
       report_days: rWin?.day_count || 0,
       report_first_date: rWin?.first_date || null,
@@ -780,6 +976,12 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       command_failures: cmdStat.fail,
       lifetime_histograms: nodeLifetimeHist,
       yoy_baselines: nodeYoyMap,
+      spare_parts_count: maintStat?.spare_parts_count || 0,
+      pms_count: maintStat?.pms_count || 0,
+      last_pms_date: maintStat?.last_pms_ms ? _manilaDateDaysAgo(maintStat.last_pms_ms, 0) : null,
+      last_spare_date: maintStat?.last_spare_ms ? _manilaDateDaysAgo(maintStat.last_spare_ms, 0) : null,
+      maintenance_total_count: maintStat?.total_maint_count || 0,
+      new_power_blocks: newPowerBlocks,
     };
 
     inverters.push(invResult);
@@ -1099,7 +1301,7 @@ function computeSingleInverterPassport(ctx, inv, opts = {}) {
      ORDER BY timestamp_ms ASC
   `, [invNum, cutoffMs]);
 
-  const maintenanceLog = listMaintenanceLogs(db, invNum, 50);
+  const maintenanceLog = listMaintenanceLogs(db, invNum, 150);
 
   return {
     ok: true,
@@ -1336,44 +1538,182 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
   return { days_backfilled: datesToCompute.length, rows_inserted: rowsInserted };
 }
 
-// ─── Maintenance Log Helpers ─────────────────────────────────────────────────
+// ─── Maintenance Log & Historical Seed Helpers ───────────────────────────────
 
-function listMaintenanceLogs(db, inv = null, limit = 50) {
-  const lim = Math.max(1, Math.min(500, Number(limit) || 50));
-  if (inv != null) {
+function ensureMaintenanceSchema(db) {
+  if (!db || !db.open) return false;
+  const cols = _safeAll(db, `PRAGMA table_info(inverter_maintenance_log)`);
+  if (!cols.length) return false;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has("record_type")) {
+    db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN record_type TEXT NOT NULL DEFAULT 'maintenance'`);
+  }
+  if (!names.has("part_code")) {
+    db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN part_code TEXT DEFAULT ''`);
+  }
+  if (!names.has("qty")) {
+    db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN qty REAL DEFAULT NULL`);
+  }
+  if (!names.has("source_key")) {
+    db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN source_key TEXT DEFAULT NULL`);
+  }
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_inv_maint_source_key ON inverter_maintenance_log(source_key) WHERE source_key IS NOT NULL`);
+  return true;
+}
+
+/**
+ * seedHistoricalMaintenanceData(db, opts)
+ *
+ * Idempotently imports plant Spare Parts Usage and Quarterly PMS records from
+ * `data/maintenanceHistorySeed.json` using `source_key` uniqueness (`INSERT OR IGNORE`).
+ * All imported historical rows keep `reset_baseline = 0` so they never reset or
+ * distort live health alarm/stop scoring, and user-logged rows are untouched.
+ */
+function seedHistoricalMaintenanceData(db, opts = {}) {
+  if (!db || !db.open) return { ok: false, inserted: 0, skipped: 0, total: 0 };
+  if (!ensureMaintenanceSchema(db)) {
+    return { ok: false, inserted: 0, skipped: 0, total: 0, reason: "table_missing" };
+  }
+
+  let records = Array.isArray(opts.records) ? opts.records : null;
+  if (!records) {
+    const seedPath = opts.seedPath || path.join(__dirname, "data", "maintenanceHistorySeed.json");
+    if (!fs.existsSync(seedPath)) {
+      return { ok: false, inserted: 0, skipped: 0, total: 0, reason: "seed_missing" };
+    }
+    const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
+    records = Array.isArray(raw?.records) ? raw.records : [];
+  }
+
+  const now = Date.now();
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO inverter_maintenance_log
+      (inverter, slave, subsystem, record_type, part_code, qty, action_type, notes,
+       performed_by, performed_at_ms, reset_baseline, created_at_ms, source_key)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  let inserted = 0;
+  let skipped = 0;
+  const runTx = db.transaction((list) => {
+    for (const rec of list) {
+      const inv = Number(rec.inverter);
+      if (!Number.isFinite(inv) || inv < 1 || inv > 99) {
+        skipped++;
+        continue;
+      }
+      const slave = Number.isFinite(Number(rec.slave)) ? Math.max(0, Math.min(4, Number(rec.slave))) : 0;
+      const subsystem = VALID_SUBSYSTEMS.has(String(rec.subsystem || "all")) ? String(rec.subsystem) : "all";
+      const recordType = VALID_RECORD_TYPES.has(String(rec.record_type || "maintenance"))
+        ? String(rec.record_type)
+        : "maintenance";
+      const partCode = String(rec.part_code || "").trim().slice(0, 80);
+      const qtyNum = rec.qty != null && rec.qty !== "" && Number.isFinite(Number(rec.qty)) ? Number(rec.qty) : null;
+      const actionType = String(rec.action_type || "").trim().slice(0, 160);
+      if (!actionType) {
+        skipped++;
+        continue;
+      }
+      const notes = String(rec.notes || "").trim().slice(0, 1500);
+      const performedBy = String(rec.performed_by || "PLANT").trim().slice(0, 80) || "PLANT";
+      const performedAtMs = Number.isFinite(Number(rec.performed_at_ms)) && Number(rec.performed_at_ms) > 0
+        ? Number(rec.performed_at_ms)
+        : now;
+      const resetBaseline = Number(rec.reset_baseline) ? 1 : 0;
+      const sourceKey = rec.source_key ? String(rec.source_key).trim().slice(0, 160) : null;
+
+      const info = stmt.run(
+        inv, slave, subsystem, recordType, partCode, qtyNum,
+        actionType, notes, performedBy, performedAtMs, resetBaseline, now, sourceKey,
+      );
+      if (info.changes > 0) inserted++;
+      else skipped++;
+    }
+  });
+
+  runTx(records);
+  return { ok: true, inserted, skipped, total: records.length };
+}
+
+function listMaintenanceLogs(db, inv = null, limit = 150, recordType = null) {
+  const lim = Math.max(1, Math.min(1000, Number(limit) || 150));
+  const hasExtended = (() => {
+    try {
+      ensureMaintenanceSchema(db);
+      const cols = _safeAll(db, `PRAGMA table_info(inverter_maintenance_log)`);
+      return cols.some((c) => c.name === "record_type");
+    } catch (_) {
+      return false;
+    }
+  })();
+
+  const typeFilter = recordType && VALID_RECORD_TYPES.has(String(recordType)) ? String(recordType) : null;
+
+  if (hasExtended) {
+    const clauses = [];
+    const params = [];
+    if (inv != null) {
+      clauses.push("inverter = ?");
+      params.push(Number(inv));
+    }
+    if (typeFilter) {
+      clauses.push("record_type = ?");
+      params.push(typeFilter);
+    }
+    const whereSql = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(lim);
     return _safeAll(db, `
-      SELECT id, inverter, slave, subsystem, action_type, notes, performed_by,
-             performed_at_ms, reset_baseline, created_at_ms
+      SELECT id, inverter, slave, subsystem, record_type, part_code, qty,
+             action_type, notes, performed_by, performed_at_ms, reset_baseline, created_at_ms
         FROM inverter_maintenance_log
-       WHERE inverter = ?
+       ${whereSql}
        ORDER BY performed_at_ms DESC, id DESC
        LIMIT ?
-    `, [Number(inv), lim]);
+    `, params);
   }
-  return _safeAll(db, `
-    SELECT id, inverter, slave, subsystem, action_type, notes, performed_by,
-           performed_at_ms, reset_baseline, created_at_ms
-      FROM inverter_maintenance_log
-     ORDER BY performed_at_ms DESC, id DESC
-     LIMIT ?
-  `, [lim]);
+
+  const rows = inv != null
+    ? _safeAll(db, `
+        SELECT id, inverter, slave, subsystem, action_type, notes, performed_by,
+               performed_at_ms, reset_baseline, created_at_ms
+          FROM inverter_maintenance_log
+         WHERE inverter = ?
+         ORDER BY performed_at_ms DESC, id DESC
+         LIMIT ?
+      `, [Number(inv), lim])
+    : _safeAll(db, `
+        SELECT id, inverter, slave, subsystem, action_type, notes, performed_by,
+               performed_at_ms, reset_baseline, created_at_ms
+          FROM inverter_maintenance_log
+         ORDER BY performed_at_ms DESC, id DESC
+         LIMIT ?
+      `, [lim]);
+  return rows.map((r) => ({ ...r, record_type: "maintenance", part_code: "", qty: null }));
 }
 
 function addMaintenanceLog(db, payload = {}) {
+  try { ensureMaintenanceSchema(db); } catch (_) {}
   const inv = Number(payload.inverter);
   if (!Number.isFinite(inv) || inv < 1 || inv > 99) {
     throw new Error("Invalid inverter number");
   }
   const slave = Number(payload.slave || 0);
   if (!Number.isFinite(slave) || slave < 0 || slave > 4) {
-    throw new Error("Invalid node/slave (must be 0 for whole inverter or 1–4)");
+    throw new Error("Invalid node/slave (must be 0 for all stages or 1–4)");
   }
   const subsystem = VALID_SUBSYSTEMS.has(String(payload.subsystem || "all"))
     ? String(payload.subsystem || "all")
     : "all";
-  const actionType = String(payload.action_type || "").trim().slice(0, 120);
+  const recordType = VALID_RECORD_TYPES.has(String(payload.record_type || "maintenance"))
+    ? String(payload.record_type)
+    : "maintenance";
+  const partCode = String(payload.part_code || "").trim().slice(0, 80);
+  const qtyNum = payload.qty != null && payload.qty !== "" && Number.isFinite(Number(payload.qty))
+    ? Number(payload.qty)
+    : null;
+  const actionType = String(payload.action_type || "").trim().slice(0, 160);
   if (!actionType) throw new Error("action_type is required");
-  const notes = String(payload.notes || "").trim().slice(0, 1000);
+  const notes = String(payload.notes || "").trim().slice(0, 1500);
   const performedBy = String(payload.performed_by || "OPERATOR").trim().slice(0, 80) || "OPERATOR";
   const now = Date.now();
   const performedAtMs = Number.isFinite(Number(payload.performed_at_ms)) && Number(payload.performed_at_ms) > 0
@@ -1381,11 +1721,18 @@ function addMaintenanceLog(db, payload = {}) {
     : now;
   const resetBaseline = payload.reset_baseline === false || Number(payload.reset_baseline) === 0 ? 0 : 1;
 
-  const info = db.prepare(`
-    INSERT INTO inverter_maintenance_log
-      (inverter, slave, subsystem, action_type, notes, performed_by, performed_at_ms, reset_baseline, created_at_ms)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(inv, slave, subsystem, actionType, notes, performedBy, performedAtMs, resetBaseline, now);
+  const hasExtended = _safeAll(db, `PRAGMA table_info(inverter_maintenance_log)`).some((c) => c.name === "record_type");
+  const info = hasExtended
+    ? db.prepare(`
+        INSERT INTO inverter_maintenance_log
+          (inverter, slave, subsystem, record_type, part_code, qty, action_type, notes, performed_by, performed_at_ms, reset_baseline, created_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(inv, slave, subsystem, recordType, partCode, qtyNum, actionType, notes, performedBy, performedAtMs, resetBaseline, now)
+    : db.prepare(`
+        INSERT INTO inverter_maintenance_log
+          (inverter, slave, subsystem, action_type, notes, performed_by, performed_at_ms, reset_baseline, created_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(inv, slave, subsystem, actionType, notes, performedBy, performedAtMs, resetBaseline, now);
 
   return _safeGet(db, `SELECT * FROM inverter_maintenance_log WHERE id = ?`, [info.lastInsertRowid]);
 }
@@ -1524,6 +1871,7 @@ module.exports = {
   DEFAULT_WINDOW_DAYS,
   PEER_WINDOW_DAYS,
   VALID_SUBSYSTEMS,
+  VALID_RECORD_TYPES,
   parseHealthWindowOption,
   getHistoryCoverageSummary,
   loadMaintenanceResetCutoffs,
@@ -1531,6 +1879,10 @@ module.exports = {
   computeFleetInverterHealth,
   computeSingleInverterPassport,
   backfillInverterHealthHistory,
+  ensureMaintenanceSchema,
+  seedHistoricalMaintenanceData,
+  parseIngeconSerialYear,
+  classifyNodePowerBlock,
   listMaintenanceLogs,
   addMaintenanceLog,
   deleteMaintenanceLog,

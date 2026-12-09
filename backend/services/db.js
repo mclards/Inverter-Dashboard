@@ -1598,14 +1598,18 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS inverter_maintenance_log (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     inverter        INTEGER NOT NULL,
-    slave           INTEGER NOT NULL DEFAULT 0, -- 0 = whole inverter, 1..4 = specific node
+    slave           INTEGER NOT NULL DEFAULT 0, -- 0 = all stages, 1..4 = specific node
     subsystem       TEXT    NOT NULL DEFAULT 'all', -- all|igbt|ac_switchgear|cooling|dc_insulation|control_comms|capacity_redundancy
+    record_type     TEXT    NOT NULL DEFAULT 'maintenance', -- maintenance|spare_part|pms
+    part_code       TEXT    DEFAULT '',
+    qty             REAL    DEFAULT NULL,
     action_type     TEXT    NOT NULL,
     notes           TEXT    DEFAULT '',
     performed_by    TEXT    DEFAULT 'OPERATOR',
     performed_at_ms INTEGER NOT NULL,
     reset_baseline  INTEGER NOT NULL DEFAULT 1,
-    created_at_ms   INTEGER NOT NULL
+    created_at_ms   INTEGER NOT NULL,
+    source_key      TEXT    DEFAULT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_inv_maint_inv_ts ON inverter_maintenance_log (inverter, performed_at_ms DESC);
 
@@ -1717,6 +1721,18 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_gc_verify_result
     ON grid_control_verify_log(result, write_ts_ms DESC);
 `);
+
+// Safe idempotent column migration for inverter_maintenance_log (spare parts + PMS seeding)
+try {
+  const maintCols = new Set(db.prepare(`PRAGMA table_info(inverter_maintenance_log)`).all().map((c) => c.name));
+  if (!maintCols.has("record_type")) db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN record_type TEXT NOT NULL DEFAULT 'maintenance'`);
+  if (!maintCols.has("part_code")) db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN part_code TEXT DEFAULT ''`);
+  if (!maintCols.has("qty")) db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN qty REAL DEFAULT NULL`);
+  if (!maintCols.has("source_key")) db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN source_key TEXT DEFAULT NULL`);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_inv_maint_source_key ON inverter_maintenance_log(source_key) WHERE source_key IS NOT NULL`);
+} catch (err) {
+  console.warn("[DB] inverter_maintenance_log column migration skipped:", err?.message || err);
+}
 
 function finalizePendingMainDbReplacementSync(database) {
   const pending = readPendingMainDbReplacement();

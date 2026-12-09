@@ -532,6 +532,103 @@ async function run() {
       const inv1 = restored.inverters.find((i) => i.inverter === 1);
       assert.ok(inv1.critical_alarms.total_episodes >= 3);
     });
+
+    await test("seedHistoricalMaintenanceData imports all 309 spare-part & PMS records idempotently without altering scores", () => {
+      // Preserve an existing operator row across seeding
+      svc.addMaintenanceLog(db, {
+        inverter: 27,
+        slave: 0,
+        subsystem: "all",
+        record_type: "maintenance",
+        action_type: "Changed Air Filters",
+        performed_by: "Inverter Engineer",
+        performed_at_ms: now - 3600_000,
+        reset_baseline: false,
+      });
+
+      const beforeScore = svc.computeFleetInverterHealth(ctx, { windowDays: 90, now })
+        .inverters.find((i) => i.inverter === 1).critical_alarms.total_episodes;
+
+      const first = svc.seedHistoricalMaintenanceData(db);
+      assert.strictEqual(first.ok, true);
+      assert.strictEqual(first.total, 309);
+      assert.strictEqual(first.inserted, 309);
+      assert.strictEqual(first.skipped, 0);
+
+      // Re-run must be 100% idempotent
+      const second = svc.seedHistoricalMaintenanceData(db);
+      assert.strictEqual(second.ok, true);
+      assert.strictEqual(second.inserted, 0);
+      assert.strictEqual(second.skipped, 309);
+
+      // Total rows = 309 seeded + 1 operator row
+      const counts = db.prepare(`SELECT record_type, COUNT(*) AS c FROM inverter_maintenance_log GROUP BY record_type`).all();
+      const byType = Object.fromEntries(counts.map((r) => [r.record_type, r.c]));
+      assert.strictEqual(byType.spare_part, 94);
+      assert.strictEqual(byType.pms, 215);
+      assert.strictEqual(byType.maintenance, 1);
+
+      // All seeded records must have reset_baseline = 0 and leave alarm scoring untouched
+      const resetSeeded = db.prepare(`SELECT COUNT(*) AS c FROM inverter_maintenance_log WHERE source_key IS NOT NULL AND reset_baseline != 0`).get();
+      assert.strictEqual(resetSeeded.c, 0);
+      const afterScore = svc.computeFleetInverterHealth(ctx, { windowDays: 90, now })
+        .inverters.find((i) => i.inverter === 1).critical_alarms.total_episodes;
+      assert.strictEqual(afterScore, beforeScore);
+
+      // Check INV 10 N1, INV 9 N3, INV 14 N3 & N4 confirmed new Power Blocks exist in DB
+      for (const [invId, sl] of [[10, 1], [9, 3], [14, 3], [14, 4]]) {
+        const pb = db.prepare(`SELECT * FROM inverter_maintenance_log WHERE inverter = ? AND slave = ? AND part_code = 'INV-PB'`).get(invId, sl);
+        assert.ok(pb, `Expected INV-PB record for INV ${invId} N${sl}`);
+      }
+
+      // Check historical_context exposes PMS & spare counts on INV 1
+      const inv1 = svc.computeFleetInverterHealth(ctx, { windowDays: 90, now })
+        .inverters.find((i) => i.inverter === 1);
+      assert.strictEqual(inv1.historical_context.pms_count, 8);
+      assert.ok(inv1.historical_context.last_pms_date, "Expected last_pms_date");
+      assert.ok(inv1.historical_context.spare_parts_count >= 1, "Expected spare_parts_count >= 1 on INV 1");
+    });
+
+    await test("parseIngeconSerialYear & classifyNodePowerBlock verify old->newer serial replacements", () => {
+      assert.strictEqual(svc.parseIngeconSerialYear("400152914R91"), 2014);
+      assert.strictEqual(svc.parseIngeconSerialYear("400152915R01"), 2015);
+      assert.strictEqual(svc.parseIngeconSerialYear("400152A17R53"), 2017);
+      assert.strictEqual(svc.parseIngeconSerialYear("400152A19R01"), 2019);
+      assert.strictEqual(svc.parseIngeconSerialYear("400152A26R04"), 2026);
+
+      // Original factory serial -> original
+      const orig = svc.classifyNodePowerBlock({
+        inverter: 9, slave: 3, liveSerial: "400152A17R53",
+      });
+      assert.strictEqual(orig.status, "original");
+      assert.strictEqual(orig.is_new_power_block, false);
+
+      // Newer foreign serial (2026 > 2017) -> verified_new
+      const newer = svc.classifyNodePowerBlock({
+        inverter: 9, slave: 3, liveSerial: "400152A26R03",
+      });
+      assert.strictEqual(newer.status, "verified_new");
+      assert.strictEqual(newer.is_new_power_block, true);
+      assert.strictEqual(newer.verified_by_serial, true);
+      assert.strictEqual(newer.original_year, 2017);
+      assert.strictEqual(newer.observed_year, 2026);
+
+      // Relocated module from another inverter (INV 13 N1 -> INV 14 N1) -> relocated
+      const reloc = svc.classifyNodePowerBlock({
+        inverter: 14, slave: 1, liveSerial: "400152A18R61",
+      });
+      assert.strictEqual(reloc.status, "relocated");
+      assert.strictEqual(reloc.is_new_power_block, false);
+      assert.strictEqual(reloc.relocated_from, "INV 13 N1");
+
+      // Logged foreign newer serial in serial_change_log (2019 > 2017) -> verified_new
+      const loggedNew = svc.classifyNodePowerBlock({
+        inverter: 9, slave: 1,
+        serialLogs: [{ old_serial: "400152A19R01", new_serial: "400152A17R51", origin_inverter: null }],
+      });
+      assert.strictEqual(loggedNew.status, "verified_new");
+      assert.strictEqual(loggedNew.verified_by_serial, true);
+    });
   } finally {
     env.cleanup();
   }

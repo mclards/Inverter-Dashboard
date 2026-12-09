@@ -16145,7 +16145,7 @@ app.get("/api/inverter-health/:inverter/maintenance", (req, res) => {
     if (!Number.isFinite(inv) || inv < 1 || inv > 99) {
       return res.status(400).json({ ok: false, error: "Invalid inverter number" });
     }
-    const rows = inverterHealthService.listMaintenanceLogs(db, inv, req.query?.limit || 50);
+    const rows = inverterHealthService.listMaintenanceLogs(db, inv, req.query?.limit || 150, req.query?.type || null);
     res.json({ ok: true, inverter: inv, entries: rows });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
@@ -16169,6 +16169,9 @@ app.post("/api/inverter-health/:inverter/maintenance", express.json(), (req, res
       inverter: inv,
       slave: Number(body.slave || 0),
       subsystem: body.subsystem || "all",
+      record_type: body.record_type || "maintenance",
+      part_code: body.part_code || "",
+      qty: body.qty,
       action_type: body.action_type,
       notes: body.notes || "",
       performed_by: performedBy,
@@ -26714,6 +26717,18 @@ setInterval(_captureIgbtHealthSnapshots, 5 * 60 * 1000).unref();
 // Prune once at boot (10 min offset) then every 6 h.
 setTimeout(_pruneIgbtHealthSnapshots, 10 * 60 * 1000).unref();
 setInterval(_pruneIgbtHealthSnapshots, 6 * 60 * 60 * 1000).unref();
+
+// Seed historical Spare Parts Usage & Quarterly PMS records once on gateway boot (idempotent via source_key).
+if (process.env.NODE_ENV !== "test" && !isRemoteMode() && db && db.open) {
+  try {
+    const seeded = inverterHealthService.seedHistoricalMaintenanceData(db);
+    if (seeded.inserted > 0) {
+      console.log(`[inverter-health] seeded ${seeded.inserted} historical spare-part & PMS records (${seeded.total} in manifest)`);
+    }
+  } catch (err) {
+    console.warn("[inverter-health] historical maintenance seed failed:", err?.message || err);
+  }
+}
 
 // Whole-Inverter 6-pillar health snapshots & historical backfill (gateway-only).
 function _backfillAndCaptureInverterHealth() {

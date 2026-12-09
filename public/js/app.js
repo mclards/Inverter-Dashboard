@@ -31887,49 +31887,34 @@ function attachExportListeners() {
   };
   const today = () => new Date().toISOString().split("T")[0];
 
-  const invXlsxBtn = $("btnExportInverterHealthXlsx");
-  if (invXlsxBtn && !invXlsxBtn.dataset.igbtBound) {
-    invXlsxBtn.dataset.igbtBound = "1";
-    invXlsxBtn.addEventListener("click", () => {
+  const invExportBtn = $("btnExportInverterHealthXlsx");
+  if (invExportBtn && !invExportBtn.dataset.igbtBound) {
+    invExportBtn.dataset.igbtBound = "1";
+    invExportBtn.addEventListener("click", () => {
+      const report = String($("expHealthReportSel")?.value || "inverter");
+      const fmt = String($("expHealthFormatSel")?.value || "xlsx").toLowerCase() === "csv" ? "csv" : "xlsx";
       const w = getExpWin();
-      triggerHealthXlsxDownload(
-        invXlsxBtn,
-        `/api/inverter-health/fleet.xlsx?days=${encodeURIComponent(w)}`,
-        `adsi-inverter-health-fleet-${w === "all" ? "all-history" : w + "d"}-${today()}.xlsx`,
-        $("expIgbtFleetResult"),
-      );
-    });
-  }
-
-  const igbtXlsxBtn = $("btnExportIgbtFleetXlsx");
-  if (igbtXlsxBtn && !igbtXlsxBtn.dataset.igbtBound) {
-    igbtXlsxBtn.dataset.igbtBound = "1";
-    igbtXlsxBtn.addEventListener("click", () => {
       const d = getExpDays();
-      triggerHealthXlsxDownload(
-        igbtXlsxBtn,
-        `/api/igbt/fleet.xlsx?days=${d}`,
-        `adsi-igbt-fleet-${d}d-${today()}.xlsx`,
-        $("expIgbtFleetResult"),
-      );
+      const winTag = w === "all" ? "all-history" : `${w}d`;
+
+      let url;
+      let fallback;
+      if (report === "igbt") {
+        url = `/api/igbt/fleet.${fmt}?days=${d}`;
+        fallback = `adsi-igbt-fleet-${d}d-${today()}.${fmt}`;
+      } else if (report === "contactor") {
+        url = `/api/contactor/fleet.${fmt}?days=${d}`;
+        fallback = `adsi-contactor-fleet-${d}d-${today()}.${fmt}`;
+      } else {
+        url = `/api/inverter-health/fleet.${fmt}?days=${encodeURIComponent(w)}`;
+        fallback = `adsi-inverter-health-fleet-${winTag}-${today()}.${fmt}`;
+      }
+
+      triggerHealthXlsxDownload(invExportBtn, url, fallback, $("expIgbtFleetResult"));
     });
   }
 
-  const ctXlsxBtn = $("btnExportContactorFleetXlsx");
-  if (ctXlsxBtn && !ctXlsxBtn.dataset.igbtBound) {
-    ctXlsxBtn.dataset.igbtBound = "1";
-    ctXlsxBtn.addEventListener("click", () => {
-      const d = getExpDays();
-      triggerHealthXlsxDownload(
-        ctXlsxBtn,
-        `/api/contactor/fleet.xlsx?days=${d}`,
-        `adsi-contactor-fleet-${d}d-${today()}.xlsx`,
-        $("expIgbtFleetResult"),
-      );
-    });
-  }
-
-  // Export-page legacy CSV button
+  // Legacy fallback listeners if standalone buttons exist
   const exportBtn = $("btnExportIgbtFleetCsv");
   if (exportBtn && !exportBtn.dataset.igbtBound) {
     exportBtn.dataset.igbtBound = "1";
@@ -31944,10 +31929,12 @@ function attachExportListeners() {
 
 async function triggerHealthXlsxDownload(btn, endpointUrl, fallbackFilename, resultEl = null) {
   if (!btn) return;
+  const isCsv = /\.csv(?:\?|$)/i.test(String(endpointUrl || ""));
   try {
     btn.disabled = true;
-    if (resultEl) { resultEl.textContent = "Generating Excel workbook…"; resultEl.className = "exp-result"; }
-    else showToast("Generating Excel (.xlsx) workbook...", 0);
+    const busyText = isCsv ? "Generating CSV export…" : "Generating Excel workbook…";
+    if (resultEl) { resultEl.textContent = busyText; resultEl.className = "exp-result"; }
+    else showToast(busyText, 0);
 
     const response = await fetch(endpointUrl);
     if (!response.ok) {

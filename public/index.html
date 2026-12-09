@@ -986,63 +986,47 @@
           <div class="exp-card">
             <div class="exp-head">
               <div class="exp-icon exp-icon-report"><span class="mdi mdi-heart-pulse" aria-hidden="true"></span></div>
-              <div class="exp-title">Inverter Health &amp; Future-Proofing (XLSX)</div>
+              <div class="exp-title">Inverter Health Export</div>
             </div>
             <div class="exp-desc">
-              Complete 7-sheet Excel workbook ranking all 27 inverters across all 6 hardware
-              pillars (IGBT, AC/K1, Cooling, DC/Insulation, Control/Commboard, Capacity),
-              all 108 stages (N1–N4), archive-aware critical alarms &amp; stops (excluding
-              non-critical alarms), peer thermal/yield analytics, and spares action plan.
+              Fleet-wide health ranking across all 6 hardware pillars, archive-aware critical
+              alarms, and subsystem wear reports.
             </div>
-            <div class="exp-row">
-              <label for="expHealthWindowSel">History Window</label>
-              <select id="expHealthWindowSel" class="sel">
-                <option value="all" selected>All History (Hot + Archive Shards)</option>
-                <option value="365">Last 365 Days</option>
-                <option value="180">Last 180 Days</option>
-                <option value="90">Last 90 Days</option>
-                <option value="30">Last 30 Days</option>
-              </select>
+            <div class="exp-form">
+              <label
+                >Report
+                <select id="expHealthReportSel" class="sel" title="Select which health assessment report to export.">
+                  <option value="inverter" selected>Whole Inverter (7-Sheet)</option>
+                  <option value="igbt">IGBT Modules Fleet</option>
+                  <option value="contactor">AC Contactor (K1) Fleet</option>
+                </select>
+              </label>
+              <label
+                >Window
+                <select id="expHealthWindowSel" class="sel" title="History window (All History utilizes hot DB and all monthly archive shards).">
+                  <option value="all" selected>All History</option>
+                  <option value="365">Last 365 Days</option>
+                  <option value="180">Last 180 Days</option>
+                  <option value="90">Last 90 Days</option>
+                  <option value="30">Last 30 Days</option>
+                </select>
+              </label>
+              <label
+                >Format
+                <select id="expHealthFormatSel" class="sel" title="Output file format for the health export.">
+                  <option value="xlsx" selected>Excel (.xlsx)</option>
+                  <option value="csv">CSV</option>
+                </select>
+              </label>
             </div>
-            <div class="exp-note">
-              Utilizes all existing hot + monthly archive shard history. Styled multi-sheet
-              .xlsx workbooks ready for engineering review and capital planning.
-            </div>
-            <div class="exp-actions" style="display:flex;flex-wrap:wrap;gap:6px;">
+            <div class="exp-actions">
               <button
                 id="btnExportInverterHealthXlsx"
                 class="btn btn-accent btn-full"
                 type="button"
-                title="Download complete 7-sheet Whole-Inverter Health &amp; Future-Proofing Excel workbook (.xlsx)."
+                title="Download the selected Inverter Health report."
               >
-                <span class="mdi mdi-file-excel-outline" aria-hidden="true"></span><span>Whole-Inverter Report (.xlsx)</span>
-              </button>
-              <button
-                id="btnExportIgbtFleetXlsx"
-                class="btn btn-outline"
-                type="button"
-                style="flex:1 1 46%;"
-                title="Download IGBT Modules Fleet assessment as .xlsx."
-              >
-                <span class="mdi mdi-file-excel-outline" aria-hidden="true"></span><span>IGBT (.xlsx)</span>
-              </button>
-              <button
-                id="btnExportContactorFleetXlsx"
-                class="btn btn-outline"
-                type="button"
-                style="flex:1 1 46%;"
-                title="Download AC Contactor (K1) Fleet assessment as .xlsx."
-              >
-                <span class="mdi mdi-file-excel-outline" aria-hidden="true"></span><span>AC K1 (.xlsx)</span>
-              </button>
-              <button
-                id="btnExportIgbtFleetCsv"
-                class="btn btn-outline"
-                type="button"
-                style="flex:1 1 100%;"
-                title="Download legacy IGBT fleet health snapshot as CSV."
-              >
-                <span class="mdi mdi-download-outline" aria-hidden="true"></span><span>Legacy IGBT CSV</span>
+                <span class="mdi mdi-download-outline" aria-hidden="true"></span><span>Export</span>
               </button>
             </div>
             <div class="exp-result" id="expIgbtFleetResult"></div>
@@ -3759,7 +3743,7 @@ Hover any pill in the column for the row-specific explanation.">Anchor</th>
 
     <script src="js/jsmpeg.min.js"></script>
     <script src="/vendor/hls.min.js"></script>
-    <script src="js/app.js?v=2.1.32"></script>
+    <script src="js/app.js?v=2.1.33"></script>
 
     <!-- Cap Schedule Form Modal -->
     <div id="capScheduleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="capScheduleFormTitle">

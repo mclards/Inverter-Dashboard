@@ -29638,7 +29638,10 @@ function initIgbtHealthPage(opts = {}) {
   renderContactorFleetGrid([]);
   loadAndRenderActivePeTab().then(() => {
     if (opts?.openInverter != null && targetTab === "inverter") {
-      renderInverterHealthPassport(Number(opts.openInverter));
+      const invId = Number(opts.openInverter);
+      const row = document.querySelector(`#inverterHealthGrid .inv-hl-row[data-inverter="${invId}"]`);
+      if (row) row.classList.add("selected");
+      renderInverterHealthPassport(invId);
     }
   }).catch((err) => {
     console.error("[pe-health] Failed to load page:", err);
@@ -29735,7 +29738,7 @@ function closeAssetDrilldownPanel() {
   if (panel) panel.hidden = true;
   ["inverterHealthGrid", "igbtFleetGrid", "contactorFleetGrid"].forEach((id) => {
     const container = $(id);
-    if (container) container.querySelectorAll(".igbt-card.selected, .inv-hl-card.selected").forEach((r) => r.classList.remove("selected"));
+    if (container) container.querySelectorAll(".igbt-card.selected, .inv-hl-card.selected, .inv-hl-row.selected").forEach((r) => r.classList.remove("selected"));
   });
 }
 
@@ -29791,42 +29794,38 @@ function renderInverterHealthKpiStrip(data) {
   const cov = data?.history_coverage || {};
   const avgHealth = s.fleet_avg_health_pct != null ? `${s.fleet_avg_health_pct.toFixed(1)}%` : "—";
   const lostMw = ((Number(s.lost_capacity_kw || 0)) / 1000).toFixed(2);
-  const atRiskMw = ((Number(s.at_risk_capacity_kw || 0)) / 1000).toFixed(2);
   const spanSub = cov.earliest_date
     ? `Since ${cov.earliest_date} · ${cov.archive_shard_count || 0} archive shard${cov.archive_shard_count === 1 ? "" : "s"}`
     : `${cov.daily_report_days || 0} report days`;
 
   strip.innerHTML = `
-    <div class="inv-hkpi kpi-urgent" title="Inverters requiring immediate engineering attention (EOL / Critical Precursor / Severe Hardware Fault).">
-      <div class="inv-hkpi-lbl">Urgent</div>
-      <div class="inv-hkpi-val">${s.urgent_count || 0}</div>
-      <div class="inv-hkpi-sub">${s.live_critical_inverters || 0} live critical alarm</div>
+    <div class="inv-hstat stat-urgent" title="Immediate engineering attention">
+      <span class="inv-hdot"></span><span class="inv-hstat-lbl">Urgent</span><b class="inv-hstat-val">${s.urgent_count || 0}</b>
     </div>
-    <div class="inv-hkpi kpi-degraded" title="Inverters with clear multi-symptom or severe single-subsystem degradation.">
-      <div class="inv-hkpi-lbl">Degraded</div>
-      <div class="inv-hkpi-val">${s.degraded_count || 0}</div>
-      <div class="inv-hkpi-sub">Plan near-term PMS</div>
+    <div class="inv-hstat stat-degraded" title="Plan near-term PMS">
+      <span class="inv-hdot"></span><span class="inv-hstat-lbl">Degraded</span><b class="inv-hstat-val">${s.degraded_count || 0}</b>
     </div>
-    <div class="inv-hkpi kpi-watch" title="Inverters showing early degradation precursors (thermal ΔT, derating, Zpos dip, imbalance, reduced bays).">
-      <div class="inv-hkpi-lbl">Watch</div>
-      <div class="inv-hkpi-val">${s.watch_count || 0}</div>
-      <div class="inv-hkpi-sub">${s.attention_needed_count || 0} total flagged</div>
+    <div class="inv-hstat stat-watch" title="Early degradation precursors">
+      <span class="inv-hdot"></span><span class="inv-hstat-lbl">Watch</span><b class="inv-hstat-val">${s.watch_count || 0}</b>
     </div>
-    <div class="inv-hkpi kpi-healthy" title="Inverters operating cleanly across all 6 pillars.">
-      <div class="inv-hkpi-lbl">Healthy</div>
-      <div class="inv-hkpi-val">${s.healthy_count || 0}</div>
-      <div class="inv-hkpi-sub">Avg health: ${avgHealth}</div>
+    <div class="inv-hstat stat-healthy" title="Operating cleanly across all pillars">
+      <span class="inv-hdot"></span><span class="inv-hstat-lbl">Healthy</span><b class="inv-hstat-val">${s.healthy_count || 0}</b>
     </div>
-    <div class="inv-hkpi kpi-accent" title="Lost nameplate capacity from missing/disabled stages plus active stages in Watch/Degraded/Urgent.">
-      <div class="inv-hkpi-lbl">Capacity Impact</div>
-      <div class="inv-hkpi-val">${lostMw} MW</div>
-      <div class="inv-hkpi-sub">Lost · ${atRiskMw} MW at risk (${s.total_active_stages || 0}/${s.total_bays || 108} bays)</div>
+    <div class="inv-hstat stat-offline" title="Offline or 0 configured stages">
+      <span class="inv-hdot"></span><span class="inv-hstat-lbl">Offline</span><b class="inv-hstat-val">${s.offline_count || 0}</b>
     </div>
-    <div class="inv-hkpi" title="Future-proofing readiness: Legacy 2014 Boa/RTOS commboards + archive-aware history span utilized.">
-      <div class="inv-hkpi-lbl">Future-Proofing</div>
-      <div class="inv-hkpi-val">${s.legacy_commboard_count || 0} Legacy</div>
-      <div class="inv-hkpi-sub">${escapeHtmlForPe(spanSub)}</div>
+    <span class="inv-hstat-sep" aria-hidden="true"></span>
+    <div class="inv-hstat" title="Average whole-inverter health across active inverters">
+      <span class="inv-hstat-lbl">Avg Health</span><b class="inv-hstat-val">${avgHealth}</b>
     </div>
+    <div class="inv-hstat" title="Active power stages out of 108 bays (lost nameplate capacity)">
+      <span class="inv-hstat-lbl">Bays</span><b class="inv-hstat-val">${s.total_active_stages || 0}/${s.total_bays || 108}</b>
+      <span class="inv-hstat-note">(-${lostMw} MW)</span>
+    </div>
+    <div class="inv-hstat" title="Legacy 2014 Boa/RTOS commboard upgrade candidates">
+      <span class="inv-hstat-lbl">Legacy</span><b class="inv-hstat-val">${s.legacy_commboard_count || 0}</b>
+    </div>
+    <div class="inv-hstat-right" title="Archive-aware plant history span">${escapeHtmlForPe(spanSub)}</div>
   `;
 }
 
@@ -29862,98 +29861,126 @@ function renderInverterHealthGrid(data) {
     return a.inverter - b.inverter;
   });
 
-  // Compute priority ranks (always based on priority_score DESC)
   const rankMap = new Map();
   [...list]
     .sort((a, b) => (Number(b.priority_score || 0) - Number(a.priority_score || 0)) || (a.inverter - b.inverter))
     .forEach((inv, idx) => rankMap.set(inv.inverter, idx + 1));
 
-  const pillarShort = [
-    ["igbt", "IGBT"],
-    ["ac_switchgear", "AC/K1"],
-    ["cooling", "Cool"],
-    ["dc_insulation", "DC"],
-    ["control_comms", "Ctrl"],
-    ["capacity_redundancy", "Bays"],
-  ];
+  const tableWrap = document.createElement("div");
+  tableWrap.className = "inv-hl-table-wrap";
+  const table = document.createElement("table");
+  table.className = "inv-hl-table";
+  table.innerHTML = `
+    <thead>
+      <tr>
+        <th class="col-rank">#</th>
+        <th class="col-inv">Inverter</th>
+        <th class="col-status">Status</th>
+        <th class="col-health">Health</th>
+        <th class="col-stages">Stages (N1–N4)</th>
+        <th class="col-num" title="Power Stages / IGBT health">IGBT</th>
+        <th class="col-num" title="AC Switchgear / K1 health">AC/K1</th>
+        <th class="col-num" title="Cooling &amp; Thermal health">Cool</th>
+        <th class="col-num" title="DC Field &amp; Insulation health">DC</th>
+        <th class="col-num" title="Control &amp; Commboard health">Ctrl</th>
+        <th class="col-num" title="Genuine hardware-fault &amp; critical alarm episodes (excluding non-critical &amp; operational artifacts)">Alarms</th>
+        <th class="col-issue">Primary Issue</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  `;
+  const tbody = table.querySelector("tbody");
+
+  const pillarCell = (inv, key) => {
+    const isZeroStage = (inv.future_proofing?.configured_stages ?? 0) === 0 || inv.tier === "offline";
+    if (isZeroStage) return `<td class="col-num pcell p-muted">—</td>`;
+    const p = inv.pillars?.[key];
+    if (!p || p.health_pct == null) return `<td class="col-num pcell p-muted">—</td>`;
+    const pct = Math.round(p.health_pct);
+    // Keep healthy cells calm/muted so ONLY degraded & urgent bottlenecks pop visually
+    const cls = p.tier === "eol" ? "p-eol" : p.tier === "aging" ? "p-aging" : p.tier === "watch" ? "p-watch" : "p-ok";
+    return `<td class="col-num pcell ${cls}" title="${escapeHtmlForPe(p.label)}: ${p.health_pct.toFixed(1)}% health (risk ${p.risk})">${pct}%</td>`;
+  };
 
   list.forEach((inv) => {
     const tier = inv.tier || "offline";
-    const card = document.createElement("div");
-    card.className = `inv-hl-card tier-${tier}`;
-    card.dataset.inverter = inv.inverter;
-    card.dataset.tier = tier;
+    const tr = document.createElement("tr");
+    tr.className = `inv-hl-row tier-${tier}`;
+    tr.dataset.inverter = inv.inverter;
+    tr.dataset.tier = tier;
 
-    const healthStr = inv.health_pct != null ? `${inv.health_pct.toFixed(0)}%` : "—";
-    const tDir = inv.trend?.direction || "new";
+    const healthVal = inv.health_pct != null ? Math.max(0, Math.min(100, Math.round(inv.health_pct))) : null;
+    const healthStr = healthVal != null ? `${healthVal}%` : "—";
+
+    const tDir = inv.trend?.direction || "stable";
     const d7 = inv.trend?.delta_7d;
-    let trendHtml = `<span class="inv-hl-trend new">New baseline</span>`;
-    if (d7 != null) {
-      if (tDir === "worsening") trendHtml = `<span class="inv-hl-trend worsening">▲ +${d7.toFixed(1)} risk (7d)</span>`;
-      else if (tDir === "improving") trendHtml = `<span class="inv-hl-trend improving">▼ ${d7.toFixed(1)} risk (7d)</span>`;
-      else trendHtml = `<span class="inv-hl-trend stable">→ Stable (7d)</span>`;
+    let deltaTag = "";
+    if (d7 != null && tDir === "worsening") {
+      deltaTag = `<span class="inv-row-delta worsening" title="Risk worsened by +${d7.toFixed(1)} vs 7d ago">▲</span>`;
+    } else if (d7 != null && tDir === "improving") {
+      deltaTag = `<span class="inv-row-delta improving" title="Risk improved by ${d7.toFixed(1)} vs 7d ago">▼</span>`;
     }
 
-    const legacyBadge = inv.future_proofing?.is_legacy_commboard
-      ? `<span class="inv-hl-legacy-tag" title="Legacy 2014 Boa/RTOS commboard — future-proofing upgrade candidate">2014 Boa</span>`
+    const legacyNote = inv.future_proofing?.is_legacy_commboard
+      ? `<span class="inv-row-legacy" title="Legacy 2014 Boa/RTOS commboard">2014</span>`
       : "";
 
-    const pillarPillsHtml = pillarShort.map(([key, shortLbl]) => {
-      const p = inv.pillars?.[key];
-      const pTier = p?.tier || "healthy";
-      const valStr = key === "capacity_redundancy"
-        ? `${inv.future_proofing?.configured_stages ?? 0}/4`
-        : `${p?.health_pct != null ? Math.round(p.health_pct) + "%" : "—"}`;
-      return `<div class="inv-hl-ppill tier-${pTier}" title="${escapeHtmlForPe(p?.label || shortLbl)}: ${p?.health_pct ?? "—"}% health (risk ${p?.risk ?? "—"})"><span class="pp-lbl">${shortLbl}</span><span class="pp-val">${valStr}</span></div>`;
-    }).join("");
-
-    const stagesHtml = (inv.nodes || []).map((st) => {
+    const stageDots = (inv.nodes || []).map((st) => {
       if (!st.configured) {
-        return `<div class="inv-hl-stage-chip st-disabled" title="Stage N${st.slave} disabled / bay empty"><span>N${st.slave}</span><span>—</span></div>`;
+        return `<span class="st-dot st-off" title="N${st.slave}: disabled / empty bay"></span>`;
       }
-      const stVal = st.health_pct != null ? `${Math.round(st.health_pct)}%` : "Off";
-      return `<div class="inv-hl-stage-chip tier-${st.tier}" title="N${st.slave}: ${escapeHtmlForPe(st.top_issue || "")}"><span>N${st.slave}</span><span>${stVal}</span></div>`;
+      const stPct = st.health_pct != null ? `${Math.round(st.health_pct)}%` : "Offline";
+      return `<span class="st-dot tier-${st.tier}" title="N${st.slave} (${stPct}): ${escapeHtmlForPe(st.top_issue || "Normal")}"></span>`;
     }).join("");
+    const stagesCount = `${inv.future_proofing?.configured_stages ?? 0}/4`;
 
-    const topF = (inv.top_findings || []).slice(0, 3);
-    const findingsHtml = topF.length > 0
-      ? topF.map((f) => `<div class="inv-hl-finding-line sev-${f.severity}"><span class="f-dot"></span><span>${escapeHtmlForPe(f.text)}</span></div>`).join("")
-      : `<div class="inv-hl-finding-line"><span class="f-dot" style="background:var(--green,#22c55e)"></span><span>All 6 hardware pillars nominal · ${inv.critical_alarms?.total_episodes || 0} critical alarms</span></div>`;
+    const critCount = inv.critical_alarms?.total_episodes || 0;
+    const primaryFinding = inv.top_findings?.[0]?.text || "Nominal across all 6 hardware pillars";
+    const primarySev = inv.top_findings?.[0]?.severity || "ok";
 
-    card.innerHTML = `
-      <div class="inv-hl-head">
-        <div class="inv-hl-id-wrap">
-          <div class="inv-hl-title-row">
-            <span class="inv-hl-rank">#${rankMap.get(inv.inverter)}</span>
-            <span class="inv-hl-name">Inverter ${String(inv.inverter).padStart(2, "0")}</span>
-            <span class="tier-pill tier-${tier}">${escapeHtmlForPe(inv.tier_label || tier)}</span>
-            ${legacyBadge}
-          </div>
-          <div class="inv-hl-meta">
-            <span>${escapeHtmlForPe(inv.ip || "No IP")}</span>
-            <span>·</span>
-            <span>Crit Alarms: <b>${inv.critical_alarms?.total_episodes || 0}</b></span>
-          </div>
+    tr.innerHTML = `
+      <td class="col-rank">${rankMap.get(inv.inverter)}</td>
+      <td class="col-inv">
+        <span class="inv-row-name">INV ${String(inv.inverter).padStart(2, "0")}</span>
+        ${legacyNote}
+        <span class="inv-row-ip">${escapeHtmlForPe(inv.ip || "")}</span>
+      </td>
+      <td class="col-status">
+        <span class="inv-status-flat tier-${tier}"><span class="s-dot"></span>${escapeHtmlForPe(inv.tier_label || tier)}</span>
+      </td>
+      <td class="col-health">
+        <div class="inv-health-inline">
+          <div class="inv-hbar"><div class="inv-hbar-fill tier-${tier}" style="width:${healthVal ?? 0}%"></div></div>
+          <span class="inv-hpct tier-${tier}">${healthStr}</span>
+          ${deltaTag}
         </div>
-        <div class="inv-hl-score-col">
-          <div class="inv-hl-health-pct">${healthStr}</div>
-          ${trendHtml}
+      </td>
+      <td class="col-stages">
+        <div class="inv-stages-inline">
+          <span class="st-dots">${stageDots}</span>
+          <span class="st-cnt ${(inv.future_proofing?.configured_stages ?? 4) < 4 ? "st-short" : ""}">${stagesCount}</span>
         </div>
-      </div>
-      <div class="inv-hl-pillars">${pillarPillsHtml}</div>
-      <div class="inv-hl-stages">${stagesHtml}</div>
-      <div class="inv-hl-findings">${findingsHtml}</div>
+      </td>
+      ${pillarCell(inv, "igbt")}
+      ${pillarCell(inv, "ac_switchgear")}
+      ${pillarCell(inv, "cooling")}
+      ${pillarCell(inv, "dc_insulation")}
+      ${pillarCell(inv, "control_comms")}
+      <td class="col-num ${critCount > 0 ? "p-alarms" : "p-muted"}">${critCount}</td>
+      <td class="col-issue sev-${primarySev}" title="${escapeHtmlForPe(primaryFinding)}">${escapeHtmlForPe(primaryFinding)}</td>
     `;
 
-    card.addEventListener("click", () => {
-      container.querySelectorAll(".inv-hl-card.selected").forEach((c) => c.classList.remove("selected"));
-      card.classList.add("selected");
+    tr.addEventListener("click", () => {
+      tbody.querySelectorAll(".inv-hl-row.selected").forEach((r) => r.classList.remove("selected"));
+      tr.classList.add("selected");
       renderInverterHealthPassport(inv.inverter);
     });
 
-    container.appendChild(card);
+    tbody.appendChild(tr);
   });
 
+  tableWrap.appendChild(table);
+  container.appendChild(tableWrap);
   applyTierFilter();
 }
 
@@ -31788,10 +31815,10 @@ function applyTierFilter() {
   if (_peActiveTab === "inverter") {
     const container = $("inverterHealthGrid");
     if (!container) return;
-    container.querySelectorAll(".inv-hl-card").forEach((card) => {
-      const tier = card.dataset.tier || "offline";
+    container.querySelectorAll(".inv-hl-row, .inv-hl-card").forEach((el) => {
+      const tier = el.dataset.tier || "offline";
       const shouldShow = selectAll || selectedTiers.size === 0 || selectedTiers.has(tier);
-      card.classList.toggle("hidden", !shouldShow);
+      el.classList.toggle("hidden", !shouldShow);
     });
     return;
   }

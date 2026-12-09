@@ -670,6 +670,10 @@ function computeFleetInverterHealth(ctx, opts = {}) {
 
       const conexList = conexByNode.get(nodeKey) || [];
       const cycleStats = acContactor.computeCycleRatePerDay(conexList);
+      // Guard against corrupted 32-bit Modbus register spikes (a 1 MW solar K1 cannot physically cycle > 500/day)
+      const safeCycleRate = (cycleStats.rate_per_day != null && cycleStats.rate_per_day <= 500)
+        ? cycleStats.rate_per_day
+        : null;
       const conexLast = conexList.length > 0 ? Number(conexList[conexList.length - 1].value) : null;
 
       let yoyDriftC = null;
@@ -701,7 +705,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         chatter_count: chatterCount,
         contactor_alarm_episodes: critAlarmSummary.by_bit[11]?.episodes || 0,
         conex_lifetime: conexLast,
-        cycle_rate_per_day: cycleStats.rate_per_day,
+        cycle_rate_per_day: safeCycleRate,
         yoy_drift_c: yoyDriftC,
         critical_patterns: critPatterns,
         is_online_now: Boolean(peer.is_online_now),

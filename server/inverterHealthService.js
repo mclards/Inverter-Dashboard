@@ -514,12 +514,15 @@ function getHistoryCoverageSummary(ctx) {
   const minReport = _safeGet(db, `SELECT MIN(date) AS d, MAX(date) AS mx, COUNT(DISTINCT date) AS days FROM daily_report`);
   const minParam = _safeGet(db, `SELECT MIN(date_local) AS d, MAX(date_local) AS mx, COUNT(DISTINCT date_local) AS days FROM inverter_5min_param`);
   const minAlarmHot = _safeGet(db, `SELECT MIN(ts) AS ts FROM alarms`);
+  const minMaint = _safeGet(db, `SELECT MIN(performed_at_ms) AS ts, COUNT(*) AS cnt FROM inverter_maintenance_log`);
   const earliestArchive = archiveMonths.length > 0 ? `${archiveMonths[0]}-01` : null;
+  const earliestMaint = minMaint?.ts ? _manilaDateDaysAgo(minMaint.ts, 0) : null;
   const candidates = [
     minReport?.d || null,
     minParam?.d || null,
     earliestArchive,
     minAlarmHot?.ts ? _manilaDateDaysAgo(minAlarmHot.ts, 0) : null,
+    earliestMaint,
   ].filter(Boolean).sort();
 
   return {
@@ -530,6 +533,8 @@ function getHistoryCoverageSummary(ctx) {
     param_5min_days: Number(minParam?.days || 0),
     earliest_daily_report: minReport?.d || null,
     earliest_param_5min: minParam?.d || null,
+    earliest_maintenance: earliestMaint,
+    maintenance_records: Number(minMaint?.cnt || 0),
   };
 }
 
@@ -1090,10 +1095,10 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       ...e,
     }));
 
-    // Build continuous day-by-day Daily Health Matrix (Inverter 1..27 × Dates)
+    // Build all-time day-by-day Daily Health Matrix (Inverter 1..27 × Dates from earliest history)
     const todayDateStr = _manilaDateDaysAgo(now, 0);
     const startDateStr = win.allHistory
-      ? (historyCoverage.earliest_daily_report || historyCoverage.earliest_date || _manilaDateDaysAgo(now, 90))
+      ? (historyCoverage.earliest_date || historyCoverage.earliest_daily_report || _manilaDateDaysAgo(now, 90))
       : _manilaDateDaysAgo(now, Math.max(0, win.windowDays - 1));
 
     const drRows = _safeAll(db, `
@@ -1110,7 +1115,28 @@ function computeFleetInverterHealth(ctx, opts = {}) {
        ORDER BY timestamp_ms ASC
     `, [cutoffMs, now]);
 
+    const allMaintLogs = listMaintenanceLogs(db, null, 2000);
+    const maintDays = new Map();
     const dateSet = new Set();
+
+    for (const m of allMaintLogs) {
+      const dStr = _manilaDateDaysAgo(Number(m.performed_at_ms), 0);
+      if (dStr < startDateStr || dStr > todayDateStr) continue;
+      dateSet.add(dStr);
+      const k = `${Number(m.inverter)}|${dStr}`;
+      const cur = maintDays.get(k) || { hasPms: false, hasSpare: false, hasNewPb: false, hasMaint: false };
+      if (m.record_type === "pms") cur.hasPms = true;
+      else if (m.record_type === "spare_part") {
+        cur.hasSpare = true;
+        if (String(m.part_code || "").toUpperCase() === "INV-PB" || /power\s*block/i.test(String(m.action_type || ""))) {
+          cur.hasNewPb = true;
+        }
+      } else {
+        cur.hasMaint = true;
+      }
+      maintDays.set(k, cur);
+    }
+
     const drByInvDate = new Map();
     for (const r of drRows) {
       dateSet.add(r.date);
@@ -1137,6 +1163,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     const alarmDays = new Map();
     for (const a of exportAlarms) {
       const dStr = _manilaDateDaysAgo(a.ts, 0);
+      if (dStr >= startDateStr && dStr <= todayDateStr) dateSet.add(dStr);
       const k = `${a.inverter}|${dStr}`;
       const cur = alarmDays.get(k) || { count: 0, maxDurS: 0, hasSevere: false };
       cur.count++;
@@ -1148,6 +1175,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     for (const s of exportStops) {
       if (!s.inverter) continue;
       const dStr = _manilaDateDaysAgo(s.read_at_ms, 0);
+      if (dStr >= startDateStr && dStr <= todayDateStr) dateSet.add(dStr);
       const k = `${s.inverter}|${dStr}`;
       const cur = stopDays.get(k) || { count: 0, severe: false };
       cur.count++;
@@ -1158,46 +1186,71 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     const sortedDates = [...dateSet].sort();
     const liveByInv = new Map(inverters.map((i) => [i.inverter, i]));
     const matrixCells = {};
+    const _dateDiffDays = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+    const _maintTagFor = (m) => {
+      if (!m) return "";
+      if (m.hasNewPb) return "NEW PB";
+      if (m.hasPms && m.hasSpare) return "PMS+PART";
+      if (m.hasSpare) return "PART";
+      if (m.hasPms) return "PMS";
+      if (m.hasMaint) return "MAINT";
+      return "";
+    };
 
     for (const entry of inventory) {
       const inv = entry.inverter;
       const cfgStages = entry.configured_slaves.length;
       const invCells = {};
+      let lastSnap = null;
       for (const dStr of sortedDates) {
+        const key = `${inv}|${dStr}`;
+        const mInfo = maintDays.get(key) || null;
+        const maintTag = _maintTagFor(mInfo);
+
         if (dStr === todayDateStr) {
           const live = liveByInv.get(inv);
           if (live) {
-            invCells[dStr] = { tier: live.tier || "offline", health_pct: live.health_pct };
+            invCells[dStr] = { tier: live.tier || "offline", health_pct: live.health_pct, maint_tag: maintTag || undefined };
             continue;
           }
         }
-        const key = `${inv}|${dStr}`;
         const snap = snapByInvDate.get(key);
         const dr = drByInvDate.get(key);
         const al = alarmDays.get(key);
         const st = stopDays.get(key);
 
+        // Pre-telemetry maintenance/PMS/spare date (e.g. 2025 before daily_report existed)
+        if (!dr && !snap && !al && !st) {
+          if (mInfo) {
+            invCells[dStr] = {
+              tier: (mInfo.hasNewPb || mInfo.hasSpare) ? "spare" : "pms",
+              health_pct: null,
+              maint_tag: maintTag,
+            };
+          }
+          continue;
+        }
+
         if (cfgStages === 0 || (dr && dr.expected === 0)) {
-          invCells[dStr] = { tier: "offline", health_pct: 0 };
+          invCells[dStr] = { tier: "offline", health_pct: 0, maint_tag: maintTag || undefined };
           continue;
         }
         if (snap) {
-          // Use stored snapshot, elevating if a field-inspection critical alarm occurred that exact day
+          lastSnap = { ...snap, dateStr: dStr };
           let tier = snap.tier;
           let hp = snap.health_pct;
           if (al?.hasSevere) {
             tier = "eol";
             hp = Math.min(hp ?? 20, 20);
           }
-          invCells[dStr] = { tier, health_pct: hp };
+          invCells[dStr] = { tier, health_pct: hp, maint_tag: maintTag || undefined };
           continue;
         }
-        if (!dr && !al && !st) continue; // No historical data recorded on this date
 
         const avail = dr?.avail ?? 100;
         let risk = 0;
         if (avail <= 0) {
-          invCells[dStr] = { tier: "offline", health_pct: 0 };
+          invCells[dStr] = { tier: "offline", health_pct: 0, maint_tag: maintTag || undefined };
           continue;
         }
         if (avail < 50) risk = Math.max(risk, 80);
@@ -1213,8 +1266,13 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         if (st) {
           risk = Math.max(risk, st.severe ? 78 : 52);
         }
+        // Carry forward recent weekly snapshot baseline across intra-week days (eliminates false 100% green stripes)
+        if (lastSnap && lastSnap.health_pct != null && _dateDiffDays(lastSnap.dateStr, dStr) <= 8) {
+          const snapRisk = Math.max(0, Math.min(100, 100 - Number(lastSnap.health_pct)));
+          risk = Math.max(risk, snapRisk);
+        }
         const tier = inverterHealth.tierForRisk(risk);
-        invCells[dStr] = { tier, health_pct: Math.round((100 - risk) * 10) / 10 };
+        invCells[dStr] = { tier, health_pct: Math.round((100 - risk) * 10) / 10, maint_tag: maintTag || undefined };
       }
       matrixCells[inv] = invCells;
     }
@@ -1222,7 +1280,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     out.export_events = {
       critical_alarms: exportAlarms,
       critical_stops: exportStops,
-      maintenance_log: listMaintenanceLogs(db, null, 200),
+      maintenance_log: allMaintLogs,
       peer_metrics_by_node: Object.fromEntries(peerMetricsMap.entries()),
       daily_matrix: {
         dates: sortedDates,
@@ -1540,24 +1598,37 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
 
 // ─── Maintenance Log & Historical Seed Helpers ───────────────────────────────
 
-function ensureMaintenanceSchema(db) {
+// Memoize verified DB handles so read endpoints never issue DDL write-locks
+// (CREATE UNIQUE INDEX / ALTER TABLE) on every request under WAL load.
+const _ensuredMaintSchemaDbs = new WeakSet();
+
+function ensureMaintenanceSchema(db, { ensureIndex = false } = {}) {
   if (!db || !db.open) return false;
+  if (!ensureIndex && _ensuredMaintSchemaDbs.has(db)) return true;
   const cols = _safeAll(db, `PRAGMA table_info(inverter_maintenance_log)`);
   if (!cols.length) return false;
   const names = new Set(cols.map((c) => c.name));
+  let altered = false;
   if (!names.has("record_type")) {
     db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN record_type TEXT NOT NULL DEFAULT 'maintenance'`);
+    altered = true;
   }
   if (!names.has("part_code")) {
     db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN part_code TEXT DEFAULT ''`);
+    altered = true;
   }
   if (!names.has("qty")) {
     db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN qty REAL DEFAULT NULL`);
+    altered = true;
   }
   if (!names.has("source_key")) {
     db.exec(`ALTER TABLE inverter_maintenance_log ADD COLUMN source_key TEXT DEFAULT NULL`);
+    altered = true;
   }
-  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_inv_maint_source_key ON inverter_maintenance_log(source_key) WHERE source_key IS NOT NULL`);
+  if (altered || ensureIndex) {
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_inv_maint_source_key ON inverter_maintenance_log(source_key) WHERE source_key IS NOT NULL`);
+  }
+  _ensuredMaintSchemaDbs.add(db);
   return true;
 }
 
@@ -1571,7 +1642,7 @@ function ensureMaintenanceSchema(db) {
  */
 function seedHistoricalMaintenanceData(db, opts = {}) {
   if (!db || !db.open) return { ok: false, inserted: 0, skipped: 0, total: 0 };
-  if (!ensureMaintenanceSchema(db)) {
+  if (!ensureMaintenanceSchema(db, { ensureIndex: true })) {
     return { ok: false, inserted: 0, skipped: 0, total: 0, reason: "table_missing" };
   }
 
@@ -1636,7 +1707,7 @@ function seedHistoricalMaintenanceData(db, opts = {}) {
 }
 
 function listMaintenanceLogs(db, inv = null, limit = 150, recordType = null) {
-  const lim = Math.max(1, Math.min(1000, Number(limit) || 150));
+  const lim = Math.max(1, Math.min(5000, Number(limit) || 150));
   const hasExtended = (() => {
     try {
       ensureMaintenanceSchema(db);

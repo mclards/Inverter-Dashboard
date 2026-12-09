@@ -9680,7 +9680,7 @@ function generateTOTP(secret, window = 0) {
   const time = Buffer.alloc(8);
   let counter = Math.floor(epoch / 30) + window;
   time.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
-  time.writeUInt32BE(counter & 0xffffffff, 4);
+  time.writeUInt32BE(counter >>> 0, 4);
   const hmac = require("crypto").createHmac("sha1", key);
   hmac.update(time);
   const digest = hmac.digest();
@@ -9689,62 +9689,38 @@ function generateTOTP(secret, window = 0) {
   return code.toString().padStart(6, "0");
 }
 
-async function fetchSolcastToolkitForecastRecords(cfg, options = {}) {
-  const cfgHours = cfg.toolkitDays ? cfg.toolkitDays * 24 : undefined;
-  const site = parseSolcastToolkitSiteRef(cfg.toolkitSiteRef, cfg.baseUrl, {
-    recentHours: options?.toolkitHours ?? cfgHours,
-    period: options?.toolkitPeriod ?? cfg.toolkitPeriod,
-  });
-  const cookieJar = new Map();
+// Authenticated Solcast Toolkit session cookie cache + in-flight login
+// serialization + TOTP single-use replay guard (RFC 6238). Prevents
+// concurrent auto-pulls or "Save & Verify Connection" from burning the
+// same 30-second TOTP step twice and getting HTTP 401 TwoFactorRequired.
+const SOLCAST_TOOLKIT_SESSION_TTL_MS = 15 * 60 * 1000;
+const _solcastToolkitSessionCache = new Map();
+const _solcastToolkitLoginInflight = new Map();
+const _solcastToolkitLastTotpCounter = new Map();
+
+function _solcastToolkitCredHash(cfg) {
+  return crypto
+    .createHash("sha256")
+    .update(`${String(cfg?.toolkitPassword || "")}\0${String(cfg?.toolkitTotpSecret || "")}`)
+    .digest("hex")
+    .slice(0, 16);
+}
+
+function _cloneCookieJar(jar) {
+  const copy = new Map();
+  if (jar && typeof jar.entries === "function") {
+    for (const [k, v] of jar.entries()) copy.set(k, v);
+  }
+  return copy;
+}
+
+async function _tryFetchSolcastToolkitPage(site, cookieJar) {
   const buildHeaders = (extra = {}) => {
     const headers = { ...extra };
     const cookie = buildCookieHeader(cookieJar);
     if (cookie) headers.Cookie = cookie;
     return headers;
   };
-
-  const landing = await fetch(site.pageUrl, {
-    timeout: SOLCAST_TIMEOUT_MS,
-    headers: buildHeaders({
-      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    }),
-  });
-  mergeCookiesIntoJar(cookieJar, landing);
-
-  const authUrl = new URL("/auth/credentials", site.origin).toString();
-  const payload = {
-    userName: cfg.toolkitEmail,
-    password: cfg.toolkitPassword,
-    rememberMe: "false",
-    continue: site.pageUrl,
-  };
-  
-  if (cfg.toolkitTotpSecret) {
-    payload.meta = { TwoFactorCode: generateTOTP(cfg.toolkitTotpSecret) };
-  }
-
-  const authResp = await fetch(authUrl, {
-    method: "POST",
-    timeout: SOLCAST_TIMEOUT_MS,
-    redirect: "manual",
-    headers: buildHeaders({
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      Referer: site.pageUrl,
-    }),
-    body: JSON.stringify(payload),
-  });
-  mergeCookiesIntoJar(cookieJar, authResp);
-  if (authResp.status >= 400) {
-    const detail = String(await authResp.text().catch(() => "") || "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 220);
-    throw new Error(
-      `Solcast toolkit login failed (HTTP ${authResp.status}${detail ? ` - ${detail}` : ""}).`,
-    );
-  }
-
   const pageResp = await fetch(site.pageUrl, {
     timeout: SOLCAST_TIMEOUT_MS,
     headers: buildHeaders({
@@ -9758,24 +9734,190 @@ async function fetchSolcastToolkitForecastRecords(cfg, options = {}) {
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 220);
-    throw new Error(
-      `Solcast toolkit page fetch failed (HTTP ${pageResp.status}${detail ? ` - ${detail}` : ""}).`,
-    );
+    return { ok: false, status: pageResp.status, detail, parsed: null, records: [] };
   }
   const html = await pageResp.text();
   const parsed = parseSolcastToolkitHtml(html);
   const records = normalizeSolcastToolkitForecastRecords(parsed.forecasts);
-  if (!records.length) {
+  return { ok: records.length > 0, status: pageResp.status, detail: "", parsed, records };
+}
+
+async function _authenticateSolcastToolkit(site, cfg, acctKey, sessionKey) {
+  const existing = _solcastToolkitLoginInflight.get(acctKey);
+  if (existing && existing.sessionKey === sessionKey) {
+    return existing.promise;
+  }
+  if (existing) {
+    try { await existing.promise; } catch (_) {}
+  }
+
+  const loginPromise = (async () => {
+    // Re-check cache in case a sibling call just populated it
+    const freshlyCached = _solcastToolkitSessionCache.get(sessionKey);
+    if (freshlyCached && Date.now() - freshlyCached.updatedAt < SOLCAST_TOOLKIT_SESSION_TTL_MS) {
+      return _cloneCookieJar(freshlyCached.cookieJar);
+    }
+
+    const cookieJar = new Map();
+    const buildHeaders = (extra = {}) => {
+      const headers = { ...extra };
+      const cookie = buildCookieHeader(cookieJar);
+      if (cookie) headers.Cookie = cookie;
+      return headers;
+    };
+
+    const landing = await fetch(site.pageUrl, {
+      timeout: SOLCAST_TIMEOUT_MS,
+      headers: buildHeaders({
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      }),
+    });
+    mergeCookiesIntoJar(cookieJar, landing);
+
+    const authUrl = new URL("/auth/credentials", site.origin).toString();
+    const postAuth = async (windowOffset) => {
+      const epoch = Math.round(Date.now() / 1000.0);
+      const counter = Math.floor(epoch / 30) + windowOffset;
+      const payload = {
+        userName: cfg.toolkitEmail,
+        password: cfg.toolkitPassword,
+        rememberMe: "false",
+        continue: site.pageUrl,
+      };
+      if (cfg.toolkitTotpSecret) {
+        payload.meta = { TwoFactorCode: generateTOTP(cfg.toolkitTotpSecret, windowOffset) };
+      }
+      const resp = await fetch(authUrl, {
+        method: "POST",
+        timeout: SOLCAST_TIMEOUT_MS,
+        redirect: "manual",
+        headers: buildHeaders({
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Referer: site.pageUrl,
+        }),
+        body: JSON.stringify(payload),
+      });
+      mergeCookiesIntoJar(cookieJar, resp);
+      const detail = resp.status >= 400
+        ? String(await resp.text().catch(() => "") || "").replace(/\s+/g, " ").trim().slice(0, 220)
+        : "";
+      return { resp, detail, counter };
+    };
+
+    const curCounter = Math.floor(Math.round(Date.now() / 1000.0) / 30);
+    const prevCounter = _solcastToolkitLastTotpCounter.get(acctKey);
+    // If current 30s TOTP step was already consumed by an earlier login, try +1 first
+    const firstWindow = (cfg.toolkitTotpSecret && prevCounter === curCounter) ? 1 : 0;
+    let attempt = await postAuth(firstWindow);
+
+    if (
+      attempt.resp.status === 401 &&
+      cfg.toolkitTotpSecret &&
+      /TwoFactorRequired|two[- ]?factor/i.test(attempt.detail)
+    ) {
+      // Retry with alternate TOTP window (+1 if we tried 0, or wait for next 30s step)
+      if (firstWindow === 0) {
+        attempt = await postAuth(1);
+      }
+      if (
+        attempt.resp.status === 401 &&
+        /TwoFactorRequired|two[- ]?factor/i.test(attempt.detail)
+      ) {
+        const msIntoStep = Date.now() % 30000;
+        const waitMs = Math.max(500, 30500 - msIntoStep);
+        if (waitMs <= 31000) {
+          await new Promise((r) => setTimeout(r, waitMs));
+          attempt = await postAuth(0);
+        }
+      }
+    }
+
+    if (attempt.resp.status >= 400) {
+      throw new Error(
+        `Solcast toolkit login failed (HTTP ${attempt.resp.status}${attempt.detail ? ` - ${attempt.detail}` : ""}).`,
+      );
+    }
+
+    if (cfg.toolkitTotpSecret) {
+      _solcastToolkitLastTotpCounter.set(acctKey, attempt.counter);
+    }
+    _solcastToolkitSessionCache.set(sessionKey, {
+      cookieJar: _cloneCookieJar(cookieJar),
+      updatedAt: Date.now(),
+    });
+    return cookieJar;
+  })();
+
+  _solcastToolkitLoginInflight.set(acctKey, { sessionKey, promise: loginPromise });
+  try {
+    return await loginPromise;
+  } finally {
+    if (_solcastToolkitLoginInflight.get(acctKey)?.promise === loginPromise) {
+      _solcastToolkitLoginInflight.delete(acctKey);
+    }
+  }
+}
+
+async function fetchSolcastToolkitForecastRecords(cfg, options = {}) {
+  const cfgHours = cfg.toolkitDays ? cfg.toolkitDays * 24 : undefined;
+  const site = parseSolcastToolkitSiteRef(cfg.toolkitSiteRef, cfg.baseUrl, {
+    recentHours: options?.toolkitHours ?? cfgHours,
+    period: options?.toolkitPeriod ?? cfg.toolkitPeriod,
+  });
+
+  const acctKey = `${site.origin}|${String(cfg.toolkitEmail || "").trim().toLowerCase()}`;
+  const sessionKey = `${acctKey}|${_solcastToolkitCredHash(cfg)}`;
+
+  // 1. Try reusing cached authenticated session (avoids re-burning single-use 30s TOTP codes)
+  const cached = _solcastToolkitSessionCache.get(sessionKey);
+  if (cached && Date.now() - cached.updatedAt < SOLCAST_TOOLKIT_SESSION_TTL_MS) {
+    const jar = _cloneCookieJar(cached.cookieJar);
+    const pageRes = await _tryFetchSolcastToolkitPage(site, jar).catch(() => null);
+    if (pageRes?.ok) {
+      _solcastToolkitSessionCache.set(sessionKey, {
+        cookieJar: _cloneCookieJar(jar),
+        updatedAt: Date.now(),
+      });
+      return {
+        endpoint: site.pageUrl,
+        records: pageRes.records,
+        estActuals: pageRes.parsed.estActuals,
+        accessMode: SOLCAST_ACCESS_MODE_TOOLKIT,
+        siteType: site.siteType,
+        siteId: site.siteId,
+        units: pageRes.parsed.yLabelMw
+          ? "MW-average (converted to interval MWh / stored slot kWh)"
+          : "toolkit chart power",
+      };
+    }
+    _solcastToolkitSessionCache.delete(sessionKey);
+  }
+
+  // 2. Authenticate (serialized per account with TOTP replay guard) and fetch page
+  const cookieJar = await _authenticateSolcastToolkit(site, cfg, acctKey, sessionKey);
+  const pageRes = await _tryFetchSolcastToolkitPage(site, cookieJar);
+  if (!pageRes.ok) {
+    _solcastToolkitSessionCache.delete(sessionKey);
+    if (pageRes.status >= 400) {
+      throw new Error(
+        `Solcast toolkit page fetch failed (HTTP ${pageRes.status}${pageRes.detail ? ` - ${pageRes.detail}` : ""}).`,
+      );
+    }
     throw new Error("Solcast toolkit page returned no forecast records.");
   }
+  _solcastToolkitSessionCache.set(sessionKey, {
+    cookieJar: _cloneCookieJar(cookieJar),
+    updatedAt: Date.now(),
+  });
   return {
     endpoint: site.pageUrl,
-    records,
-    estActuals: parsed.estActuals,
+    records: pageRes.records,
+    estActuals: pageRes.parsed.estActuals,
     accessMode: SOLCAST_ACCESS_MODE_TOOLKIT,
     siteType: site.siteType,
     siteId: site.siteId,
-    units: parsed.yLabelMw
+    units: pageRes.parsed.yLabelMw
       ? "MW-average (converted to interval MWh / stored slot kWh)"
       : "toolkit chart power",
   };
@@ -15101,9 +15243,12 @@ const IGBT_ROLLING_WINDOW_DAYS_DEFAULT = 90;
 const IGBT_ROLLING_WINDOW_DAYS_MIN = 7;
 const IGBT_ROLLING_WINDOW_DAYS_MAX = 365;
 
-// Parse + clamp ?days= query param. Returns days as integer.
+// Parse + clamp ?days= query param. Supports "all" -> 0 (all-time history);
+// otherwise returns clamped integer days [7..365].
 function parseWindowDays(req) {
-  const raw = Number(req?.query?.days);
+  const rawStr = String(req?.query?.days ?? "").trim().toLowerCase();
+  if (rawStr === "all") return 0;
+  const raw = Number(rawStr);
   if (!Number.isFinite(raw)) return IGBT_ROLLING_WINDOW_DAYS_DEFAULT;
   const clamped = Math.min(IGBT_ROLLING_WINDOW_DAYS_MAX,
                            Math.max(IGBT_ROLLING_WINDOW_DAYS_MIN, Math.floor(raw)));
@@ -15168,7 +15313,8 @@ function escapeCsvCell(v) {
 
 function computeIgbtFleetSummary(windowDays) {
   const now = Date.now();
-  const cutoffMs = now - windowDays * 24 * 60 * 60 * 1000;
+  const allHistory = Number(windowDays) === 0;
+  const cutoffMs = allHistory ? 0 : (now - windowDays * 24 * 60 * 60 * 1000);
   const ipConfig = loadIpConfigFromDb();
   const configuredNodes = getConfiguredNodeSet(ipConfig);
 
@@ -15177,14 +15323,44 @@ function computeIgbtFleetSummary(windowDays) {
   let totalImbalance = 0;
   let imbalanceCount = 0;
 
+  // Bulk archive-aware stop-reason counts when All History or >90d requested
+  const archiveStopsByNode = (allHistory || windowDays > 90)
+    ? (() => {
+        const m = new Map();
+        try {
+          const rows = queryStopReasonsRangeArchiveAware(cutoffMs, now, [7, 21, 13, 29, 30, 26]);
+          for (const r of rows) {
+            const k = `${r.inverter_ip}|${Number(r.slave)}`;
+            let s = m.get(k);
+            if (!s) { s = { thermal: 0, frama: 0, pi: 0 }; m.set(k, s); }
+            const c = Number(r.code);
+            if (c === 7 || c === 21) s.thermal++;
+            else if (c === 13 || c === 29 || c === 30) s.frama++;
+            else if (c === 26) s.pi++;
+          }
+        } catch (_) {}
+        return m;
+      })()
+    : null;
+
   // Bulk 7-day rolling under-load imbalance fallback so night-time / cloudy
   // periods do not silently zero out chronic phase-current imbalance.
   const rolling7dMap = inverterHealthService.loadRollingImbalance7d(db, now);
 
   for (const { inverter: inv, ip, slave } of enumerateConfiguredNodes(ipConfig)) {
-    const thermalCount = stopReasonAggregator.countMotivesCombined(db, ip, slave, cutoffMs, [7, 21]);
-    const framaCount = stopReasonAggregator.countMotivesCombined(db, ip, slave, cutoffMs, [13, 29, 30]);
-    const piAnaCount = stopReasonAggregator.countMotivesCombined(db, ip, slave, cutoffMs, [26]);
+    const archC = archiveStopsByNode?.get(`${ip}|${slave}`) || null;
+    const thermalCount = Math.max(
+      stopReasonAggregator.countMotivesCombined(db, ip, slave, cutoffMs, [7, 21]),
+      archC?.thermal || 0,
+    );
+    const framaCount = Math.max(
+      stopReasonAggregator.countMotivesCombined(db, ip, slave, cutoffMs, [13, 29, 30]),
+      archC?.frama || 0,
+    );
+    const piAnaCount = Math.max(
+      stopReasonAggregator.countMotivesCombined(db, ip, slave, cutoffMs, [26]),
+      archC?.pi || 0,
+    );
 
     const oneHourAgo = now - 60 * 60 * 1000;
     const paramRows = db.prepare(`
@@ -15346,7 +15522,7 @@ app.get("/api/igbt/node/:inverter/:slave", (req, res) => {
     const ip = cfgNode.ip;
     const now = Date.now();
     const windowDays = parseWindowDays(req);
-    const cutoffMs = now - windowDays * 24 * 60 * 60 * 1000;
+    const cutoffMs = windowDays === 0 ? 0 : (now - windowDays * 24 * 60 * 60 * 1000);
     const oneHourAgo = now - 60 * 60 * 1000;
 
     // Query counts. v2.11.0-beta.6: combined across std + vendor SCOPE
@@ -15543,7 +15719,7 @@ app.get("/api/igbt/fleet.csv", (req, res) => {
   try {
     const now = Date.now();
     const windowDays = parseWindowDays(req);
-    const cutoffMs = now - windowDays * 24 * 60 * 60 * 1000;
+    const cutoffMs = windowDays === 0 ? 0 : (now - windowDays * 24 * 60 * 60 * 1000);
     const ipConfig = loadIpConfigFromDb();
 
     const rows = [];
@@ -15988,14 +16164,18 @@ function loadContactorSignals(inv, ip, slave, cutoffMs, now) {
   );
 
   // Contactor alarm episodes (bit 11 / 0x0800 set in alarm_value).
-  // The alarms table is keyed by (inverter, unit) — integers, not IP.
-  const alarmRows = db.prepare(`
-    SELECT id, ts, cleared_ts, alarm_value
-      FROM alarms
-      WHERE inverter = ? AND unit = ? AND ts > ?
-            AND (alarm_value & 2048) != 0
-      ORDER BY ts DESC
-  `).all(inv, slave, cutoffMs);
+  // Archive-aware when cutoffMs spans past hot DB retention (e.g. All History).
+  const alarmRows = (cutoffMs === 0 || (now - cutoffMs) > 90 * 86_400_000)
+    ? queryAllAlarmsArchiveAware(cutoffMs, now, { inverter: inv })
+        .filter((r) => Number(r.unit) === Number(slave) && ((Number(r.alarm_value) & 2048) !== 0))
+        .sort((a, b) => Number(b.ts) - Number(a.ts))
+    : db.prepare(`
+        SELECT id, ts, cleared_ts, alarm_value
+          FROM alarms
+          WHERE inverter = ? AND unit = ? AND ts > ?
+                AND (alarm_value & 2048) != 0
+          ORDER BY ts DESC
+      `).all(inv, slave, cutoffMs);
 
   // 1-hour Iac/Vac for under-load imbalance + freshness, plus DC-side
   // telemetry and inv_alarms OR-mask.
@@ -16125,7 +16305,7 @@ app.get("/api/contactor/fleet", (req, res) => {
   try {
     const now = Date.now();
     const windowDays = parseWindowDays(req);
-    const cutoffMs = now - windowDays * 24 * 60 * 60 * 1000;
+    const cutoffMs = windowDays === 0 ? 0 : (now - windowDays * 24 * 60 * 60 * 1000);
     const ipConfig = loadIpConfigFromDb();
 
     const nodes = [];
@@ -16232,7 +16412,7 @@ app.get("/api/contactor/node/:inverter/:slave", (req, res) => {
 
     const now = Date.now();
     const windowDays = parseWindowDays(req);
-    const cutoffMs = now - windowDays * 24 * 60 * 60 * 1000;
+    const cutoffMs = windowDays === 0 ? 0 : (now - windowDays * 24 * 60 * 60 * 1000);
 
     const sig = loadContactorSignals(inv, ip, slave, cutoffMs, now);
     const scoreResult = acContactor.computeContactorScore({
@@ -16363,7 +16543,7 @@ app.get("/api/contactor/fleet.csv", (req, res) => {
   try {
     const now = Date.now();
     const windowDays = parseWindowDays(req);
-    const cutoffMs = now - windowDays * 24 * 60 * 60 * 1000;
+    const cutoffMs = windowDays === 0 ? 0 : (now - windowDays * 24 * 60 * 60 * 1000);
     const ipConfig = loadIpConfigFromDb();
 
     const rows = [];
@@ -16515,9 +16695,10 @@ app.get("/api/igbt/fleet.xlsx", async (req, res) => {
       { plantName: getSetting("plantName", "ADSI Solar Plant") },
     );
     const dateStr = new Date().toISOString().split("T")[0];
+    const winTag = windowDays === 0 ? "all-history" : `${windowDays}d`;
     res.set({
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "Content-Disposition": `attachment; filename="adsi-igbt-fleet-${windowDays}d-${dateStr}.xlsx"`,
+      "Content-Disposition": `attachment; filename="adsi-igbt-fleet-${winTag}-${dateStr}.xlsx"`,
     });
     res.send(buf);
   } catch (err) {
@@ -16532,7 +16713,7 @@ app.get("/api/contactor/fleet.xlsx", async (req, res) => {
   try {
     const now = Date.now();
     const windowDays = parseWindowDays(req);
-    const cutoffMs = now - windowDays * 24 * 60 * 60 * 1000;
+    const cutoffMs = windowDays === 0 ? 0 : (now - windowDays * 24 * 60 * 60 * 1000);
     const ipConfig = loadIpConfigFromDb();
     const nodes = [];
     for (const { inverter: inv, ip, slave } of enumerateConfiguredNodes(ipConfig)) {
@@ -16566,9 +16747,10 @@ app.get("/api/contactor/fleet.xlsx", async (req, res) => {
       { plantName: getSetting("plantName", "ADSI Solar Plant") },
     );
     const dateStr = new Date(now).toISOString().split("T")[0];
+    const winTag = windowDays === 0 ? "all-history" : `${windowDays}d`;
     res.set({
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "Content-Disposition": `attachment; filename="adsi-contactor-fleet-${windowDays}d-${dateStr}.xlsx"`,
+      "Content-Disposition": `attachment; filename="adsi-contactor-fleet-${winTag}-${dateStr}.xlsx"`,
     });
     res.send(buf);
   } catch (err) {

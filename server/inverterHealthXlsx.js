@@ -59,7 +59,22 @@ const MATRIX_TIER_STYLE = {
   aging:   { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFED7D31" } }, font: { name: "Calibri", size: 9, bold: true, color: { argb: "FFFFFFFF" } } },
   eol:     { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFE11D48" } }, font: { name: "Calibri", size: 9, bold: true, color: { argb: "FFFFFFFF" } } },
   offline: { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFD9D9D9" } }, font: { name: "Calibri", size: 9, color: { argb: "FF595959" } } },
+  pms:     { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF0EA5E9" } }, font: { name: "Calibri", size: 9, bold: true, color: { argb: "FFFFFFFF" } } },
+  spare:   { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF6366F1" } }, font: { name: "Calibri", size: 9, bold: true, color: { argb: "FFFFFFFF" } } },
 };
+
+function _fmtManilaDate(ms) {
+  if (!Number.isFinite(Number(ms)) || Number(ms) <= 0) return "";
+  const d = new Date(Number(ms) + 8 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
+}
+
+function _maintTypeLabel(t) {
+  if (t === "spare_part") return "Spare Part";
+  if (t === "pms") return "Quarterly PMS";
+  return "Maintenance";
+}
 
 // Soft subtle status badge fills for summary/table sheets
 const TABLE_TIER_STYLE = {
@@ -183,10 +198,13 @@ async function buildFleetInverterHealthXlsx(fleetData) {
       cell.fill = st.fill;
       cell.font = st.font;
       cell.alignment = { vertical: "middle", horizontal: "center" };
-      if (tier === "offline") {
-        cell.value = "OFF";
+      if (tier === "pms" || tier === "spare") {
+        cell.value = entry.maint_tag || (tier === "pms" ? "PMS" : "PART");
+      } else if (tier === "offline") {
+        cell.value = entry.maint_tag ? `OFF·${entry.maint_tag}` : "OFF";
       } else if (entry.health_pct != null && Number.isFinite(Number(entry.health_pct))) {
-        cell.value = `${Math.round(Number(entry.health_pct))}%`;
+        const pct = `${Math.round(Number(entry.health_pct))}%`;
+        cell.value = entry.maint_tag ? `${pct}·${entry.maint_tag}` : pct;
       }
     });
   });
@@ -202,6 +220,8 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     ["Degraded (25–49%)", MATRIX_TIER_STYLE.aging],
     ["Urgent (0–24%)", MATRIX_TIER_STYLE.eol],
     ["Offline", MATRIX_TIER_STYLE.offline],
+    ["PMS", MATRIX_TIER_STYLE.pms],
+    ["Spare / PB", MATRIX_TIER_STYLE.spare],
   ];
   legendItems.forEach(([txt, st], idx) => {
     const c = legendRow.getCell(2 + idx);
@@ -213,10 +233,12 @@ async function buildFleetInverterHealthXlsx(fleetData) {
 
   wsMatrix.views = [{ state: "frozen", xSplit: 1, ySplit: 1 }];
 
-  // ── Sheet 2: Summary (27 inverters, concise columns) ──
+  // ── Sheet 2: Summary (27 inverters, concise all-time columns) ──
   const summaryRows = inverters.map((inv) => {
     const isOff = inv.tier === "offline" || (inv.future_proofing?.configured_stages ?? 0) === 0;
     const pVal = (k) => (isOff ? "" : inv.pillars?.[k]?.health_pct ?? "");
+    const hc = inv.historical_context || {};
+    const newPbs = (hc.new_power_blocks || []).map((pb) => `N${pb.slave}`).join(", ");
     return {
       inverter: `Inverter ${inv.inverter}`,
       status: inv.tier_label,
@@ -228,6 +250,10 @@ async function buildFleetInverterHealthXlsx(fleetData) {
       dc_pct: pVal("dc_insulation"),
       ctrl_pct: pVal("control_comms"),
       crit_alarms: inv.critical_alarms?.total_episodes || 0,
+      pms_count: hc.pms_count || 0,
+      last_pms: hc.last_pms_date || "",
+      spares_count: hc.spare_parts_count || 0,
+      new_pbs: newPbs,
       primary_issue: inv.top_findings?.[0]?.text || "Normal",
     };
   });
@@ -246,6 +272,10 @@ async function buildFleetInverterHealthXlsx(fleetData) {
       { key: "dc_pct", label: "DC %", width: 10, numFmt: "0.0" },
       { key: "ctrl_pct", label: "Control %", width: 11, numFmt: "0.0" },
       { key: "crit_alarms", label: "Critical Alarms", width: 14, numFmt: "#,##0" },
+      { key: "pms_count", label: "PMS Done", width: 10, numFmt: "#,##0" },
+      { key: "last_pms", label: "Last PMS", width: 13, align: "center" },
+      { key: "spares_count", label: "Spare Parts", width: 12, numFmt: "#,##0" },
+      { key: "new_pbs", label: "New PB", width: 12, align: "center" },
       { key: "primary_issue", label: "Primary Issue", width: 48 },
     ],
     rows: summaryRows,
@@ -275,6 +305,37 @@ async function buildFleetInverterHealthXlsx(fleetData) {
       { key: "status", label: "Status", width: 10, align: "center" },
     ],
     rows: alarmRows,
+  });
+
+  // ── Sheet 4: PMS & Spare Parts (All-Time History 2025 -> Present) ──
+  const maintRows = (expEvents.maintenance_log || []).map((m) => ({
+    date: _fmtManilaDate(m.performed_at_ms),
+    type: _maintTypeLabel(m.record_type),
+    inverter: `Inverter ${m.inverter}`,
+    stage: m.slave ? `N${m.slave}` : "All Stages",
+    part_code: m.part_code || "",
+    qty: m.qty != null && Number.isFinite(Number(m.qty)) ? Number(m.qty) : "",
+    action: m.action_type || "",
+    subsystem: m.subsystem || "all",
+    performed_by: m.performed_by || "",
+    notes: m.notes || "",
+  }));
+
+  _addCleanTableSheet(wb, {
+    name: "PMS & Spare Parts",
+    columns: [
+      { key: "date", label: "Date", width: 13, align: "center" },
+      { key: "type", label: "Type", width: 14, align: "center" },
+      { key: "inverter", label: "Inverter", width: 13, align: "left" },
+      { key: "stage", label: "Stage", width: 11, align: "center" },
+      { key: "part_code", label: "Part / Ref", width: 18, align: "center" },
+      { key: "qty", label: "Qty", width: 7, numFmt: "#,##0.##" },
+      { key: "action", label: "Action / Replacement", width: 34 },
+      { key: "subsystem", label: "Subsystem", width: 14, align: "center" },
+      { key: "performed_by", label: "Performed By", width: 26 },
+      { key: "notes", label: "Details / Checklist", width: 58 },
+    ],
+    rows: maintRows,
   });
 
   const arrBuf = await wb.xlsx.writeBuffer();
@@ -369,6 +430,34 @@ async function buildSingleInverterPassportXlsx(passportData) {
       { key: "status", label: "Status", width: 10, align: "center" },
     ],
     rows: alRows,
+  });
+
+  // Sheet 4: PMS & Spare Parts
+  const passMaintRows = (passportData?.maintenance_log || []).map((m) => ({
+    date: _fmtManilaDate(m.performed_at_ms),
+    type: _maintTypeLabel(m.record_type),
+    stage: m.slave ? `N${m.slave}` : "All Stages",
+    part_code: m.part_code || "",
+    qty: m.qty != null && Number.isFinite(Number(m.qty)) ? Number(m.qty) : "",
+    action: m.action_type || "",
+    subsystem: m.subsystem || "all",
+    performed_by: m.performed_by || "",
+    notes: m.notes || "",
+  }));
+  _addCleanTableSheet(wb, {
+    name: "PMS & Spare Parts",
+    columns: [
+      { key: "date", label: "Date", width: 13, align: "center" },
+      { key: "type", label: "Type", width: 14, align: "center" },
+      { key: "stage", label: "Stage", width: 11, align: "center" },
+      { key: "part_code", label: "Part / Ref", width: 18, align: "center" },
+      { key: "qty", label: "Qty", width: 7, numFmt: "#,##0.##" },
+      { key: "action", label: "Action / Replacement", width: 34 },
+      { key: "subsystem", label: "Subsystem", width: 14, align: "center" },
+      { key: "performed_by", label: "Performed By", width: 26 },
+      { key: "notes", label: "Details / Checklist", width: 58 },
+    ],
+    rows: passMaintRows,
   });
 
   const arrBuf = await wb.xlsx.writeBuffer();

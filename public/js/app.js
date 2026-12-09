@@ -29598,7 +29598,7 @@ function getIgbtWindowDays() {
 function getInverterHealthWindowParam() {
   const preset = $("invHealthWindowPreset");
   if (preset && preset.value) return preset.value;
-  return String(getIgbtWindowDays());
+  return "all";
 }
 
 // Active subsystem tab inside Asset Health:
@@ -31948,10 +31948,6 @@ function attachWindowDaysListener() {
 
 function attachExportListeners() {
   const getExpWin = () => String($("expHealthWindowSel")?.value || "all");
-  const getExpDays = () => {
-    const w = getExpWin();
-    return w === "all" ? 365 : Number(w) || 90;
-  };
   const today = () => new Date().toISOString().split("T")[0];
 
   const invExportBtn = $("btnExportInverterHealthXlsx");
@@ -31962,17 +31958,16 @@ function attachExportListeners() {
       const report = String($("expHealthReportSel")?.value || "inverter");
       const fmt = String($("expHealthFormatSel")?.value || "xlsx").toLowerCase() === "csv" ? "csv" : "xlsx";
       const w = getExpWin();
-      const d = getExpDays();
       const winTag = w === "all" ? "all-history" : `${w}d`;
 
       let url;
       let fallback;
       if (report === "igbt") {
-        url = `/api/igbt/fleet.${fmt}?days=${d}`;
-        fallback = `adsi-igbt-fleet-${d}d-${today()}.${fmt}`;
+        url = `/api/igbt/fleet.${fmt}?days=${encodeURIComponent(w)}`;
+        fallback = `adsi-igbt-fleet-${winTag}-${today()}.${fmt}`;
       } else if (report === "contactor") {
-        url = `/api/contactor/fleet.${fmt}?days=${d}`;
-        fallback = `adsi-contactor-fleet-${d}d-${today()}.${fmt}`;
+        url = `/api/contactor/fleet.${fmt}?days=${encodeURIComponent(w)}`;
+        fallback = `adsi-contactor-fleet-${winTag}-${today()}.${fmt}`;
       } else {
         url = `/api/inverter-health/fleet.${fmt}?days=${encodeURIComponent(w)}`;
         fallback = `adsi-inverter-health-fleet-${winTag}-${today()}.${fmt}`;

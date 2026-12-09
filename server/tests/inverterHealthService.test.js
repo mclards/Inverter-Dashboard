@@ -452,10 +452,10 @@ async function run() {
       assert.strictEqual(fleetBuf.slice(0, 2).toString("ascii"), "PK", "XLSX must be valid ZIP");
       const wbFleet = new ExcelJS.Workbook();
       await wbFleet.xlsx.load(fleetBuf);
-      assert.strictEqual(wbFleet.worksheets.length, 3, "Tidy Fleet XLSX must have 3 worksheets");
+      assert.strictEqual(wbFleet.worksheets.length, 4, "Tidy Fleet XLSX must have 4 worksheets");
       assert.deepStrictEqual(
         wbFleet.worksheets.map((w) => w.name),
-        ["Daily Health", "Summary", "Critical Alarms"],
+        ["Daily Health", "Summary", "Critical Alarms", "PMS & Spare Parts"],
       );
       // Verify Daily Health Matrix layout (Inverter 1..5 in Col A, dates across Row 1)
       const matWs = wbFleet.getWorksheet("Daily Health");
@@ -478,13 +478,13 @@ async function run() {
       });
       assert.strictEqual(foundNeutralized, true, "Expected leading apostrophe formula neutralization");
 
-      // 2. Single-inverter tidy 3-sheet Passport XLSX
+      // 2. Single-inverter tidy 4-sheet Passport XLSX
       const passBuf = await xlsx.buildSingleInverterPassportXlsx(passport);
       assert.strictEqual(passBuf.slice(0, 2).toString("ascii"), "PK");
       const wbPass = new ExcelJS.Workbook();
       await wbPass.xlsx.load(passBuf);
-      assert.strictEqual(wbPass.worksheets.length, 3, "Passport XLSX must have 3 worksheets");
-      assert.deepStrictEqual(wbPass.worksheets.map((w) => w.name), ["Summary", "Stages (N1-N4)", "Critical Alarms"]);
+      assert.strictEqual(wbPass.worksheets.length, 4, "Passport XLSX must have 4 worksheets");
+      assert.deepStrictEqual(wbPass.worksheets.map((w) => w.name), ["Summary", "Stages (N1-N4)", "Critical Alarms", "PMS & Spare Parts"]);
 
       // 3. IGBT Fleet XLSX
       const igbtBuf = await xlsx.buildIgbtFleetXlsx({
@@ -587,6 +587,12 @@ async function run() {
       assert.strictEqual(inv1.historical_context.pms_count, 8);
       assert.ok(inv1.historical_context.last_pms_date, "Expected last_pms_date");
       assert.ok(inv1.historical_context.spare_parts_count >= 1, "Expected spare_parts_count >= 1 on INV 1");
+
+      // Check All-Time Fleet export starts in 2025 (2025-02-15 Q1 PMS) and exports all 310 maintenance rows
+      const allFleet = svc.computeFleetInverterHealth(ctx, { windowDays: "all", now, includeExportEvents: true });
+      assert.strictEqual(allFleet.export_events.daily_matrix.dates[0], "2025-02-15");
+      assert.strictEqual(allFleet.export_events.maintenance_log.length, 310);
+      assert.strictEqual(allFleet.export_events.daily_matrix.cells[1]["2025-02-15"].maint_tag, "PMS");
     });
 
     await test("parseIngeconSerialYear & classifyNodePowerBlock verify old->newer serial replacements", () => {

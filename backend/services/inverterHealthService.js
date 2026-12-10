@@ -36,6 +36,17 @@ const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
 const HEALTH_MODEL_VERSION = "4d"; // v4d: pure 4-pillar hardware health + solar-window alarm gate + full archive utilization
+const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000; // inverter_5min_param updates every 5 min
+const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;     // 2-min TTL for live fleet assessments
+
+// Per-DB in-memory caches (WeakMap so test DBs GC cleanly; bypassed when opts.now is explicitly supplied)
+const _telemetryCache = new WeakMap();
+const _fleetResultCache = new WeakMap();
+
+function invalidateInverterHealthCache(db) {
+  if (!db) return;
+  try { _fleetResultCache.delete(db); } catch (_) {}
+}
 
 const VALID_SUBSYSTEMS = new Set([
   "all",
@@ -543,59 +554,110 @@ function getHistoryCoverageSummary(ctx) {
  */
 function computeFleetInverterHealth(ctx, opts = {}) {
   const db = ctx.db;
-  const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
+  const hasExplicitNow = opts.now != null && Number.isFinite(Number(opts.now));
+  const now = hasExplicitNow ? Number(opts.now) : Date.now();
   const win = parseHealthWindowOption(opts.windowDays);
   const cutoffMs = win.allHistory ? 0 : (now - win.windowDays * 86_400_000);
   const ratedKw = Number(ctx.ratedKwPerNode) > 0 ? Number(ctx.ratedKwPerNode) : 249.41;
+
+  // Serve cached full-fleet result on live requests (bypassed on explicit now, onlyInverter, force, or maintenance mutation)
+  const canUseCache = Boolean(db && !hasExplicitNow && !opts.onlyInverter && !opts._returnPlantWideBuckets && !opts.force);
+  const fleetCacheKey = `${win.key}|${opts.includeExportEvents ? "exp" : "std"}`;
+  if (canUseCache) {
+    const dbMap = _fleetResultCache.get(db);
+    const cached = dbMap?.get(fleetCacheKey);
+    if (cached && (now - cached.ts) < FLEET_CACHE_TTL_MS) {
+      return cached.result;
+    }
+  }
 
   const ipConfig = ctx.loadIpConfigFromDb ? ctx.loadIpConfigFromDb() : { inverters: {}, units: {} };
   const inventory = _resolveFleetInventory(ipConfig, Number(ctx.totalInverters) || 27);
   const getResetCutoff = loadMaintenanceResetCutoffs(db);
 
-  // 1. Bulk 14-day (or full available if sparse) 5-min parameter query (date-indexed)
-  const peerStartDate = _manilaDateDaysAgo(now, PEER_WINDOW_DAYS);
-  let paramRows = _safeAll(db, `
-    SELECT inverter_ip, slave, date_local, slot_index, ts_ms,
-           vdc_v, idc_a, pdc_w, pac_w,
-           vac1_v, vac2_v, vac3_v, iac1_a, iac2_a, iac3_a,
-           temp_c, tempint_c_avg, tempint_c_max,
-           zpos_kohm_min, zpos_kohm_last, zneg_kohm_min, zneg_kohm_last,
-           vpv_p_v_avg, vpv_n_v_avg, power_reduction_bits_last
-      FROM inverter_5min_param
-     WHERE date_local >= ?
-  `, [peerStartDate]);
+  // 1. Bulk 14-day peer telemetry & 30-day boundary Conex cycle rate (5-min per-DB cache on live requests)
+  let peerMetricsMap;
+  let plantGeneratingNow;
+  let conexByNode;
 
-  // If the last 14 days have zero 5-min param rows (e.g. offline/historical analysis DB),
-  // fall back to the most recent 14 distinct dates present in inverter_5min_param!
-  if (paramRows.length === 0) {
-    const latestDateRow = _safeGet(db, `SELECT MAX(date_local) AS d FROM inverter_5min_param`);
-    if (latestDateRow?.d) {
-      const anchorMs = _manilaEndOfDayMs(latestDateRow.d);
-      const fallbackStart = _manilaDateDaysAgo(anchorMs, PEER_WINDOW_DAYS);
-      paramRows = _safeAll(db, `
-        SELECT inverter_ip, slave, date_local, slot_index, ts_ms,
-               vdc_v, idc_a, pdc_w, pac_w,
-               vac1_v, vac2_v, vac3_v, iac1_a, iac2_a, iac3_a,
-               temp_c, tempint_c_avg, tempint_c_max,
-               zpos_kohm_min, zpos_kohm_last, zneg_kohm_min, zneg_kohm_last,
-               vpv_p_v_avg, vpv_n_v_avg, power_reduction_bits_last
-          FROM inverter_5min_param
-         WHERE date_local >= ? AND date_local <= ?
-      `, [fallbackStart, latestDateRow.d]);
+  const canUseTelCache = Boolean(db && !hasExplicitNow && !opts.force);
+  const telCached = canUseTelCache ? _telemetryCache.get(db) : null;
+  if (telCached && (now - telCached.ts) < TELEMETRY_CACHE_TTL_MS && telCached.ratedKw === ratedKw) {
+    peerMetricsMap = telCached.peerMetricsMap;
+    plantGeneratingNow = telCached.plantGeneratingNow;
+    conexByNode = telCached.conexByNode;
+  } else {
+    const peerStartDate = _manilaDateDaysAgo(now, PEER_WINDOW_DAYS);
+    let paramRows = _safeAll(db, `
+      SELECT inverter_ip, slave, date_local, slot_index, ts_ms,
+             vdc_v, idc_a, pdc_w, pac_w,
+             vac1_v, vac2_v, vac3_v, iac1_a, iac2_a, iac3_a,
+             temp_c, tempint_c_avg, tempint_c_max,
+             zpos_kohm_min, zpos_kohm_last, zneg_kohm_min, zneg_kohm_last,
+             vpv_p_v_avg, vpv_n_v_avg, power_reduction_bits_last
+        FROM inverter_5min_param
+       WHERE date_local >= ?
+    `, [peerStartDate]);
+
+    // If the last 14 days have zero 5-min param rows (e.g. offline/historical analysis DB),
+    // fall back to the most recent 14 distinct dates present in inverter_5min_param!
+    if (paramRows.length === 0) {
+      const latestDateRow = _safeGet(db, `SELECT MAX(date_local) AS d FROM inverter_5min_param`);
+      if (latestDateRow?.d) {
+        const anchorMs = _manilaEndOfDayMs(latestDateRow.d);
+        const fallbackStart = _manilaDateDaysAgo(anchorMs, PEER_WINDOW_DAYS);
+        paramRows = _safeAll(db, `
+          SELECT inverter_ip, slave, date_local, slot_index, ts_ms,
+                 vdc_v, idc_a, pdc_w, pac_w,
+                 vac1_v, vac2_v, vac3_v, iac1_a, iac2_a, iac3_a,
+                 temp_c, tempint_c_avg, tempint_c_max,
+                 zpos_kohm_min, zpos_kohm_last, zneg_kohm_min, zneg_kohm_last,
+                 vpv_p_v_avg, vpv_n_v_avg, power_reduction_bits_last
+            FROM inverter_5min_param
+           WHERE date_local >= ? AND date_local <= ?
+        `, [fallbackStart, latestDateRow.d]);
+      }
+    }
+
+    peerMetricsMap = inverterHealth.computeFleetPeerMetrics(paramRows, {
+      ratedKwPerNode: ratedKw,
+      now,
+      imbalanceWindowDays: 7,
+    });
+
+    let liveGeneratingNodes = 0;
+    for (const m of peerMetricsMap.values()) {
+      if (m.is_online_now && (m.latest_pac_w || 0) >= 15000) liveGeneratingNodes++;
+    }
+    plantGeneratingNow = liveGeneratingNodes >= 3;
+
+    // Sample only boundary days (2 days at 30d start + 3 most recent days) for K1 monotone cycle rate
+    // — 6× fewer rows than scanning all 30 days (~289k rows) with identical cycle-rate accuracy!
+    const conexStartDate = _manilaDateDaysAgo(now, CONEX_WINDOW_DAYS);
+    const conexStartEnd  = _manilaDateDaysAgo(now, Math.max(0, CONEX_WINDOW_DAYS - 2));
+    const conexRecentStart = _manilaDateDaysAgo(now, 3);
+    const conexRowsAll = _safeAll(db, `
+      SELECT inverter_ip, slave, ts_ms, conex_lifetime_last
+        FROM inverter_5min_param
+       WHERE ((date_local >= ? AND date_local <= ?) OR date_local >= ?)
+         AND conex_lifetime_last IS NOT NULL
+       ORDER BY ts_ms ASC
+    `, [conexStartDate, conexStartEnd, conexRecentStart]);
+    conexByNode = new Map();
+    for (const r of conexRowsAll) {
+      const key = `${r.inverter_ip}|${Number(r.slave)}`;
+      let list = conexByNode.get(key);
+      if (!list) {
+        list = [];
+        conexByNode.set(key, list);
+      }
+      list.push({ ts_ms: r.ts_ms, value: r.conex_lifetime_last });
+    }
+
+    if (canUseTelCache) {
+      _telemetryCache.set(db, { ts: now, ratedKw, peerMetricsMap, plantGeneratingNow, conexByNode });
     }
   }
-
-  const peerMetricsMap = inverterHealth.computeFleetPeerMetrics(paramRows, {
-    ratedKwPerNode: ratedKw,
-    now,
-    imbalanceWindowDays: 7,
-  });
-
-  let liveGeneratingNodes = 0;
-  for (const m of peerMetricsMap.values()) {
-    if (m.is_online_now && (m.latest_pac_w || 0) >= 15000) liveGeneratingNodes++;
-  }
-  const plantGeneratingNow = liveGeneratingNodes >= 3;
 
   // 2. Bulk ARCHIVE-AWARE alarms query (hot DB + all monthly archive shards!)
   const alarmRowsAll = _loadAlarmsArchiveAware(ctx, cutoffMs, now);
@@ -629,24 +691,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
   // 3b. Lifetime ARRAYHISTMOTPARO histogram snapshots (pre-dashboard NVRAM history)
   const lifetimeHistMap = _loadLifetimeHistograms(db);
 
-  // 4. Bulk 30-day Conex snapshots for K1 mechanical cycle rate
-  const conexStartDate = _manilaDateDaysAgo(now, CONEX_WINDOW_DAYS);
-  const conexRowsAll = _safeAll(db, `
-    SELECT inverter_ip, slave, ts_ms, conex_lifetime_last
-      FROM inverter_5min_param
-     WHERE date_local >= ? AND conex_lifetime_last IS NOT NULL
-     ORDER BY ts_ms ASC
-  `, [conexStartDate]);
-  const conexByNode = new Map();
-  for (const r of conexRowsAll) {
-    const key = `${r.inverter_ip}|${Number(r.slave)}`;
-    let list = conexByNode.get(key);
-    if (!list) {
-      list = [];
-      conexByNode.set(key, list);
-    }
-    list.push({ ts_ms: r.ts_ms, value: r.conex_lifetime_last });
-  }
+  // 4. (conexByNode populated above from 5-min cached boundary query)
 
   // 5. Bulk counter/RTC state (including lifetime etotal_kwh for new-PB context)
   const counterRows = _safeAll(db, `
@@ -1637,6 +1682,14 @@ function computeFleetInverterHealth(ctx, opts = {}) {
   }
 
   if (opts._returnPlantWideBuckets) out._plantWideBuckets = plantWideBuckets;
+  if (canUseCache) {
+    let dbMap = _fleetResultCache.get(db);
+    if (!dbMap) {
+      dbMap = new Map();
+      _fleetResultCache.set(db, dbMap);
+    }
+    dbMap.set(fleetCacheKey, { ts: now, result: out });
+  }
   return out;
 }
 
@@ -1646,16 +1699,18 @@ function computeFleetInverterHealth(ctx, opts = {}) {
 function computeSingleInverterPassport(ctx, inv, opts = {}) {
   const db = ctx.db;
   const invNum = Number(inv);
-  const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
+  const hasExplicitNow = opts.now != null && Number.isFinite(Number(opts.now));
+  const now = hasExplicitNow ? Number(opts.now) : Date.now();
   const win = parseHealthWindowOption(opts.windowDays);
   const cutoffMs = win.allHistory ? 0 : (now - win.windowDays * 86_400_000);
 
-  const fleet = computeFleetInverterHealth(ctx, {
+  const fleetOpts = {
     windowDays: opts.windowDays,
-    now,
     onlyInverter: invNum,
     _returnPlantWideBuckets: true,
-  });
+  };
+  if (hasExplicitNow) fleetOpts.now = now;
+  const fleet = computeFleetInverterHealth(ctx, fleetOpts);
   const detail = fleet.inverters[0];
   if (!detail) return null;
   const plantWideBuckets = fleet._plantWideBuckets;
@@ -1846,13 +1901,12 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
   });
 
   const batchRows = [];
-  for (const dateStr of datesToCompute) {
-    const dayEndMs = _manilaEndOfDayMs(dateStr);
-    const winStartMs = dayEndMs - 90 * 86_400_000;
-    const peerStartStr = _manilaDateDaysAgo(dayEndMs, 7);
-
-    // Load 7-day 5-min param slice for this historical day (date-indexed)
-    const dayParams = _safeAll(db, `
+  // Cache each date_local's 5-min param rows once across the sliding 7-day backfill loop
+  // (avoids 7× overlapping full-date disk queries across consecutive backfill days).
+  const dayParamCache = new Map();
+  const _getParamsForDate = (dKey) => {
+    if (dayParamCache.has(dKey)) return dayParamCache.get(dKey);
+    const rows = _safeAll(db, `
       SELECT inverter_ip, slave, date_local, slot_index, ts_ms,
              vdc_v, idc_a, pdc_w, pac_w,
              vac1_v, vac2_v, vac3_v, iac1_a, iac2_a, iac3_a,
@@ -1860,8 +1914,28 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
              zpos_kohm_min, zpos_kohm_last, zneg_kohm_min, zneg_kohm_last,
              vpv_p_v_avg, vpv_n_v_avg, power_reduction_bits_last
         FROM inverter_5min_param
-       WHERE date_local >= ? AND date_local <= ?
-    `, [peerStartStr, dateStr]);
+       WHERE date_local = ?
+    `, [dKey]);
+    dayParamCache.set(dKey, rows);
+    return rows;
+  };
+
+  for (const dateStr of datesToCompute) {
+    const dayEndMs = _manilaEndOfDayMs(dateStr);
+    const winStartMs = dayEndMs - 90 * 86_400_000;
+    const peerStartStr = _manilaDateDaysAgo(dayEndMs, 7);
+
+    // Evict cached dates older than the current 7-day window to keep memory flat
+    for (const k of dayParamCache.keys()) {
+      if (k < peerStartStr) dayParamCache.delete(k);
+    }
+
+    const dayParams = [];
+    for (let off = 7; off >= 0; off--) {
+      const dKey = _manilaDateDaysAgo(dayEndMs, off);
+      const list = _getParamsForDate(dKey);
+      for (let i = 0; i < list.length; i++) dayParams.push(list[i]);
+    }
     const peerMap = inverterHealth.computeFleetPeerMetrics(dayParams, {
       ratedKwPerNode: ratedKw,
       now: dayEndMs,
@@ -2167,7 +2241,7 @@ function addMaintenanceLog(db, payload = {}) {
   const actionType = String(payload.action_type || "").trim().slice(0, 160);
   if (!actionType) throw new Error("action_type is required");
   const notes = String(payload.notes || "").trim().slice(0, 1500);
-  const performedBy = String(payload.performed_by || "OPERATOR").trim().slice(0, 80) || "OPERATOR";
+  const performedBy = String(payload.performed_by || "Inverter Engineer").trim().slice(0, 80) || "Inverter Engineer";
   const now = Date.now();
   const performedAtMs = _parsePerformedAtMs(payload, now);
   const resetBaseline = payload.reset_baseline === false || Number(payload.reset_baseline) === 0 ? 0 : 1;
@@ -2185,6 +2259,7 @@ function addMaintenanceLog(db, payload = {}) {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(inv, slave, subsystem, actionType, notes, performedBy, performedAtMs, resetBaseline, now);
 
+  invalidateInverterHealthCache(db);
   return _safeGet(db, `SELECT * FROM inverter_maintenance_log WHERE id = ?`, [info.lastInsertRowid]);
 }
 
@@ -2251,6 +2326,7 @@ function updateMaintenanceLog(db, id, payload = {}) {
      WHERE id = ?
   `).run(inv, slave, subsystem, recordType, partCode, qtyNum, actionType, notes, performedBy, performedAtMs, resetBaseline, rowId);
 
+  invalidateInverterHealthCache(db);
   return _safeGet(db, `SELECT * FROM inverter_maintenance_log WHERE id = ?`, [rowId]);
 }
 
@@ -2258,15 +2334,20 @@ function deleteMaintenanceLog(db, id) {
   const rowId = Number(id);
   if (!Number.isFinite(rowId) || rowId <= 0) throw new Error("Invalid maintenance log id");
   const info = db.prepare(`DELETE FROM inverter_maintenance_log WHERE id = ?`).run(rowId);
+  if (info.changes > 0) invalidateInverterHealthCache(db);
   return { deleted: info.changes > 0, id: rowId };
 }
 
 // ─── Periodic Trend Snapshot Writer & Pruner ─────────────────────────────────
 
-function captureInverterHealthSnapshots(ctx, nowMs = Date.now()) {
+function captureInverterHealthSnapshots(ctx, nowMs) {
   const db = ctx.db;
   if (!db || !db.open) return 0;
-  const fleet = computeFleetInverterHealth(ctx, { windowDays: DEFAULT_WINDOW_DAYS, now: nowMs });
+  const hasExplicitNow = nowMs != null && Number.isFinite(Number(nowMs));
+  const tsNow = hasExplicitNow ? Number(nowMs) : Date.now();
+  const fleetOpts = { windowDays: DEFAULT_WINDOW_DAYS };
+  if (hasExplicitNow) fleetOpts.now = tsNow;
+  const fleet = computeFleetInverterHealth(ctx, fleetOpts);
   const stmt = db.prepare(`
     INSERT OR REPLACE INTO inverter_health_snapshot
       (timestamp_ms, inverter, health_pct, risk_score, tier,
@@ -2278,7 +2359,7 @@ function captureInverterHealthSnapshots(ctx, nowMs = Date.now()) {
   const insertTx = db.transaction((list) => {
     for (const inv of list) {
       stmt.run(
-        nowMs,
+        tsNow,
         inv.inverter,
         inv.health_pct,
         inv.risk_score,
@@ -2388,6 +2469,7 @@ module.exports = {
   loadRollingImbalance7d,
   computeFleetInverterHealth,
   computeSingleInverterPassport,
+  invalidateInverterHealthCache,
   backfillInverterHealthHistory,
   ensureMaintenanceSchema,
   seedHistoricalMaintenanceData,

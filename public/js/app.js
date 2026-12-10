@@ -4623,6 +4623,7 @@ async function syncAuthSession() {
   const role = String(identity?.role || "operator").trim().toLowerCase();
   VerifiedRole.role = role === "developer" ? "developer" : "operator";
   VerifiedRole.verified = Boolean(identity?.role);
+  State.authCheckedAt = Date.now();
   try {
     // This remains a convenience/display cache only. Role enforcement uses
     // the signed browser session (or Electron's authenticated session), not
@@ -7242,7 +7243,9 @@ function startClock() {
 // ─── Settings ─────────────────────────────────────────────────────────────────
 async function loadSettings() {
   try {
-    await syncAuthSession();
+    if (!State.authCheckedAt || (Date.now() - State.authCheckedAt) > 5000) {
+      await syncAuthSession();
+    }
     const s = await api("/api/settings");
     State.settings = { ...State.settings, ...s };
     // Mark that the server snapshot has been fetched at least once so code
@@ -29514,13 +29517,19 @@ async function init() {
     reportStartupProgress({
       step: 3,
       progress: 48,
-      text: "Loading plant configuration...",
+      text: "Loading plant configuration & live telemetry...",
     });
-    await loadIpConfig();
+    // Start WebSocket immediately in parallel with ip-config & today-energy fetches
+    // so live telemetry arrives concurrently instead of waiting on sequential HTTP calls.
+    connectWS();
+    startNetIOMonitor();
+    await Promise.all([
+      loadIpConfig(),
+      seedTodayEnergyFromDb(),
+    ]);
     // Prefetch alarm-reference metadata in the background — UI rows become
     // clickable as soon as this resolves. Non-blocking by design.
     loadAlarmReference().catch(() => {});
-    await seedTodayEnergyFromDb();
     startTodayMwhSyncTimer();
     buildInverterGrid();
     makeTableSortable("alarmTable", "alarmBody", "alarm_time", "desc");
@@ -29531,8 +29540,6 @@ async function init() {
       progress: 62,
       text: "Connecting live telemetry...",
     });
-    connectWS();
-    startNetIOMonitor();
     try {
       await waitForInitialLiveData(12000);
     } catch (err) {
@@ -29556,8 +29563,8 @@ async function init() {
 
     // Refresh alarm badge every 30s
     State.alarmBadgeTimer = setInterval(refreshAlarmBadge, 30000);
-    // Refresh subtle whole-inverter degradation badges on main Inverter cards
-    setTimeout(() => { refreshInverterCardHealthBadges().catch(() => {}); }, 2500);
+    // Refresh subtle inverter degradation badges lazily after initial post-login load settles
+    setTimeout(() => { refreshInverterCardHealthBadges().catch(() => {}); }, 6000);
     State.invHealthBadgeTimer = setInterval(() => { refreshInverterCardHealthBadges().catch(() => {}); }, 5 * 60 * 1000);
 
     prefetchAllTabs({
@@ -29616,10 +29623,16 @@ function _normalizePeTab(tab) {
 
 function _syncPeToolbarForTab(tab) {
   const isMaint = tab === "pms" || tab === "cms";
+  const filterBar = $("peFilterToolbar");
+  if (filterBar) filterBar.style.display = isMaint ? "none" : "";
   const sortWrap = $("invHealthSortWrap");
   if (sortWrap) sortWrap.style.display = tab === "inverter" ? "" : "none";
   const tierWrap = $("igbtTierFilters");
   if (tierWrap) tierWrap.style.display = isMaint ? "none" : "";
+  const compWrap = $("peComputedWrap");
+  if (compWrap) compWrap.style.display = isMaint ? "none" : "";
+  const winWrap = $("peWindowWrap");
+  if (winWrap) winWrap.style.display = isMaint ? "none" : "";
 }
 
 function initIgbtHealthPage(opts = {}) {
@@ -30402,6 +30415,7 @@ async function renderInverterHealthPassport(invNum) {
                 part_code: `PMS-${periodKey}`,
                 action_type: `${perLabel} (${periodKey})`,
                 performed_date: $("ihpPmsDate")?.value || _curManilaDateStr(),
+                performed_by: _defaultMaintActor(),
                 notes: extraNotes
                   ? `[Checklist: ${PMS_TOTAL_CHECKLIST_ITEMS}/${PMS_TOTAL_CHECKLIST_ITEMS} OK | Stops: 0x1000, None, None] ${extraNotes}`
                   : `[Checklist: ${PMS_TOTAL_CHECKLIST_ITEMS}/${PMS_TOTAL_CHECKLIST_ITEMS} OK | Stops: 0x1000, None, None] ${PMS_DEFAULT_OBSERVATIONS}`,
@@ -30416,6 +30430,7 @@ async function renderInverterHealthPassport(invNum) {
                 qty: $("ihpMaintQty")?.value !== "" ? Number($("ihpMaintQty")?.value) : null,
                 action_type: String($("ihpMaintAction")?.value || "").trim(),
                 performed_date: $("ihpCmsDate")?.value || _curManilaDateStr(),
+                performed_by: _defaultMaintActor(),
                 notes: String($("ihpMaintNotes")?.value || "").trim(),
                 reset_baseline: Boolean($("ihpMaintReset")?.checked),
               };
@@ -30672,7 +30687,7 @@ const CMS_ACTIVITY_PRESETS = [
 ];
 
 function _defaultMaintActor() {
-  return String(State?.settings?.operatorName || State?.auth?.username || "O&M Team").trim() || "O&M Team";
+  return "Inverter Engineer";
 }
 
 function _createDefaultPmsDraft() {

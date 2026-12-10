@@ -19284,14 +19284,37 @@ body.mode-transition-active {
   background: var(--surface);
 }
 
-/* Subsystem tab bar — sits above the page-toolbar. */
-#page-igbt-health .pe-tabs {
+/* Single-line Asset Health header bar: tabs on left, actions/reload on right. */
+#page-igbt-health .pe-header-bar {
   display: flex;
-  gap: 6px;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
   padding: 8px 16px 0 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+}
+#page-igbt-health .pe-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 0;
+  background: transparent;
+  border-bottom: none;
+  flex-shrink: 0;
+}
+#page-igbt-health .pe-header-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 7px;
+  margin-left: auto;
+}
+#page-igbt-health .pe-header-actions .toolbar-info {
+  margin: 0;
+  font-size: 12px;
 }
 #page-igbt-health .pe-tab {
   display: inline-flex;
@@ -29133,6 +29156,22 @@ table.fcal-settings-table .fcal-set-readonly {
   }
   #page-igbt-health .ihp-maint-row {
     grid-template-columns: 1fr !important;
+  }
+  #page-igbt-health .pe-header-bar {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    padding: 8px 8px 6px 8px !important;
+    gap: 8px !important;
+  }
+  #page-igbt-health .pe-tabs {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  #page-igbt-health .pe-header-actions {
+    width: 100% !important;
+    margin-left: 0 !important;
+    padding-bottom: 0 !important;
+    justify-content: flex-end !important;
   }
   #page-igbt-health .pmscms-form-grid,
   #page-igbt-health .pmscms-form-grid.cols-3,

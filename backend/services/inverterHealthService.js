@@ -562,7 +562,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
 
   // Serve cached full-fleet result on live requests (bypassed on explicit now, onlyInverter, force, or maintenance mutation)
   const canUseCache = Boolean(db && !hasExplicitNow && !opts.onlyInverter && !opts._returnPlantWideBuckets && !opts.force);
-  const fleetCacheKey = `${win.key}|${opts.includeExportEvents ? "exp" : "std"}`;
+  const fleetCacheKey = `${win.allHistory ? "all" : win.windowDays}|${opts.includeExportEvents ? "exp" : "std"}`;
   if (canUseCache) {
     const dbMap = _fleetResultCache.get(db);
     const cached = dbMap?.get(fleetCacheKey);
@@ -1871,17 +1871,28 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
     list.push(r);
   }
 
-  // Sample weekly for dates older than 30 days (keeps backfill super fast <500ms)
-  // and daily for the most recent 30 days so 7d/30d trends have daily resolution!
+  // Sample weekly for dates older than 30 days and daily for the most recent 30 days.
+  // Crucially, treat any older date (<30d ago) as ALREADY covered if an existing snapshot
+  // falls within ±6 days, so weekly-sampled history is truly idempotent across restarts!
   const recent30Date = _manilaDateDaysAgo(now, 30);
-  const datesToCompute = [];
-  let lastOlderIdx = -999;
-  missingDates.forEach((d, idx) => {
-    if (d >= recent30Date || idx - lastOlderIdx >= 7 || idx === 0) {
-      datesToCompute.push(d);
-      if (d < recent30Date) lastOlderIdx = idx;
+  const coveredOlderDates = new Set(existingDates);
+  const _hasCoverageWithinDays = (dStr, maxGap) => {
+    const baseMs = _manilaEndOfDayMs(dStr);
+    for (let off = -maxGap; off <= maxGap; off++) {
+      if (coveredOlderDates.has(_manilaDateDaysAgo(baseMs, off))) return true;
     }
-  });
+    return false;
+  };
+  const datesToCompute = [];
+  for (const d of missingDates) {
+    if (d >= recent30Date) {
+      datesToCompute.push(d);
+    } else if (!_hasCoverageWithinDays(d, 6)) {
+      datesToCompute.push(d);
+      coveredOlderDates.add(d);
+    }
+  }
+  if (datesToCompute.length === 0) return { days_backfilled: 0, rows_inserted: 0 };
 
   const insertStmt = db.prepare(`
     INSERT OR REPLACE INTO inverter_health_snapshot
@@ -1925,22 +1936,28 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
     const winStartMs = dayEndMs - 90 * 86_400_000;
     const peerStartStr = _manilaDateDaysAgo(dayEndMs, 7);
 
-    // Evict cached dates older than the current 7-day window to keep memory flat
-    for (const k of dayParamCache.keys()) {
-      if (k < peerStartStr) dayParamCache.delete(k);
+    let peerMap;
+    if (dateStr >= recent30Date) {
+      // Evict cached dates older than the current 7-day window to keep memory flat
+      for (const k of dayParamCache.keys()) {
+        if (k < peerStartStr) dayParamCache.delete(k);
+      }
+      const dayParams = [];
+      for (let off = 7; off >= 0; off--) {
+        const dKey = _manilaDateDaysAgo(dayEndMs, off);
+        const list = _getParamsForDate(dKey);
+        for (let i = 0; i < list.length; i++) dayParams.push(list[i]);
+      }
+      peerMap = inverterHealth.computeFleetPeerMetrics(dayParams, {
+        ratedKwPerNode: ratedKw,
+        now: dayEndMs,
+        imbalanceWindowDays: 7,
+      });
+    } else {
+      // Older weekly archive points (>30d ago) score from in-memory archive alarms, stops & daily_report
+      // so cold-start backfill never blocks Node's event loop scanning millions of 5-min rows.
+      peerMap = new Map();
     }
-
-    const dayParams = [];
-    for (let off = 7; off >= 0; off--) {
-      const dKey = _manilaDateDaysAgo(dayEndMs, off);
-      const list = _getParamsForDate(dKey);
-      for (let i = 0; i < list.length; i++) dayParams.push(list[i]);
-    }
-    const peerMap = inverterHealth.computeFleetPeerMetrics(dayParams, {
-      ratedKwPerNode: ratedKw,
-      now: dayEndMs,
-      imbalanceWindowDays: 7,
-    });
 
     for (const entry of inventory) {
       const inv = entry.inverter;

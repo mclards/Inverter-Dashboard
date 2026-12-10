@@ -390,6 +390,15 @@ async function run() {
       const inv4 = fleet30.inverters.find((i) => i.inverter === 4);
       assert.strictEqual(inv4.future_proofing.configured_stages, 2);
       assert.ok(inv4.future_proofing.lost_capacity_kw > 490);
+
+      // Verify live TTL cache keys stay isolated across 90d vs All History windows
+      const live90 = svc.computeFleetInverterHealth(ctx, { windowDays: 90 });
+      const liveAll = svc.computeFleetInverterHealth(ctx, { windowDays: "all" });
+      assert.strictEqual(live90.all_history, false);
+      assert.strictEqual(live90.window_label, "90 days");
+      assert.strictEqual(liveAll.all_history, true);
+      assert.strictEqual(liveAll.window_label, "All History");
+      svc.invalidateInverterHealthCache(db);
     });
 
     await test("backfillInverterHealthHistory populates historical snapshots and is idempotent", () => {

@@ -589,11 +589,11 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     };
   });
 
-  // Row 2: Total Alarms (>=5s)
+  // Row 2: Total Critical Alarms (solar-window generation-loss alarms >=5s)
   const rAlAll = wsAlarms.getRow(2);
   rAlAll.height = 19;
   const rAlAllLbl = rAlAll.getCell(1);
-  rAlAllLbl.value = "Total Alarms (>=5s)";
+  rAlAllLbl.value = "Total Critical Alarms";
   rAlAllLbl.fill = TOTAL_ROW_FILL;
   rAlAllLbl.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF334155" } };
   rAlAllLbl.alignment = { vertical: "middle", horizontal: "center" };
@@ -608,11 +608,11 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     c.border = THIN_BORDER;
   });
 
-  // Row 3: Total Critical Alarms (inverter-degrading)
+  // Row 3: Hardware-Degrading Alarms (subset that degrades inverter health itself)
   const rAlCrit = wsAlarms.getRow(3);
   rAlCrit.height = 20;
   const rAlCritLbl = rAlCrit.getCell(1);
-  rAlCritLbl.value = "Total Critical Alarms";
+  rAlCritLbl.value = "HW Degrading Alarms";
   rAlCritLbl.fill = TOTAL_ROW_FILL;
   rAlCritLbl.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFB91C1C" } };
   rAlCritLbl.alignment = { vertical: "middle", horizontal: "center" };

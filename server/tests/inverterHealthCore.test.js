@@ -179,7 +179,7 @@ test("Long-window rate normalization (>90d) prevents All History from saturating
 });
 
 test("classifyCriticalAlarms applies 15-min per-bit flap dedup and retains live alarms across cutoff", () => {
-  const t0 = 1_700_000_000_000;
+  const t0 = Date.UTC(2026, 6, 15, 2, 0, 0); // 10:00 Asia/Manila (inside solar window)
   const rows = [
     // Two sustained Overtemp flaps 3 min apart -> 1 episode
     { ts: t0,                  cleared_ts: t0 + 600_000,           alarm_value: 0x0020 },
@@ -197,6 +197,23 @@ test("classifyCriticalAlarms applies 15-min per-bit flap dedup and retains live 
   assert.strictEqual(res.by_bit[11].episodes, 0, "Cleared alarm before cutoff must be excluded");
   assert.strictEqual(res.by_bit[8].live_active, true, "Live uncleared critical alarm must bypass cutoff");
   assert.strictEqual((res.live_critical_mask & 0x0100) !== 0, true);
+});
+
+test("Solar-window gate excludes purely nighttime/pre-dawn alarms while keeping daytime & overlapping faults", () => {
+  const preDawn530 = Date.UTC(2026, 6, 14, 21, 30, 0); // 2026-07-15 05:30 Manila (before 06:00)
+  const night2000  = Date.UTC(2026, 6, 15, 12, 0, 0);  // 2026-07-15 20:00 Manila (after 17:30)
+  const midday1000 = Date.UTC(2026, 6, 15, 2, 0, 0);   // 2026-07-15 10:00 Manila (inside 06:00-17:30)
+  const rows = [
+    { ts: preDawn530, cleared_ts: preDawn530 + 60_000, alarm_value: 0x0100 },         // 05:30-05:31 -> excluded (outside solar window)
+    { ts: night2000,  cleared_ts: night2000 + 60_000,  alarm_value: 0x0080 },         // 20:00-20:01 -> excluded (outside solar window)
+    { ts: preDawn530, cleared_ts: preDawn530 + 90 * 60_000, alarm_value: 0x0800 },    // 05:30-07:00 -> overlaps solar window -> KEPT!
+    { ts: midday1000, cleared_ts: midday1000 + 60_000, alarm_value: 0x0100 },         // 10:00-10:01 -> inside solar window -> KEPT!
+  ];
+  const res = ih.classifyCriticalAlarms(rows);
+  assert.strictEqual(res.skipped_by_reason.outside_solar_window, 2);
+  assert.strictEqual(res.by_bit[11].episodes, 1, "Pre-dawn alarm latched into solar window must be counted");
+  assert.strictEqual(res.by_bit[8].episodes, 1, "Midday solar-window alarm must be counted");
+  assert.strictEqual(res.by_bit[7].episodes, 0, "Nighttime 20:00 alarm must be excluded");
 });
 
 // ── 3. Fleet Peer-Relative Telemetry Analytics ──────────────────────────────

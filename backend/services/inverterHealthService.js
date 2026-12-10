@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "4c"; // v4c: pure 4-pillar hardware health + 5s/fast-trip alarms + full archive utilization
+const HEALTH_MODEL_VERSION = "4d"; // v4d: pure 4-pillar hardware health + solar-window alarm gate + full archive utilization
 
 const VALID_SUBSYSTEMS = new Set([
   "all",
@@ -1263,12 +1263,17 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       const isLive = r.cleared_ts == null;
       const durSec = isLive ? Infinity : Math.max(0, (Number(r.cleared_ts) - ts) / 1000);
       if (!isLive && durSec < 5) continue; // >= 5 seconds duration rule
+      // Solar-window critical alarms only: alarms outside solar generation hours (06:00-17:30 PHT)
+      // cause zero generation loss; also exclude normal non-fault low irradiance (8000H) & config/wake-up init (2000H/2240H).
+      if (!isLive && !inverterHealth.overlapsSolarWindow(ts, r.cleared_ts)) continue;
+      if ((low16 & ~0xA000) === 0) continue; // pure 8000H / 2000H
+      if ((low16 & 0x2000) !== 0 && (low16 & ~0x2248) === 0) continue; // sunrise wake-up init (2240H)
 
       const dStr = _manilaDateDaysAgo(ts, 0);
       if (dStr < telemetryStartStr || dStr > todayDateStr) continue;
       alarmDateSet.add(dStr);
 
-      // Inverter-degrading hardware alarm check (red font on Alarms History sheet)
+      // Separate alarms that degrade inverter hardware itself (red bold) from generation-loss-only alarms (gray)
       const hwVerdict = inverterHealth.filterHardwareAlarmRow(r, { plantWideBuckets, minDowntimeSec: 5 });
       const degrading = Boolean(hwVerdict.accepted);
 

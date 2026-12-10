@@ -490,10 +490,11 @@ async function run() {
       });
       assert.strictEqual(foundCms, true, "Expected logged CMS entry in CMS History sheet");
 
-      // Sheet 4: Alarms History — verify >=5s chronological richText codes with red bold degrading font
+      // Sheet 4: Alarms History — verify >=5s solar-window richText codes with red bold degrading font
       const alWs = wbFleet.getWorksheet("Alarms History");
       assert.strictEqual(alWs.getCell(1, 1).value, "Ranking");
-      assert.strictEqual(alWs.getCell(3, 1).value, "Total Critical Alarms");
+      assert.strictEqual(alWs.getCell(2, 1).value, "Total Critical Alarms");
+      assert.strictEqual(alWs.getCell(3, 1).value, "HW Degrading Alarms");
       assert.strictEqual(alWs.getCell(4, 1).value, "Date");
       let foundRedDegrading = false;
       alWs.eachRow((row, rNum) => {

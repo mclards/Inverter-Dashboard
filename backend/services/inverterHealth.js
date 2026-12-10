@@ -74,6 +74,38 @@ const WAKEUP_INIT_BITS_MASK = 0x0000;
 const MAX_PLAUSIBLE_ALARM_BITS = 8; // >8 bits simultaneously = comm reset glitch (0xFFFF)
 const DEFAULT_ALARM_FLAP_SPACING_MS = 15 * 60 * 1000; // 15 min per-bit flap dedup
 const PLANT_WIDE_GRID_MIN_INVERTERS = 5; // >=5 distinct inverters in +-60s = external grid event
+const SOLAR_WINDOW_START_MIN = 6 * 60;       // 06:00 Asia/Manila (UTC+8)
+const SOLAR_WINDOW_END_MIN   = 17 * 60 + 30; // 17:30 Asia/Manila (UTC+8)
+const MANILA_OFFSET_MS       = 8 * 3600 * 1000;
+
+/**
+ * Returns true if the alarm interval [startMs, clearedMs] overlaps the plant's
+ * daytime solar generation window (default 06:00–17:30 Asia/Manila), where an
+ * alarm actually causes generation loss. Live alarms (clearedMs == null) always
+ * return true so active faults are never hidden.
+ */
+function overlapsSolarWindow(startMs, clearedMs, opts = {}) {
+  const s = Number(startMs);
+  if (!Number.isFinite(s) || s <= 0) return true;
+  if (clearedMs == null || !Number.isFinite(Number(clearedMs))) return true;
+  const e = Math.max(s, Number(clearedMs));
+  // Any alarm lasting >= 13h spans at least one daytime solar window
+  if ((e - s) >= 13 * 3600 * 1000) return true;
+
+  const startMin = opts.solarStartMin != null ? Number(opts.solarStartMin) : SOLAR_WINDOW_START_MIN;
+  const endMin   = opts.solarEndMin   != null ? Number(opts.solarEndMin)   : SOLAR_WINDOW_END_MIN;
+
+  const sManila = s + MANILA_OFFSET_MS;
+  const eManila = e + MANILA_OFFSET_MS;
+  const startDay0 = Math.floor(sManila / 86_400_000) * 86_400_000;
+  const endDay0   = Math.floor(eManila / 86_400_000) * 86_400_000;
+  for (let day0 = startDay0; day0 <= endDay0; day0 += 86_400_000) {
+    const winStart = day0 + startMin * 60_000;
+    const winEnd   = day0 + endMin   * 60_000;
+    if (eManila >= winStart && sManila <= winEnd) return true;
+  }
+  return false;
+}
 
 const HEALTH_ALARM_CATALOG = Object.freeze([
   Object.freeze({
@@ -363,6 +395,14 @@ function filterHardwareAlarmRow(row, opts = {}) {
     ? Math.max(0, (Number(row.cleared_ts) - ts) / 1000)
     : Infinity;
 
+  // Rule 0: Solar-window gate — alarms occurring strictly at night / outside solar
+  // generation hours (default 06:00–17:30 Manila) cause zero generation loss and are excluded.
+  if (!isLive && ts > 0 && opts.requireSolarWindow !== false) {
+    if (!overlapsSolarWindow(ts, row?.cleared_ts, opts)) {
+      return { accepted: false, criticalBits: 0, skipReason: "outside_solar_window" };
+    }
+  }
+
   // Rule A: Strip grid-coupled AC Protection (bit 8 paired with bit 0 Freq or bit 1 Vac, e.g. 0x0103/0x1103)
   if ((effBits & 0x0100) !== 0 && (low16 & 0x0003) !== 0 && !isLive) {
     effBits &= ~0x0100;
@@ -457,6 +497,7 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
   const skippedByReason = {
     non_critical: 0,
     external_dc_or_control: 0,
+    outside_solar_window: 0,
     glitch: 0,
     grid_coupled_ac: 0,
     manual_stop_isolation: 0,
@@ -1654,7 +1695,10 @@ module.exports = {
   PWR_RED_BIT_HIGH_TEMP,
   PWR_RED_BIT_HIGH_VDC,
   PWR_RED_BIT_MODBUS_APC,
+  SOLAR_WINDOW_START_MIN,
+  SOLAR_WINDOW_END_MIN,
   // Pure functions
+  overlapsSolarWindow,
   buildPlantWideEventBuckets,
   filterHardwareAlarmRow,
   classifyCriticalAlarms,

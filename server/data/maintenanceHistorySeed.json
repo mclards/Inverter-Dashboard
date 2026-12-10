@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_at": "2026-12-09T06:59:57.156Z",
+  "generated_at": "2026-12-10T14:36:13.205Z",
   "uniform_pms_checklist": "Uniform Quarterly PMS Checklist: (1) LOTO Shutdown & Zero-Voltage Check; (2) Air Filter Replacement, Grille Cleaning & Vent Fan / XDFVM-L Voltage Test; (3) Interior Dust & Dampness Cleaning; (4) Noise & Vibration Check; (5) DC/AC/LVRT/Varistor Voltage Readings; (6) IR Thermal Scan & Terminal Torque Verification; (7) Cabinet, Door & Cable Seal Inspection; (8) Stop-Motive Review & Re-energization.",
   "counts": {
     "spare_parts": 94,
@@ -3553,7 +3553,7 @@
       "record_type": "spare_part",
       "inverter": 10,
       "slave": 1,
-      "subsystem": "igbt",
+      "subsystem": "all",
       "part_code": "INV-PB",
       "qty": 1,
       "action_type": "Installed New Power Block (INV-PB ×1)",
@@ -3561,7 +3561,7 @@
       "performed_by": "Clariden D. Montaño (Inverter Engineer)",
       "performed_at_date": "2026-05-12",
       "performed_at_ms": 1778551200000,
-      "reset_baseline": 0
+      "reset_baseline": 1
     },
     {
       "source_key": "spare:r78:2026-05-15:inv14:INV-GFCI-10A",
@@ -4543,7 +4543,7 @@
       "record_type": "spare_part",
       "inverter": 9,
       "slave": 3,
-      "subsystem": "igbt",
+      "subsystem": "all",
       "part_code": "INV-PB",
       "qty": 1,
       "action_type": "Installed New Power Block (INV-PB ×1)",
@@ -4551,14 +4551,14 @@
       "performed_by": "Clariden D. Montaño (Inverter Engineer)",
       "performed_at_date": "2026-11-11",
       "performed_at_ms": 1794362400000,
-      "reset_baseline": 0
+      "reset_baseline": 1
     },
     {
       "source_key": "pb-new:inv14:n3",
       "record_type": "spare_part",
       "inverter": 14,
       "slave": 3,
-      "subsystem": "igbt",
+      "subsystem": "all",
       "part_code": "INV-PB",
       "qty": 1,
       "action_type": "Installed New Power Block (INV-PB ×1)",
@@ -4566,14 +4566,14 @@
       "performed_by": "Clariden D. Montaño (Inverter Engineer)",
       "performed_at_date": "2026-11-11",
       "performed_at_ms": 1794362400000,
-      "reset_baseline": 0
+      "reset_baseline": 1
     },
     {
       "source_key": "pb-new:inv14:n4",
       "record_type": "spare_part",
       "inverter": 14,
       "slave": 4,
-      "subsystem": "igbt",
+      "subsystem": "all",
       "part_code": "INV-PB",
       "qty": 1,
       "action_type": "Installed New Power Block (INV-PB ×1)",
@@ -4581,7 +4581,7 @@
       "performed_by": "Clariden D. Montaño (Inverter Engineer)",
       "performed_at_date": "2026-11-11",
       "performed_at_ms": 1794362400000,
-      "reset_baseline": 0
+      "reset_baseline": 1
     },
     {
       "source_key": "pms:2026-Q4:inv24",

@@ -21219,6 +21219,295 @@ body.mode-transition-active {
   flex: 0 0 16px !important;
   margin: 0 !important;
 }
+.ihp-maint-mode-bar {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+.ihp-maint-mode-btn {
+  flex: 1;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text2);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.ihp-maint-mode-btn.active {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent);
+  border-color: var(--accent, #3b82f6);
+  color: var(--text1);
+}
+.ihp-maint-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ihp-maint-del-btn {
+  background: transparent;
+  border: none;
+  color: var(--text3);
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 13px;
+  line-height: 1;
+}
+.ihp-maint-del-btn:hover {
+  color: var(--red, #ef4444);
+  background: color-mix(in srgb, var(--red, #ef4444) 14%, transparent);
+}
+
+/* ─── Fleet PMS & CMS Workbench ────────────────────────────────────────────── */
+.pmscms-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pmscms-card {
+  background: var(--card-bg, var(--bg2));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+.pmscms-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.pmscms-seg {
+  display: inline-flex;
+  gap: 4px;
+  background: color-mix(in srgb, var(--bg1) 60%, transparent);
+  padding: 3px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+.pmscms-seg-btn {
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.pmscms-seg-btn.active {
+  background: var(--accent, #3b82f6);
+  color: #fff;
+}
+.pmscms-edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--orange, #f59e0b) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--orange, #f59e0b) 45%, transparent);
+  font-size: 12px;
+  color: var(--text1);
+}
+.pmscms-form-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 10px;
+  margin-bottom: 8px;
+}
+.pmscms-form-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.pmscms-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pmscms-field.span-2 {
+  grid-column: span 2;
+}
+.pmscms-field > label:not(.chk-inline) {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text3);
+}
+.pmscms-field .inp,
+.pmscms-field .sel {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 12px;
+  padding: 6px 8px;
+}
+.pmscms-inv-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  color: var(--text2);
+}
+.pmscms-inv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.pmscms-inv-chip {
+  min-width: 40px;
+  padding: 4px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+.pmscms-inv-chip:hover {
+  border-color: var(--accent, #3b82f6);
+  color: var(--text1);
+}
+.pmscms-inv-chip.selected {
+  background: color-mix(in srgb, var(--green, #10b981) 20%, transparent);
+  border-color: var(--green, #10b981);
+  color: var(--text1);
+}
+.pmscms-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+.pmscms-form-footer label.chk-inline {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 10px !important;
+  width: auto !important;
+  font-size: 12px;
+  color: var(--text2);
+  cursor: pointer;
+}
+.pmscms-form-footer label.chk-inline input[type="checkbox"] {
+  width: 16px !important;
+  height: 16px !important;
+  flex: 0 0 16px !important;
+  margin: 0 !important;
+}
+.pmscms-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.pmscms-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pmscms-filters .inp {
+  min-width: 190px;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+.pmscms-filters .sel {
+  font-size: 12px;
+  padding: 5px 8px;
+}
+.pmscms-table-wrap {
+  overflow-x: auto;
+  max-height: 460px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.pmscms-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.pmscms-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg2);
+  color: var(--text3);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.pmscms-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+  vertical-align: top;
+  color: var(--text1);
+}
+.pmscms-table tbody tr:hover {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 6%, transparent);
+}
+.pmscms-act-btns {
+  display: inline-flex;
+  gap: 4px;
+  white-space: nowrap;
+}
+.pmscms-icon-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text2);
+  padding: 2px 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.pmscms-icon-btn:hover {
+  border-color: var(--accent, #3b82f6);
+  color: var(--text1);
+}
+.pmscms-icon-btn.del:hover {
+  border-color: var(--red, #ef4444);
+  color: var(--red, #ef4444);
+}
+.pmscms-matrix-cell {
+  text-align: center !important;
+  cursor: pointer;
+  white-space: nowrap;
+  font-size: 11px;
+  transition: background 0.12s ease;
+}
+.pmscms-matrix-cell.done {
+  background: color-mix(in srgb, var(--green, #10b981) 16%, transparent);
+  color: var(--green, #10b981);
+  font-weight: 600;
+}
+.pmscms-matrix-cell.empty {
+  color: var(--text3);
+  opacity: 0.65;
+}
+.pmscms-matrix-cell.empty:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent, #3b82f6) 14%, transparent);
+  color: var(--text1);
+}
 
 /* Subtle Whole-Inverter Degradation Pill on Main Inverters Cards */
 .inv-card-health-pill {
@@ -28523,6 +28812,16 @@ table.fcal-settings-table .fcal-set-readonly {
   }
   #page-igbt-health .ihp-maint-row {
     grid-template-columns: 1fr !important;
+  }
+  #page-igbt-health .pmscms-form-grid,
+  #page-igbt-health .pmscms-form-grid.cols-3 {
+    grid-template-columns: 1fr !important;
+  }
+  #page-igbt-health .pmscms-field.span-2 {
+    grid-column: span 1 !important;
+  }
+  #page-igbt-health .pmscms-form-footer label.chk-inline {
+    width: 100% !important;
   }
 
 }

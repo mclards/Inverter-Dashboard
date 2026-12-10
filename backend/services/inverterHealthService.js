@@ -32,10 +32,10 @@ const serialNumber = require("./serialNumber");
 const DEFAULT_WINDOW_DAYS = 90;
 const PEER_WINDOW_DAYS = 14;
 const CONEX_WINDOW_DAYS = 30;
-const SNAPSHOT_RETAIN_DAYS = 365;
-const BACKFILL_MAX_DAYS = 180;
+const SNAPSHOT_RETAIN_DAYS = 730;
+const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "3"; // v3: field-inspection & long-downtime (>=5m) critical alarms only
+const HEALTH_MODEL_VERSION = "4b"; // v4b: pure 4-pillar hardware health + full archive-shard utilization
 
 const VALID_SUBSYSTEMS = new Set([
   "all",
@@ -1048,8 +1048,13 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       excluded_non_critical_bits: [
         { bit: 0, hex: "0x0001", label: "Frequency Alarm (External Grid)" },
         { bit: 1, hex: "0x0002", label: "Voltage Alarm (External Grid)" },
+        { bit: 3, hex: "0x0008", label: "DSP Watchdog Reset (Control/Comms Info)" },
+        { bit: 6, hex: "0x0040", label: "ADC / Sync Error (Control/Comms Info; 0x0240 precursor still scored)" },
+        { bit: 9, hex: "0x0200", label: "DC Protection Fault (External DC Field Info)" },
+        { bit: 10, hex: "0x0400", label: "Insulation / Ground Fault (External DC Field Info)" },
         { bit: 12, hex: "0x1000", label: "Manual Shutdown (Info)" },
         { bit: 13, hex: "0x2000", label: "Configuration Change (Info)" },
+        { bit: 14, hex: "0x4000", label: "DC Overvoltage >1000 Vdc (External PV String Voc)" },
         { bit: 15, hex: "0x8000", label: "DC Undervoltage / Low Power (Irradiance)" },
       ],
     },
@@ -1095,18 +1100,312 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       ...e,
     }));
 
-    // Build all-time day-by-day Daily Health Matrix (Inverter 1..27 × Dates from earliest history)
+    // ── 1. All-Time Archive-Aware Telemetry Horizon + Maintenance Logs ──
     const todayDateStr = _manilaDateDaysAgo(now, 0);
-    const startDateStr = win.allHistory
-      ? (historyCoverage.earliest_date || historyCoverage.earliest_daily_report || _manilaDateDaysAgo(now, 90))
-      : _manilaDateDaysAgo(now, Math.max(0, win.windowDays - 1));
+    let archiveActivityRows = [];
+    if (typeof ctx.queryDailyEnergyActivityArchiveAware === "function") {
+      try {
+        archiveActivityRows = ctx.queryDailyEnergyActivityArchiveAware(cutoffMs, now) || [];
+      } catch (_) {
+        archiveActivityRows = [];
+      }
+    } else {
+      archiveActivityRows = _safeAll(db, `
+        SELECT strftime('%Y-%m-%d', (ts / 1000) + 28800, 'unixepoch') AS date,
+               inverter,
+               SUM(kwh_inc) AS kwh,
+               COUNT(*) AS energy_buckets
+          FROM energy_5min
+         WHERE ts BETWEEN ? AND ?
+         GROUP BY date, inverter
+      `, [cutoffMs, now]);
+    }
 
+    const earliestCandidates = [
+      historyCoverage.earliest_daily_report,
+      historyCoverage.earliest_param_5min,
+    ];
+    if (archiveActivityRows.length > 0 && archiveActivityRows[0]?.date) {
+      earliestCandidates.push(archiveActivityRows[0].date);
+    }
+    for (const r of alarmRowsAll) {
+      const ts = Number(r?.ts || 0);
+      if (ts > 0) {
+        earliestCandidates.push(_manilaDateDaysAgo(ts, 0));
+        break;
+      }
+    }
+    if (allCriticalStopEvents.length > 0) {
+      let minStopTs = Infinity;
+      for (const s of allCriticalStopEvents) {
+        const ts = Number(s?.read_at_ms || 0);
+        if (ts > 0 && ts < minStopTs) minStopTs = ts;
+      }
+      if (Number.isFinite(minStopTs)) earliestCandidates.push(_manilaDateDaysAgo(minStopTs, 0));
+    }
+    const validEarliest = earliestCandidates.filter((d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+    const telemetryStartStr = win.allHistory
+      ? (validEarliest[0] || _manilaDateDaysAgo(now, 90))
+      : _manilaDateDaysAgo(now, Math.max(0, win.windowDays - 1));
+    const allMaintLogs = listMaintenanceLogs(db, null, 2500);
+
+    // Sheet 2: PMS History (YYYY-QX / YYYY-AS / YYYY-US rows × Inv #1..#27)
+    const pmsByPeriod = new Map();
+    const pmsYears = new Set();
+    for (const m of allMaintLogs) {
+      if (m.record_type !== "pms") continue;
+      const dStr = _manilaDateDaysAgo(Number(m.performed_at_ms), 0);
+      const pc = String(m.part_code || "").trim();
+      const act = String(m.action_type || "").trim();
+      let period = "";
+      const mPc = /^PMS-(\d{4}-(?:Q[1-4]|AS|US))$/i.exec(pc);
+      const mAct = /(\d{4}-(?:Q[1-4]|AS|US))/i.exec(act);
+      if (mPc) period = mPc[1].toUpperCase();
+      else if (mAct) period = mAct[1].toUpperCase();
+      else {
+        const y = Number(dStr.slice(0, 4)) || 2026;
+        const mo = Number(dStr.slice(5, 7)) || 1;
+        const q = Math.min(4, Math.max(1, Math.ceil(mo / 3)));
+        period = `${y}-Q${q}`;
+      }
+      const yr = Number(period.slice(0, 4));
+      if (Number.isFinite(yr)) pmsYears.add(yr);
+      let rowObj = pmsByPeriod.get(period);
+      if (!rowObj) { rowObj = {}; pmsByPeriod.set(period, rowObj); }
+      rowObj[Number(m.inverter)] = dStr;
+    }
+    const curManilaYear = Number(todayDateStr.slice(0, 4)) || new Date().getUTCFullYear();
+    if (pmsYears.size === 0 || !pmsYears.has(curManilaYear)) {
+      pmsYears.add(curManilaYear);
+    }
+    const sortedPmsYears = [...pmsYears].sort((a, b) => a - b);
+    const pmsRows = [];
+    for (const yr of sortedPmsYears) {
+      for (const suffix of ["Q1", "Q2", "Q3", "Q4", "AS", "US"]) {
+        const key = `${yr}-${suffix}`;
+        pmsRows.push({ period: key, datesByInv: pmsByPeriod.get(key) || {} });
+      }
+    }
+
+    // Sheet 3: CMS History (Corrective Maintenance / Spare Parts / PB replacements)
+    const cmsByDateInv = new Map();
+    const cmsDateSet = new Set();
+    const _cleanCmsLine = (m) => {
+      const stage = m.slave ? ` [Node ${m.slave}]` : "";
+      let extra = "";
+      const notes = String(m.notes || "").trim();
+      if (notes) {
+        const remMatch = /Remarks:\s*(.+)$/i.exec(notes);
+        if (remMatch) extra = ` — ${remMatch[1].trim()}`;
+        else if (!/^Part:/i.test(notes)) extra = ` — ${notes}`;
+        else if (/Confirmed very new Power Block/i.test(notes)) extra = " — New Power Block";
+      }
+      return `- ${String(m.action_type || "").trim()}${stage}${extra}`;
+    };
+    // Chronological order (oldest first)
+    const cmsSorted = [...allMaintLogs]
+      .filter((m) => m.record_type !== "pms")
+      .sort((a, b) => Number(a.performed_at_ms) - Number(b.performed_at_ms) || Number(a.id) - Number(b.id));
+    for (const m of cmsSorted) {
+      const dStr = _manilaDateDaysAgo(Number(m.performed_at_ms), 0);
+      if (!win.allHistory && dStr < telemetryStartStr) continue;
+      if (dStr > todayDateStr) continue;
+      cmsDateSet.add(dStr);
+      const k = `${dStr}|${Number(m.inverter)}`;
+      let lines = cmsByDateInv.get(k);
+      if (!lines) { lines = []; cmsByDateInv.set(k, lines); }
+      lines.push(_cleanCmsLine(m));
+    }
+    const cmsDates = [...cmsDateSet].sort();
+    const cmsCells = {};
+    for (const dStr of cmsDates) {
+      const dayObj = {};
+      for (const entry of inventory) {
+        const lines = cmsByDateInv.get(`${dStr}|${entry.inverter}`);
+        if (lines && lines.length) dayObj[entry.inverter] = lines.join("\n");
+      }
+      cmsCells[dStr] = dayObj;
+    }
+
+    // ── 2. Sheet 4: Alarms History (>= 5s chronological codes, red font for degrading hardware) ──
+    const _pop16 = (v) => {
+      let x = (Number(v) | 0) & 0xFFFF;
+      x = x - ((x >> 1) & 0x5555);
+      x = (x & 0x3333) + ((x >> 2) & 0x3333);
+      x = (x + (x >> 4)) & 0x0F0F;
+      return ((x * 0x0101) >> 8) & 0xFF;
+    };
+    const alarmsByDateInv = new Map();
+    const alarmDateSet = new Set();
+    const alarmTotalByInv = {};
+    const alarmCriticalByInv = {};
+    for (const entry of inventory) {
+      alarmTotalByInv[entry.inverter] = 0;
+      alarmCriticalByInv[entry.inverter] = 0;
+    }
+    const sortedAlarmsAsc = [...alarmRowsAll].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+    for (const r of sortedAlarmsAsc) {
+      const inv = Number(r.inverter || 0);
+      if (inv < 1 || inv > inventory.length) continue;
+      const rawVal = Number(r.alarm_value);
+      if (!Number.isFinite(rawVal) || rawVal === 0) continue;
+      const low16 = rawVal & 0xFFFF;
+      if (_pop16(low16) > 8) continue; // skip comm reset glitches (0xFFFF)
+      const ts = Number(r.ts || 0);
+      if (ts < cutoffMs || ts <= 0) continue;
+      const isLive = r.cleared_ts == null;
+      const durSec = isLive ? Infinity : Math.max(0, (Number(r.cleared_ts) - ts) / 1000);
+      if (!isLive && durSec < 5) continue; // >= 5 seconds duration rule
+
+      const dStr = _manilaDateDaysAgo(ts, 0);
+      if (dStr < telemetryStartStr || dStr > todayDateStr) continue;
+      alarmDateSet.add(dStr);
+
+      // Inverter-degrading hardware alarm check (red font on Alarms History sheet)
+      const hwVerdict = inverterHealth.filterHardwareAlarmRow(r, { plantWideBuckets, minDowntimeSec: 5 });
+      const isIgbtPrecursor = ((low16 & 0x0240) === 0x0240 && (low16 & 0x2000) === 0) || (low16 & 0x0210) === 0x0210;
+      const degrading = Boolean(hwVerdict.accepted || isIgbtPrecursor);
+
+      const hexCode = low16.toString(16).toUpperCase().padStart(4, "0") + "H";
+      const k = `${dStr}|${inv}`;
+      let list = alarmsByDateInv.get(k);
+      if (!list) { list = []; alarmsByDateInv.set(k, list); }
+      list.push({ hex: hexCode, unit: Number(r.unit || 0), degrading });
+      alarmTotalByInv[inv] = (alarmTotalByInv[inv] || 0) + 1;
+      if (degrading) alarmCriticalByInv[inv] = (alarmCriticalByInv[inv] || 0) + 1;
+    }
+
+    // Alarm ranking: Rank 1 = MOST alarm occurrences -> Rank 27 = least
+    const alarmRankOrder = [...inventory]
+      .map((e) => e.inverter)
+      .sort((a, b) => (alarmTotalByInv[b] || 0) - (alarmTotalByInv[a] || 0) || (alarmCriticalByInv[b] || 0) - (alarmCriticalByInv[a] || 0) || a - b);
+    const alarmRankByInv = {};
+    alarmRankOrder.forEach((inv, idx) => { alarmRankByInv[inv] = idx + 1; });
+
+    // ── 3. Sheet 5: Whole-Inverter Downtime (all configured stages stopped by alarms during solar hours) ──
+    const _manilaSolarWindowUtc = (dateStr) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+      if (!m) return null;
+      const y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3]);
+      // 06:00 Manila = 22:00 prev UTC; 17:30 Manila = 09:30 UTC
+      const startUtc = Date.UTC(y, mo, d, 6 - 8, 0, 0, 0);
+      const endUtc = Math.min(now, Date.UTC(y, mo, d, 17 - 8, 30, 0, 0));
+      return endUtc > startUtc ? [startUtc, endUtc] : null;
+    };
+    const _mergeIntervals = (arr) => {
+      if (!arr || arr.length <= 1) return arr || [];
+      arr.sort((a, b) => a[0] - b[0]);
+      const out = [arr[0].slice()];
+      for (let i = 1; i < arr.length; i++) {
+        const last = out[out.length - 1];
+        if (arr[i][0] <= last[1]) last[1] = Math.max(last[1], arr[i][1]);
+        else out.push(arr[i].slice());
+      }
+      return out;
+    };
+
+    const invCfgSlavesMap = new Map(inventory.map((e) => [e.inverter, new Set(e.configured_slaves)]));
+    // stageIntervalsByInvDate: `${inv}|${dStr}` -> Map<slave, Array<[start, end]>>
+    const stageIntervalsByInvDate = new Map();
+    const dtDateSet = new Set();
+
+    for (const r of sortedAlarmsAsc) {
+      const inv = Number(r.inverter || 0);
+      const cfgSet = invCfgSlavesMap.get(inv);
+      if (!cfgSet || cfgSet.size === 0) continue;
+      const unit = Number(r.unit || 0);
+      if (!cfgSet.has(unit)) continue;
+      const low16 = Number(r.alarm_value) & 0xFFFF;
+      if (low16 === 0 || _pop16(low16) > 8) continue;
+      // Exclude pure 0x8000 (low irradiance/night sleep); include 1000H manual stop & all fault alarms
+      if ((low16 & ~0x8000) === 0) continue;
+
+      const sMs = Math.max(cutoffMs, Number(r.ts || 0));
+      const eMs = r.cleared_ts != null ? Number(r.cleared_ts) : now;
+      if (eMs <= sMs) continue;
+
+      const startDay = _manilaDateDaysAgo(sMs, 0);
+      const endDay = _manilaDateDaysAgo(Math.min(eMs, now), 0);
+      // Cap multi-day span iteration safely
+      let curDate = startDay < telemetryStartStr ? telemetryStartStr : startDay;
+      const maxDate = endDay > todayDateStr ? todayDateStr : endDay;
+      let guard = 0;
+      while (curDate <= maxDate && guard++ < 400) {
+        const winUtc = _manilaSolarWindowUtc(curDate);
+        if (winUtc) {
+          const cs = Math.max(sMs, winUtc[0]);
+          const ce = Math.min(eMs, winUtc[1]);
+          if (ce > cs) {
+            const key = `${inv}|${curDate}`;
+            let bySlave = stageIntervalsByInvDate.get(key);
+            if (!bySlave) { bySlave = new Map(); stageIntervalsByInvDate.set(key, bySlave); }
+            let list = bySlave.get(unit);
+            if (!list) { list = []; bySlave.set(unit, list); }
+            list.push([cs, ce]);
+            dtDateSet.add(curDate);
+          }
+        }
+        // Advance curDate by +1 day
+        const nextUtc = Date.parse(`${curDate}T00:00:00Z`) + 86_400_000;
+        curDate = new Date(nextUtc).toISOString().slice(0, 10);
+      }
+    }
+
+    const downtimeByDateInv = {};
+    const totalDowntimeMinByInv = {};
+    for (const entry of inventory) totalDowntimeMinByInv[entry.inverter] = 0;
+
+    for (const [key, bySlave] of stageIntervalsByInvDate.entries()) {
+      const [invStr, dStr] = key.split("|");
+      const inv = Number(invStr);
+      const cfgSet = invCfgSlavesMap.get(inv);
+      const needed = cfgSet ? cfgSet.size : 0;
+      if (needed === 0 || bySlave.size < needed) continue;
+
+      // Sweep-line across all K configured stages: count intervals where active === K
+      const events = [];
+      for (const sl of cfgSet) {
+        const merged = _mergeIntervals(bySlave.get(sl));
+        if (!merged.length) { events.length = 0; break; }
+        for (const [a, b] of merged) {
+          events.push([a, 1], [b, -1]);
+        }
+      }
+      if (!events.length) continue;
+      events.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
+
+      let active = 0;
+      let prevTs = null;
+      let wholeInvMs = 0;
+      for (const [t, delta] of events) {
+        if (active === needed && prevTs != null && t > prevTs) {
+          wholeInvMs += (t - prevTs);
+        }
+        active += delta;
+        prevTs = t;
+      }
+      const mins = Math.round((wholeInvMs / 60000) * 100) / 100;
+      if (mins > 0) {
+        if (!downtimeByDateInv[dStr]) downtimeByDateInv[dStr] = {};
+        downtimeByDateInv[dStr][inv] = mins;
+        totalDowntimeMinByInv[inv] = Math.round(((totalDowntimeMinByInv[inv] || 0) + mins) * 100) / 100;
+      }
+    }
+
+    // Downtime ranking: Rank 1 = MOST downtime minutes -> Rank 27 = least
+    const dtRankOrder = [...inventory]
+      .map((e) => e.inverter)
+      .sort((a, b) => (totalDowntimeMinByInv[b] || 0) - (totalDowntimeMinByInv[a] || 0) || a - b);
+    const dtRankByInv = {};
+    dtRankOrder.forEach((inv, idx) => { dtRankByInv[inv] = idx + 1; });
+
+    // ── 4. Sheet 1: Daily Health Summary Matrix (continuous telemetry dates × Inv #1..#27) ──
     const drRows = _safeAll(db, `
       SELECT date, inverter, availability_pct, expected_nodes
         FROM daily_report
        WHERE date >= ? AND date <= ?
        ORDER BY date ASC
-    `, [startDateStr, todayDateStr]);
+    `, [telemetryStartStr, todayDateStr]);
 
     const snapRows = _safeAll(db, `
       SELECT timestamp_ms, inverter, health_pct, tier
@@ -1115,28 +1414,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
        ORDER BY timestamp_ms ASC
     `, [cutoffMs, now]);
 
-    const allMaintLogs = listMaintenanceLogs(db, null, 2000);
-    const maintDays = new Map();
     const dateSet = new Set();
-
-    for (const m of allMaintLogs) {
-      const dStr = _manilaDateDaysAgo(Number(m.performed_at_ms), 0);
-      if (dStr < startDateStr || dStr > todayDateStr) continue;
-      dateSet.add(dStr);
-      const k = `${Number(m.inverter)}|${dStr}`;
-      const cur = maintDays.get(k) || { hasPms: false, hasSpare: false, hasNewPb: false, hasMaint: false };
-      if (m.record_type === "pms") cur.hasPms = true;
-      else if (m.record_type === "spare_part") {
-        cur.hasSpare = true;
-        if (String(m.part_code || "").toUpperCase() === "INV-PB" || /power\s*block/i.test(String(m.action_type || ""))) {
-          cur.hasNewPb = true;
-        }
-      } else {
-        cur.hasMaint = true;
-      }
-      maintDays.set(k, cur);
-    }
-
     const drByInvDate = new Map();
     for (const r of drRows) {
       dateSet.add(r.date);
@@ -1146,10 +1424,23 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       });
     }
 
+    // Merge hot + monthly archive shard daily energy/readings activity (fills gaps & pre-daily_report months)
+    const actByInvDate = new Map();
+    for (const a of archiveActivityRows) {
+      if (!a || !a.date || a.date < telemetryStartStr || a.date > todayDateStr) continue;
+      dateSet.add(a.date);
+      actByInvDate.set(`${Number(a.inverter)}|${a.date}`, {
+        kwh: Number(a.kwh || 0),
+        energy_buckets: Number(a.energy_buckets || 0),
+        active_units: Number(a.active_units || 0),
+        reading_rows: Number(a.reading_rows || 0),
+      });
+    }
+
     const snapByInvDate = new Map();
     for (const r of snapRows) {
       const dStr = _manilaDateDaysAgo(Number(r.timestamp_ms), 0);
-      if (dStr >= startDateStr && dStr <= todayDateStr) {
+      if (dStr >= telemetryStartStr && dStr <= todayDateStr) {
         dateSet.add(dStr);
         snapByInvDate.set(`${Number(r.inverter)}|${dStr}`, {
           health_pct: r.health_pct != null ? Number(r.health_pct) : null,
@@ -1157,13 +1448,14 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         });
       }
     }
+    for (const dStr of alarmDateSet) dateSet.add(dStr);
+    for (const dStr of dtDateSet) dateSet.add(dStr);
     dateSet.add(todayDateStr);
 
-    // Index long-downtime critical alarms & critical stops by (inv|date)
+    // Index long-downtime hardware critical alarms & critical stops by (inv|date)
     const alarmDays = new Map();
     for (const a of exportAlarms) {
       const dStr = _manilaDateDaysAgo(a.ts, 0);
-      if (dStr >= startDateStr && dStr <= todayDateStr) dateSet.add(dStr);
       const k = `${a.inverter}|${dStr}`;
       const cur = alarmDays.get(k) || { count: 0, maxDurS: 0, hasSevere: false };
       cur.count++;
@@ -1175,11 +1467,10 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     for (const s of exportStops) {
       if (!s.inverter) continue;
       const dStr = _manilaDateDaysAgo(s.read_at_ms, 0);
-      if (dStr >= startDateStr && dStr <= todayDateStr) dateSet.add(dStr);
       const k = `${s.inverter}|${dStr}`;
       const cur = stopDays.get(k) || { count: 0, severe: false };
       cur.count++;
-      if ([5, 13, 14, 20, 28, 29, 30].includes(Number(s.motive_code))) cur.severe = true;
+      if ([13, 14, 28, 29, 30].includes(Number(s.motive_code))) cur.severe = true;
       stopDays.set(k, cur);
     }
 
@@ -1187,15 +1478,6 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     const liveByInv = new Map(inverters.map((i) => [i.inverter, i]));
     const matrixCells = {};
     const _dateDiffDays = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
-    const _maintTagFor = (m) => {
-      if (!m) return "";
-      if (m.hasNewPb) return "NEW PB";
-      if (m.hasPms && m.hasSpare) return "PMS+PART";
-      if (m.hasSpare) return "PART";
-      if (m.hasPms) return "PMS";
-      if (m.hasMaint) return "MAINT";
-      return "";
-    };
 
     for (const entry of inventory) {
       const inv = entry.inverter;
@@ -1204,53 +1486,55 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       let lastSnap = null;
       for (const dStr of sortedDates) {
         const key = `${inv}|${dStr}`;
-        const mInfo = maintDays.get(key) || null;
-        const maintTag = _maintTagFor(mInfo);
-
         if (dStr === todayDateStr) {
           const live = liveByInv.get(inv);
           if (live) {
-            invCells[dStr] = { tier: live.tier || "offline", health_pct: live.health_pct, maint_tag: maintTag || undefined };
+            invCells[dStr] = { tier: live.tier || "offline", health_pct: live.health_pct };
             continue;
           }
         }
         const snap = snapByInvDate.get(key);
         const dr = drByInvDate.get(key);
+        const act = actByInvDate.get(key);
         const al = alarmDays.get(key);
         const st = stopDays.get(key);
+        const dtMin = downtimeByDateInv[dStr]?.[inv] || 0;
 
-        // Pre-telemetry maintenance/PMS/spare date (e.g. 2025 before daily_report existed)
-        if (!dr && !snap && !al && !st) {
-          if (mInfo) {
-            invCells[dStr] = {
-              tier: (mInfo.hasNewPb || mInfo.hasSpare) ? "spare" : "pms",
-              health_pct: null,
-              maint_tag: maintTag,
-            };
-          }
-          continue;
-        }
+        if (!dr && !act && !snap && !al && !st && dtMin <= 0) continue;
 
         if (cfgStages === 0 || (dr && dr.expected === 0)) {
-          invCells[dStr] = { tier: "offline", health_pct: 0, maint_tag: maintTag || undefined };
+          invCells[dStr] = { tier: "offline", health_pct: 0 };
           continue;
         }
         if (snap) {
           lastSnap = { ...snap, dateStr: dStr };
           let tier = snap.tier;
           let hp = snap.health_pct;
-          if (al?.hasSevere) {
+          if (al?.hasSevere || dtMin >= 120) {
             tier = "eol";
             hp = Math.min(hp ?? 20, 20);
+          } else if (dtMin >= 30 && hp != null) {
+            hp = Math.min(hp, 49);
+            tier = inverterHealth.tierForRisk(100 - hp);
           }
-          invCells[dStr] = { tier, health_pct: hp, maint_tag: maintTag || undefined };
+          invCells[dStr] = { tier, health_pct: hp };
           continue;
         }
 
-        const avail = dr?.avail ?? 100;
+        let avail = dr?.avail ?? null;
+        if (avail == null && act) {
+          if (act.kwh > 0 || act.reading_rows > 0) {
+            avail = act.active_units > 0 && cfgStages > 0
+              ? Math.min(100, (act.active_units / cfgStages) * 100)
+              : 100;
+          } else {
+            avail = 0;
+          }
+        }
+        if (avail == null) avail = 100;
         let risk = 0;
         if (avail <= 0) {
-          invCells[dStr] = { tier: "offline", health_pct: 0, maint_tag: maintTag || undefined };
+          invCells[dStr] = { tier: "offline", health_pct: 0 };
           continue;
         }
         if (avail < 50) risk = Math.max(risk, 80);
@@ -1260,21 +1544,52 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         if (cfgStages <= 2) risk = Math.max(risk, 50);
         else if (cfgStages === 3) risk = Math.max(risk, 28);
 
-        if (al) {
-          risk = Math.max(risk, al.hasSevere ? 82 : 58);
-        }
-        if (st) {
-          risk = Math.max(risk, st.severe ? 78 : 52);
-        }
-        // Carry forward recent weekly snapshot baseline across intra-week days (eliminates false 100% green stripes)
+        if (dtMin >= 120) risk = Math.max(risk, 80);
+        else if (dtMin >= 30) risk = Math.max(risk, 55);
+        else if (dtMin >= 5) risk = Math.max(risk, 28);
+
+        if (al) risk = Math.max(risk, al.hasSevere ? 82 : 58);
+        if (st) risk = Math.max(risk, st.severe ? 78 : 52);
+
         if (lastSnap && lastSnap.health_pct != null && _dateDiffDays(lastSnap.dateStr, dStr) <= 8) {
           const snapRisk = Math.max(0, Math.min(100, 100 - Number(lastSnap.health_pct)));
           risk = Math.max(risk, snapRisk);
         }
         const tier = inverterHealth.tierForRisk(risk);
-        invCells[dStr] = { tier, health_pct: Math.round((100 - risk) * 10) / 10, maint_tag: maintTag || undefined };
+        invCells[dStr] = { tier, health_pct: Math.round((100 - risk) * 10) / 10 };
       }
       matrixCells[inv] = invCells;
+    }
+
+    // Health Summary Ranking: Rank 1 = HEALTHIEST -> Rank 27 = needs most attention
+    const healthRankOrder = [...inverters].sort((a, b) => {
+      const aOff = a.tier === "offline" || (a.future_proofing?.configured_stages ?? 0) === 0 ? 1 : 0;
+      const bOff = b.tier === "offline" || (b.future_proofing?.configured_stages ?? 0) === 0 ? 1 : 0;
+      if (aOff !== bOff) return aOff - bOff;
+      const ah = a.health_pct ?? -1;
+      const bh = b.health_pct ?? -1;
+      if (bh !== ah) return bh - ah;
+      const ad = totalDowntimeMinByInv[a.inverter] || 0;
+      const bd = totalDowntimeMinByInv[b.inverter] || 0;
+      if (ad !== bd) return ad - bd;
+      const ac = a.critical_alarms?.total_episodes || 0;
+      const bc = b.critical_alarms?.total_episodes || 0;
+      if (ac !== bc) return ac - bc;
+      return a.inverter - b.inverter;
+    });
+    const healthRankByInv = {};
+    healthRankOrder.forEach((invObj, idx) => { healthRankByInv[invObj.inverter] = idx + 1; });
+
+    // Materialize Alarms History per-date cells cleanly
+    const alarmDates = [...sortedDates];
+    const alarmsCells = {};
+    for (const dStr of alarmDates) {
+      const dayObj = {};
+      for (const entry of inventory) {
+        const list = alarmsByDateInv.get(`${dStr}|${entry.inverter}`);
+        if (list && list.length) dayObj[entry.inverter] = list;
+      }
+      alarmsCells[dStr] = dayObj;
     }
 
     out.export_events = {
@@ -1285,6 +1600,27 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       daily_matrix: {
         dates: sortedDates,
         cells: matrixCells,
+        rank_by_inv: healthRankByInv,
+      },
+      pms_matrix: {
+        rows: pmsRows,
+      },
+      cms_matrix: {
+        dates: cmsDates,
+        cells: cmsCells,
+      },
+      alarms_daily: {
+        dates: alarmDates,
+        cells: alarmsCells,
+        total_by_inv: alarmTotalByInv,
+        critical_by_inv: alarmCriticalByInv,
+        rank_by_inv: alarmRankByInv,
+      },
+      downtime_daily: {
+        dates: sortedDates,
+        cells: downtimeByDateInv,
+        total_min_by_inv: totalDowntimeMinByInv,
+        rank_by_inv: dtRankByInv,
       },
     };
   }
@@ -1395,19 +1731,31 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
   if (!db || !db.open) return { days_backfilled: 0, rows_inserted: 0 };
 
   const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
-  const maxDays = Math.max(7, Math.min(365, Number(opts.maxDays) || BACKFILL_MAX_DAYS));
+  const maxDays = Math.max(7, Math.min(730, Number(opts.maxDays) || BACKFILL_MAX_DAYS));
   const earliestDate = _manilaDateDaysAgo(now, maxDays);
   const yesterdayDate = _manilaDateDaysAgo(now, 1);
 
-  // Discover all historical dates present in daily_report or inverter_5min_param
+  // Discover all historical dates present in hot DB (daily_report, inverter_5min_param)
+  // AND monthly archive shards (energy_5min / readings)
   const reportDates = _safeAll(db, `
     SELECT DISTINCT date AS d FROM daily_report WHERE date >= ? AND date <= ? ORDER BY d ASC
   `, [earliestDate, yesterdayDate]).map((r) => r.d);
   const paramDates = _safeAll(db, `
     SELECT DISTINCT date_local AS d FROM inverter_5min_param WHERE date_local >= ? AND date_local <= ? ORDER BY d ASC
   `, [earliestDate, yesterdayDate]).map((r) => r.d);
+  const archiveDates = [];
+  if (typeof ctx.queryDailyEnergyActivityArchiveAware === "function") {
+    try {
+      const actStartMs = _manilaEndOfDayMs(earliestDate) - 86_400_000;
+      const actEndMs = _manilaEndOfDayMs(yesterdayDate);
+      const actRows = ctx.queryDailyEnergyActivityArchiveAware(Math.max(0, actStartMs), actEndMs) || [];
+      for (const a of actRows) {
+        if (a?.date && a.date >= earliestDate && a.date <= yesterdayDate) archiveDates.push(a.date);
+      }
+    } catch (_) {}
+  }
 
-  const allDates = [...new Set([...reportDates, ...paramDates])].sort();
+  const allDates = [...new Set([...reportDates, ...paramDates, ...archiveDates])].sort();
   if (allDates.length === 0) return { days_backfilled: 0, rows_inserted: 0 };
 
   // One-time model calibration rebuild: if `settings` exists and stored
@@ -1579,15 +1927,15 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
         res.pillars.igbt.risk,
         res.pillars.ac_switchgear.risk,
         res.pillars.cooling.risk,
-        res.pillars.dc_insulation.risk,
-        res.pillars.control_comms.risk,
+        0,
+        0,
         res.pillars.capacity_redundancy.risk,
         res.future_proofing.configured_stages,
         res.critical_alarms.total_episodes,
         res.pillars.cooling.metrics.worst_peer_temp_delta_c,
         res.pillars.cooling.metrics.thermal_derate_min_14d,
-        res.pillars.dc_insulation.metrics.zmin_kohm,
-        res.pillars.dc_insulation.metrics.worst_peer_yield_pct,
+        res.external_diagnostics?.dc_field?.zmin_kohm ?? null,
+        res.external_diagnostics?.dc_field?.worst_peer_yield_pct ?? null,
       ]);
     }
   }
@@ -1703,6 +2051,16 @@ function seedHistoricalMaintenanceData(db, opts = {}) {
   });
 
   runTx(records);
+  // Upgrade confirmed newly-installed Power Block rows (if previously seeded with reset_baseline=0)
+  // so their pre-replacement alarms/stops are excluded and they score fresh from install date.
+  try {
+    db.prepare(`
+      UPDATE inverter_maintenance_log
+         SET subsystem = 'all', reset_baseline = 1
+       WHERE source_key IN ('pb-new:inv10:n1', 'pb-new:inv9:n3', 'pb-new:inv14:n3', 'pb-new:inv14:n4')
+         AND (reset_baseline = 0 OR subsystem != 'all')
+    `).run();
+  } catch (_) {}
   return { ok: true, inserted, skipped, total: records.length };
 }
 
@@ -1762,6 +2120,19 @@ function listMaintenanceLogs(db, inv = null, limit = 150, recordType = null) {
   return rows.map((r) => ({ ...r, record_type: "maintenance", part_code: "", qty: null }));
 }
 
+function _parsePerformedAtMs(payload, fallbackMs = Date.now()) {
+  if (Number.isFinite(Number(payload?.performed_at_ms)) && Number(payload.performed_at_ms) > 0) {
+    return Number(payload.performed_at_ms);
+  }
+  const ds = String(payload?.performed_date || "").trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ds);
+  if (m) {
+    // Store at 12:00 Asia/Manila (04:00 UTC) so date_local stays exact in UTC+8
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 4, 0, 0, 0);
+  }
+  return fallbackMs;
+}
+
 function addMaintenanceLog(db, payload = {}) {
   try { ensureMaintenanceSchema(db); } catch (_) {}
   const inv = Number(payload.inverter);
@@ -1787,9 +2158,7 @@ function addMaintenanceLog(db, payload = {}) {
   const notes = String(payload.notes || "").trim().slice(0, 1500);
   const performedBy = String(payload.performed_by || "OPERATOR").trim().slice(0, 80) || "OPERATOR";
   const now = Date.now();
-  const performedAtMs = Number.isFinite(Number(payload.performed_at_ms)) && Number(payload.performed_at_ms) > 0
-    ? Number(payload.performed_at_ms)
-    : now;
+  const performedAtMs = _parsePerformedAtMs(payload, now);
   const resetBaseline = payload.reset_baseline === false || Number(payload.reset_baseline) === 0 ? 0 : 1;
 
   const hasExtended = _safeAll(db, `PRAGMA table_info(inverter_maintenance_log)`).some((c) => c.name === "record_type");
@@ -1806,6 +2175,72 @@ function addMaintenanceLog(db, payload = {}) {
       `).run(inv, slave, subsystem, actionType, notes, performedBy, performedAtMs, resetBaseline, now);
 
   return _safeGet(db, `SELECT * FROM inverter_maintenance_log WHERE id = ?`, [info.lastInsertRowid]);
+}
+
+function addMaintenanceBatch(db, items = []) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error("At least one maintenance entry is required");
+  }
+  if (items.length > 54) {
+    throw new Error("Batch size cannot exceed 54 entries");
+  }
+  try { ensureMaintenanceSchema(db); } catch (_) {}
+  const created = [];
+  const tx = db.transaction((list) => {
+    for (const item of list) {
+      created.push(addMaintenanceLog(db, item));
+    }
+  });
+  tx(items);
+  return created;
+}
+
+function updateMaintenanceLog(db, id, payload = {}) {
+  try { ensureMaintenanceSchema(db); } catch (_) {}
+  const rowId = Number(id);
+  if (!Number.isFinite(rowId) || rowId <= 0) throw new Error("Invalid maintenance log id");
+  const existing = _safeGet(db, `SELECT * FROM inverter_maintenance_log WHERE id = ?`, [rowId]);
+  if (!existing) return null;
+
+  const inv = payload.inverter != null ? Number(payload.inverter) : Number(existing.inverter);
+  if (!Number.isFinite(inv) || inv < 1 || inv > 99) throw new Error("Invalid inverter number");
+  const slave = payload.slave != null ? Number(payload.slave) : Number(existing.slave || 0);
+  if (!Number.isFinite(slave) || slave < 0 || slave > 4) throw new Error("Invalid node/slave (must be 0 or 1–4)");
+  const subsystem = payload.subsystem != null && VALID_SUBSYSTEMS.has(String(payload.subsystem))
+    ? String(payload.subsystem)
+    : (existing.subsystem || "all");
+  const recordType = payload.record_type != null && VALID_RECORD_TYPES.has(String(payload.record_type))
+    ? String(payload.record_type)
+    : (existing.record_type || "maintenance");
+  const partCode = payload.part_code != null
+    ? String(payload.part_code).trim().slice(0, 80)
+    : String(existing.part_code || "");
+  const qtyNum = payload.qty !== undefined
+    ? (payload.qty != null && payload.qty !== "" && Number.isFinite(Number(payload.qty)) ? Number(payload.qty) : null)
+    : (existing.qty != null ? Number(existing.qty) : null);
+  const actionType = payload.action_type != null
+    ? String(payload.action_type).trim().slice(0, 160)
+    : String(existing.action_type || "");
+  if (!actionType) throw new Error("action_type is required");
+  const notes = payload.notes != null
+    ? String(payload.notes).trim().slice(0, 1500)
+    : String(existing.notes || "");
+  const performedBy = payload.performed_by != null && String(payload.performed_by).trim()
+    ? String(payload.performed_by).trim().slice(0, 80)
+    : String(existing.performed_by || "OPERATOR");
+  const performedAtMs = _parsePerformedAtMs(payload, Number(existing.performed_at_ms || Date.now()));
+  const resetBaseline = payload.reset_baseline !== undefined
+    ? (payload.reset_baseline === false || Number(payload.reset_baseline) === 0 ? 0 : 1)
+    : Number(existing.reset_baseline ? 1 : 0);
+
+  db.prepare(`
+    UPDATE inverter_maintenance_log
+       SET inverter = ?, slave = ?, subsystem = ?, record_type = ?, part_code = ?, qty = ?,
+           action_type = ?, notes = ?, performed_by = ?, performed_at_ms = ?, reset_baseline = ?
+     WHERE id = ?
+  `).run(inv, slave, subsystem, recordType, partCode, qtyNum, actionType, notes, performedBy, performedAtMs, resetBaseline, rowId);
+
+  return _safeGet(db, `SELECT * FROM inverter_maintenance_log WHERE id = ?`, [rowId]);
 }
 
 function deleteMaintenanceLog(db, id) {
@@ -1840,15 +2275,15 @@ function captureInverterHealthSnapshots(ctx, nowMs = Date.now()) {
         inv.pillars.igbt.risk,
         inv.pillars.ac_switchgear.risk,
         inv.pillars.cooling.risk,
-        inv.pillars.dc_insulation.risk,
-        inv.pillars.control_comms.risk,
+        0,
+        0,
         inv.pillars.capacity_redundancy.risk,
         inv.future_proofing.configured_stages,
         inv.critical_alarms.total_episodes,
         inv.pillars.cooling.metrics.worst_peer_temp_delta_c,
         inv.pillars.cooling.metrics.thermal_derate_min_14d,
-        inv.pillars.dc_insulation.metrics.zmin_kohm,
-        inv.pillars.dc_insulation.metrics.worst_peer_yield_pct,
+        inv.external_diagnostics?.dc_field?.zmin_kohm ?? null,
+        inv.external_diagnostics?.dc_field?.worst_peer_yield_pct ?? null,
       );
     }
   });
@@ -1881,18 +2316,14 @@ function buildInverterHealthCsv(fleetData) {
     "IGBT_Risk",
     "AC_Switchgear_Risk",
     "Cooling_Risk",
-    "DC_Insulation_Risk",
-    "Control_Comms_Risk",
     "Capacity_Risk",
     "Critical_Alarms_Window",
     "Live_Critical_Alarms",
     "Worst_Peer_Temp_Delta_C",
     "Thermal_Derate_Min_14d",
-    "Min_Insulation_kOhm",
-    "Worst_Peer_Yield_Pct",
-    "Availability_14d_Pct",
-    "Availability_Window_Pct",
-    "Commboard_Generation",
+    "PMS_Done",
+    "Last_PMS",
+    "Spare_Parts_Used",
     "Top_Findings",
     "Recommended_Actions",
     "Suggested_Spares",
@@ -1901,6 +2332,7 @@ function buildInverterHealthCsv(fleetData) {
   const lines = [headers.join(",")];
   const list = fleetData?.inverters || [];
   list.forEach((inv, idx) => {
+    const hc = inv.historical_context || {};
     const row = [
       idx + 1,
       `INV ${String(inv.inverter).padStart(2, "0")}`,
@@ -1916,18 +2348,14 @@ function buildInverterHealthCsv(fleetData) {
       inv.pillars.igbt.risk,
       inv.pillars.ac_switchgear.risk,
       inv.pillars.cooling.risk,
-      inv.pillars.dc_insulation.risk,
-      inv.pillars.control_comms.risk,
       inv.pillars.capacity_redundancy.risk,
       inv.critical_alarms.total_episodes,
       inv.critical_alarms.live_labels.join(" | "),
       inv.pillars.cooling.metrics.worst_peer_temp_delta_c ?? "",
       inv.pillars.cooling.metrics.thermal_derate_min_14d ?? 0,
-      inv.pillars.dc_insulation.metrics.zmin_kohm ?? "",
-      inv.pillars.dc_insulation.metrics.worst_peer_yield_pct ?? "",
-      inv.pillars.control_comms.metrics.availability_14d_pct ?? "",
-      inv.historical_context?.availability_window_pct ?? "",
-      inv.future_proofing.commboard_label,
+      hc.pms_count || 0,
+      hc.last_pms_date || "",
+      hc.spare_parts_count || 0,
       inv.top_findings.slice(0, 3).map((f) => f.text).join(" ; "),
       inv.recommended_actions.slice(0, 3).map((a) => a.action).join(" ; "),
       inv.future_proofing.spares_suggested.join(" | "),
@@ -1956,6 +2384,8 @@ module.exports = {
   classifyNodePowerBlock,
   listMaintenanceLogs,
   addMaintenanceLog,
+  addMaintenanceBatch,
+  updateMaintenanceLog,
   deleteMaintenanceLog,
   captureInverterHealthSnapshots,
   pruneInverterHealthSnapshots,

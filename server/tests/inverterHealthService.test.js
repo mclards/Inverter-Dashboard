@@ -197,13 +197,16 @@ function createFixtureEnv() {
   const now = Date.UTC(2026, 6, 15, 6, 0, 0); // 2026-07-15 14:00 Manila
   const oldArchTs = Date.UTC(2025, 10, 12, 4, 0, 0); // 2025-11-12 (in archive shard!)
 
-  // Seed archive shard: INV 3 had 2 historical Insulation Faults (0x0400) + 2 FRAMA1 vendor stops,
-  // plus non-critical Low DC (0x8000) which must be ignored
+  // Seed archive shard: INV 3 had 2 historical Contactor K1 Faults (0x0800) + 2 FRAMA1 vendor stops,
+  // plus external DC Insulation (0x0400) and non-critical Low DC (0x8000) which must be ignored by pure hardware score
   archDb.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
-    oldArchTs, oldArchTs + 120_000, 3, 2, 0x0400,
+    oldArchTs, oldArchTs + 120_000, 3, 2, 0x0800,
   );
   archDb.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
-    oldArchTs + 3_600_000, oldArchTs + 3_720_000, 3, 2, 0x0400,
+    oldArchTs + 3_600_000, oldArchTs + 3_720_000, 3, 2, 0x0800,
+  );
+  archDb.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+    oldArchTs + 5_400_000, oldArchTs + 5_520_000, 3, 2, 0x0400, // external DC field info (not scored)
   );
   archDb.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
     oldArchTs + 7_200_000, oldArchTs + 7_300_000, 3, 1, 0x8000, // non-critical
@@ -232,6 +235,14 @@ function createFixtureEnv() {
   );
   db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
     now - 1 * 86_400_000, now - 1 * 86_400_000 + 60_000, 2, 1, 0x8000,
+  );
+  // Simultaneous all-configured-stages (N1 + N2) daytime alarm on INV 4 (2026-07-14 10:00–10:15 Manila = 15.00 mins downtime)
+  const dtStart = Date.UTC(2026, 6, 14, 2, 0, 0); // 10:00 Manila
+  db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+    dtStart, dtStart + 15 * 60_000, 4, 1, 0x1000,
+  );
+  db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+    dtStart, dtStart + 15 * 60_000, 4, 2, 0x1000,
   );
 
   db.prepare(`INSERT INTO inverter_stop_reasons_std (inverter_ip, slave, slot, timestamp_iso, motive_code, read_at_ms) VALUES (?, ?, ?, ?, ?, ?)`).run(
@@ -363,7 +374,7 @@ async function run() {
       const inv3_30 = fleet30.inverters.find((i) => i.inverter === 3);
       const inv3_all = fleetAll.inverters.find((i) => i.inverter === 3);
       assert.strictEqual(inv3_30.critical_alarms.total_episodes, 0, "30d window should not include 2025-11 shard");
-      assert.strictEqual(inv3_all.critical_alarms.total_episodes, 2, "All History must merge 2025-11 archive shard Insulation Faults");
+      assert.strictEqual(inv3_all.critical_alarms.total_episodes, 2, "All History must merge 2025-11 archive shard Contactor K1 faults while excluding 0x0400");
       assert.ok(inv3_all.risk_score > inv3_30.risk_score, "Archive faults must raise All-History risk score");
 
       // INV 2 only had non-critical 0x0001 and 0x8000 alarms -> MUST remain Healthy with 0 critical episodes
@@ -440,51 +451,87 @@ async function run() {
       assert.ok(lines[0].includes("Priority_Rank") && lines[0].includes("Health_Pct") && lines[0].includes("Suggested_Spares"));
     });
 
-    await test("All 4 ExcelJS .xlsx workbooks generate valid round-trippable XLSX with formula neutralization", async () => {
+    await test("All 4 ExcelJS .xlsx workbooks generate valid round-trippable 5-sheet Fleet XLSX & formula neutralization", async () => {
       const fleet = svc.computeFleetInverterHealth(ctx, { windowDays: "all", now, includeExportEvents: true });
       const passport = svc.computeSingleInverterPassport(ctx, 1, { windowDays: "all", now, allEvents: true });
 
-      // 1. Tidy 3-sheet Fleet XLSX (Daily Health Matrix + Summary + Critical Alarms)
-      // Inject formula-like payload in a finding to verify formula neutralization on Summary sheet
-      fleet.inverters[0].top_findings.unshift({ severity: "watch", pillar: "igbt", node: 1, text: "=CMD|' /C calc'!A0 test" });
+      // 1. 5-Sheet All-Time Fleet XLSX matching user template
       const fleetBuf = await xlsx.buildFleetInverterHealthXlsx(fleet);
       assert.ok(Buffer.isBuffer(fleetBuf) && fleetBuf.length > 2000);
       assert.strictEqual(fleetBuf.slice(0, 2).toString("ascii"), "PK", "XLSX must be valid ZIP");
       const wbFleet = new ExcelJS.Workbook();
       await wbFleet.xlsx.load(fleetBuf);
-      assert.strictEqual(wbFleet.worksheets.length, 4, "Tidy Fleet XLSX must have 4 worksheets");
+      assert.strictEqual(wbFleet.worksheets.length, 5, "Fleet XLSX must have 5 worksheets");
       assert.deepStrictEqual(
         wbFleet.worksheets.map((w) => w.name),
-        ["Daily Health", "Summary", "Critical Alarms", "PMS & Spare Parts"],
+        ["Health Summary", "PMS History", "CMS History", "Alarms History", "Downtime"],
       );
-      // Verify Daily Health Matrix layout (Inverter 1..5 in Col A, dates across Row 1)
-      const matWs = wbFleet.getWorksheet("Daily Health");
-      assert.strictEqual(matWs.getCell(2, 1).value, "Inverter 1");
-      assert.strictEqual(matWs.getCell(6, 1).value, "Inverter 5");
-      assert.ok(/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(String(matWs.getCell(1, 2).value)), "Row 1 cols must hold M/D/YYYY dates");
 
-      // Verify formula injection neutralization on Summary sheet
-      const sumWs = wbFleet.getWorksheet("Summary");
-      let foundNeutralized = false;
-      sumWs.eachRow((row) => {
+      // Sheet 1: Health Summary (RANKING in Row 2, Date | Inv. #1..#5 in Row 5, dates down Col A)
+      // Must include archived 2025-11-12 from the 2025-11.db shard (not clipped by daily_report!)
+      const hsWs = wbFleet.getWorksheet("Health Summary");
+      assert.strictEqual(hsWs.getCell(2, 1).value, "RANKING");
+      assert.strictEqual(hsWs.getCell(5, 1).value, "Date");
+      assert.strictEqual(hsWs.getCell(5, 2).value, "Inv. #1");
+      assert.strictEqual(hsWs.getCell(5, 6).value, "Inv. #5");
+      assert.strictEqual(String(hsWs.getCell(6, 1).value), "2025-11-12", "All-History Health Summary must start at archived 2025-11-12 shard date");
+
+      // Sheet 3: CMS History — verify bulleted CMS entry and no unescaped =CMD| formula injection
+      const cmsWs = wbFleet.getWorksheet("CMS History");
+      assert.strictEqual(cmsWs.getCell(2, 1).value, "Date");
+      let foundCms = false;
+      cmsWs.eachRow((row) => {
         row.eachCell((cell) => {
-          if (typeof cell.value === "string" && cell.value.startsWith("'=CMD|")) {
-            foundNeutralized = true;
-          }
-          if (typeof cell.value === "string" && cell.value.startsWith("=CMD|")) {
-            assert.fail("Unescaped formula injection found in XLSX!");
+          if (typeof cell.value === "string") {
+            if (cell.value.includes("IGBT Module Replaced")) foundCms = true;
+            if (/^=CMD\|/.test(cell.value)) assert.fail("Unescaped formula injection found in CMS History!");
           }
         });
       });
-      assert.strictEqual(foundNeutralized, true, "Expected leading apostrophe formula neutralization");
+      assert.strictEqual(foundCms, true, "Expected logged CMS entry in CMS History sheet");
 
-      // 2. Single-inverter tidy 4-sheet Passport XLSX
+      // Sheet 4: Alarms History — verify >=5s chronological richText codes with red bold degrading font
+      const alWs = wbFleet.getWorksheet("Alarms History");
+      assert.strictEqual(alWs.getCell(1, 1).value, "Ranking");
+      assert.strictEqual(alWs.getCell(3, 1).value, "Total Critical Alarms");
+      assert.strictEqual(alWs.getCell(4, 1).value, "Date");
+      let foundRedDegrading = false;
+      alWs.eachRow((row, rNum) => {
+        if (rNum < 5) return;
+        row.eachCell((cell) => {
+          if (cell.value && typeof cell.value === "object" && Array.isArray(cell.value.richText)) {
+            for (const run of cell.value.richText) {
+              if (run.font?.bold && run.font?.color?.argb === "FFB91C1C" && /0080H|0020H|0800H/.test(run.text)) {
+                foundRedDegrading = true;
+              }
+            }
+          }
+        });
+      });
+      assert.strictEqual(foundRedDegrading, true, "Expected red bold hardware degrading alarm code in Alarms History");
+
+      // Sheet 5: Downtime — verify INV 4 simultaneous N1+N2 15-min solar-window alarm downtime
+      const dtWs = wbFleet.getWorksheet("Downtime");
+      assert.strictEqual(dtWs.getCell(1, 1).value, "Ranking");
+      assert.strictEqual(dtWs.getCell(2, 1).value, "Total DT in Mins.");
+      assert.strictEqual(dtWs.getCell(2, 5).value, 15, "INV 4 (Col E) must report 15.00 mins simultaneous whole-inverter downtime");
+      assert.strictEqual(dtWs.getCell(1, 5).value, 1, "INV 4 must rank #1 for highest downtime");
+
+      // 2. Single-inverter tidy 4-sheet Passport XLSX (also verifies formula neutralization)
       const passBuf = await xlsx.buildSingleInverterPassportXlsx(passport);
       assert.strictEqual(passBuf.slice(0, 2).toString("ascii"), "PK");
       const wbPass = new ExcelJS.Workbook();
       await wbPass.xlsx.load(passBuf);
       assert.strictEqual(wbPass.worksheets.length, 4, "Passport XLSX must have 4 worksheets");
       assert.deepStrictEqual(wbPass.worksheets.map((w) => w.name), ["Summary", "Stages (N1-N4)", "Critical Alarms", "PMS & Spare Parts"]);
+      let foundNeutralized = false;
+      wbPass.getWorksheet("PMS & Spare Parts").eachRow((row) => {
+        row.eachCell((cell) => {
+          if (typeof cell.value === "string" && cell.value.startsWith("'=CMD|")) foundNeutralized = true;
+          if (typeof cell.value === "string" && cell.value.startsWith("=CMD|")) assert.fail("Unescaped formula in Passport!");
+        });
+      });
+      assert.strictEqual(foundNeutralized, true, "Expected leading apostrophe formula neutralization on Passport sheet");
 
       // 3. IGBT Fleet XLSX
       const igbtBuf = await xlsx.buildIgbtFleetXlsx({
@@ -533,7 +580,31 @@ async function run() {
       assert.ok(inv1.critical_alarms.total_episodes >= 3);
     });
 
-    await test("seedHistoricalMaintenanceData imports all 309 spare-part & PMS records idempotently without altering scores", () => {
+    await test("addMaintenanceBatch & updateMaintenanceLog support multi-inverter PMS & CMS edits with performed_date", () => {
+      const batch = svc.addMaintenanceBatch(db, [
+        {
+          inverter: 2, slave: 0, subsystem: "all", record_type: "pms",
+          part_code: "PMS-2026-Q4", action_type: "Quarterly PMS (2026-Q4)",
+          performed_date: "2026-10-15", performed_by: "O&M", reset_baseline: false,
+        },
+        {
+          inverter: 3, slave: 0, subsystem: "all", record_type: "pms",
+          part_code: "PMS-2026-Q4", action_type: "Quarterly PMS (2026-Q4)",
+          performed_date: "2026-10-15", performed_by: "O&M", reset_baseline: false,
+        },
+      ]);
+      assert.strictEqual(batch.length, 2);
+      const updated = svc.updateMaintenanceLog(db, batch[0].id, {
+        performed_date: "2026-10-16",
+        notes: "Updated date",
+      });
+      assert.strictEqual(updated.notes, "Updated date");
+      assert.strictEqual(new Date(updated.performed_at_ms + 8 * 3600 * 1000).toISOString().slice(0, 10), "2026-10-16");
+      svc.deleteMaintenanceLog(db, batch[0].id);
+      svc.deleteMaintenanceLog(db, batch[1].id);
+    });
+
+    await test("seedHistoricalMaintenanceData imports all 309 spare-part & PMS records idempotently with fresh baseline on 4 new PBs", () => {
       // Preserve an existing operator row across seeding
       svc.addMaintenanceLog(db, {
         inverter: 27,
@@ -568,17 +639,22 @@ async function run() {
       assert.strictEqual(byType.pms, 215);
       assert.strictEqual(byType.maintenance, 1);
 
-      // All seeded records must have reset_baseline = 0 and leave alarm scoring untouched
-      const resetSeeded = db.prepare(`SELECT COUNT(*) AS c FROM inverter_maintenance_log WHERE source_key IS NOT NULL AND reset_baseline != 0`).get();
-      assert.strictEqual(resetSeeded.c, 0);
+      // Exactly the 4 confirmed newly installed Power Blocks must have reset_baseline = 1 (all other 305 seeded rows = 0)
+      const resetSeeded = db.prepare(`SELECT source_key FROM inverter_maintenance_log WHERE source_key IS NOT NULL AND reset_baseline != 0 ORDER BY source_key`).all();
+      assert.deepStrictEqual(
+        resetSeeded.map((r) => r.source_key),
+        ["pb-new:inv10:n1", "pb-new:inv14:n3", "pb-new:inv14:n4", "pb-new:inv9:n3"],
+      );
       const afterScore = svc.computeFleetInverterHealth(ctx, { windowDays: 90, now })
         .inverters.find((i) => i.inverter === 1).critical_alarms.total_episodes;
       assert.strictEqual(afterScore, beforeScore);
 
-      // Check INV 10 N1, INV 9 N3, INV 14 N3 & N4 confirmed new Power Blocks exist in DB
+      // Check INV 10 N1, INV 9 N3, INV 14 N3 & N4 confirmed new Power Blocks exist in DB with fresh baseline
       for (const [invId, sl] of [[10, 1], [9, 3], [14, 3], [14, 4]]) {
         const pb = db.prepare(`SELECT * FROM inverter_maintenance_log WHERE inverter = ? AND slave = ? AND part_code = 'INV-PB'`).get(invId, sl);
         assert.ok(pb, `Expected INV-PB record for INV ${invId} N${sl}`);
+        assert.strictEqual(pb.reset_baseline, 1, `Expected reset_baseline=1 for new PB INV ${invId} N${sl}`);
+        assert.strictEqual(pb.subsystem, "all", `Expected subsystem='all' for new PB INV ${invId} N${sl}`);
       }
 
       // Check historical_context exposes PMS & spare counts on INV 1
@@ -588,11 +664,13 @@ async function run() {
       assert.ok(inv1.historical_context.last_pms_date, "Expected last_pms_date");
       assert.ok(inv1.historical_context.spare_parts_count >= 1, "Expected spare_parts_count >= 1 on INV 1");
 
-      // Check All-Time Fleet export starts in 2025 (2025-02-15 Q1 PMS) and exports all 310 maintenance rows
+      // Check All-Time Fleet export exposes PMS History (2025-Q1 = 2025-02-15) and CMS History cleanly
       const allFleet = svc.computeFleetInverterHealth(ctx, { windowDays: "all", now, includeExportEvents: true });
-      assert.strictEqual(allFleet.export_events.daily_matrix.dates[0], "2025-02-15");
+      const q1Row = allFleet.export_events.pms_matrix.rows.find((r) => r.period === "2025-Q1");
+      assert.ok(q1Row, "Expected 2025-Q1 row in pms_matrix");
+      assert.strictEqual(q1Row.datesByInv[1], "2025-02-15");
+      assert.ok(allFleet.export_events.cms_matrix.dates.length > 0, "Expected CMS dates in cms_matrix");
       assert.strictEqual(allFleet.export_events.maintenance_log.length, 310);
-      assert.strictEqual(allFleet.export_events.daily_matrix.cells[1]["2025-02-15"].maint_tag, "PMS");
     });
 
     await test("parseIngeconSerialYear & classifyNodePowerBlock verify old->newer serial replacements", () => {

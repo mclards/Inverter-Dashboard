@@ -347,7 +347,7 @@ function extractConfirmedNewPowerBlocks() {
     record_type: "spare_part",
     inverter: e.inverter,
     slave: e.slave,
-    subsystem: "igbt",
+    subsystem: "all",
     part_code: "INV-PB",
     qty: 1,
     action_type: "Installed New Power Block (INV-PB ×1)",
@@ -355,7 +355,7 @@ function extractConfirmedNewPowerBlocks() {
     performed_by: "Clariden D. Montaño (Inverter Engineer)",
     performed_at_date: e.dateStr,
     performed_at_ms: manilaDateToMs(e.dateStr, 10),
-    reset_baseline: 0,
+    reset_baseline: 1,
   }));
 }
 

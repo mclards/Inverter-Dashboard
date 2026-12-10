@@ -6568,6 +6568,75 @@ function queryStopReasonsRangeArchiveAware(startTs, endTs, motiveCodes = null) {
   return merged;
 }
 
+// Archive-aware per-day inverter generation/activity summary across hot DB + all
+// monthly archive shards (`energy_5min` + `readings`). Ensures full-history health
+// matrices and backfills cover archived months even where `daily_report` has gaps.
+function queryDailyEnergyActivityArchiveAware(startTs, endTs) {
+  const s = Math.max(0, Number(startTs || 0));
+  const e = Number(endTs || Date.now());
+  if (!(e >= s)) return [];
+
+  const byInvDate = new Map();
+  const mergeEnergy = (rows) => {
+    for (const r of rows || []) {
+      if (!r || !r.date || !r.inverter) continue;
+      const key = `${Number(r.inverter)}|${r.date}`;
+      let dst = byInvDate.get(key);
+      if (!dst) {
+        dst = { date: r.date, inverter: Number(r.inverter), kwh: 0, energy_buckets: 0, active_units: 0, reading_rows: 0 };
+        byInvDate.set(key, dst);
+      }
+      dst.kwh += Number(r.kwh || 0);
+      dst.energy_buckets += Number(r.buckets || 0);
+    }
+  };
+  const mergeReadings = (rows) => {
+    for (const r of rows || []) {
+      if (!r || !r.date || !r.inverter) continue;
+      const key = `${Number(r.inverter)}|${r.date}`;
+      let dst = byInvDate.get(key);
+      if (!dst) {
+        dst = { date: r.date, inverter: Number(r.inverter), kwh: 0, energy_buckets: 0, active_units: 0, reading_rows: 0 };
+        byInvDate.set(key, dst);
+      }
+      dst.active_units = Math.max(dst.active_units, Number(r.active_units || 0));
+      dst.reading_rows += Number(r.reading_rows || 0);
+    }
+  };
+
+  const eSql = `
+    SELECT strftime('%Y-%m-%d', (ts / 1000) + 28800, 'unixepoch') AS date,
+           inverter,
+           SUM(kwh_inc) AS kwh,
+           COUNT(*) AS buckets
+      FROM energy_5min
+     WHERE ts BETWEEN ? AND ?
+     GROUP BY date, inverter
+  `;
+  const rSql = `
+    SELECT strftime('%Y-%m-%d', (ts / 1000) + 28800, 'unixepoch') AS date,
+           inverter,
+           COUNT(DISTINCT unit) AS active_units,
+           COUNT(*) AS reading_rows
+      FROM readings
+     WHERE ts BETWEEN ? AND ? AND pac_w > 0
+     GROUP BY date, inverter
+  `;
+
+  try { mergeEnergy(db.prepare(eSql).all(s, e)); } catch (_) {}
+  try { mergeReadings(db.prepare(rSql).all(s, e)); } catch (_) {}
+
+  const monthKeys = s <= 0 ? listArchiveMonthKeys() : iterateMonthKeys(s, e);
+  for (const monthKey of monthKeys) {
+    const entry = getArchiveEntry(monthKey, false);
+    if (!entry || !entry.db) continue;
+    try { mergeEnergy(entry.db.prepare(eSql).all(s, e)); } catch (_) {}
+    try { mergeReadings(entry.db.prepare(rSql).all(s, e)); } catch (_) {}
+  }
+
+  return Array.from(byInvDate.values()).sort((a, b) => a.date.localeCompare(b.date) || a.inverter - b.inverter);
+}
+
 async function pruneOldData(options = {}) {
   const opts =
     options && typeof options === "object" ? options : {};
@@ -7723,6 +7792,7 @@ module.exports = {
   listArchiveMonthKeys,
   queryAllAlarmsArchiveAware,
   queryStopReasonsRangeArchiveAware,
+  queryDailyEnergyActivityArchiveAware,
   archiveStopReasonsBeforeCutoff,
   archiveTableBeforeCutoff,
   _resetArchiveCachesForTest,

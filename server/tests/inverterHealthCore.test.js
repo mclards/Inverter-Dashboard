@@ -38,11 +38,19 @@ console.log("\n[inverterHealthCore.test.js]");
 
 // ── 1. Alarm & Stop-Reason Partition Invariants ─────────────────────────────
 
-test("16-bit alarm mask partitions cleanly into 11 critical + 5 non-critical bits", () => {
+test("16-bit alarm mask partitions cleanly into 6 hardware + 5 external/control + 5 non-critical bits", () => {
   assert.strictEqual(ih.NON_CRITICAL_ALARM_BITS.length, 5);
-  assert.strictEqual(ih.HEALTH_ALARM_CATALOG.length, 11);
+  assert.strictEqual(ih.EXTERNAL_DIAGNOSTIC_ALARM_BITS.length, 5);
+  assert.strictEqual(ih.HEALTH_ALARM_CATALOG.length, 6);
   assert.strictEqual(ih.NON_CRITICAL_ALARM_MASK & ih.CRITICAL_HEALTH_ALARM_MASK, 0);
-  assert.strictEqual((ih.NON_CRITICAL_ALARM_MASK | ih.CRITICAL_HEALTH_ALARM_MASK) & 0xFFFF, 0xFFFF);
+  assert.strictEqual(ih.EXTERNAL_DIAGNOSTIC_ALARM_MASK & ih.CRITICAL_HEALTH_ALARM_MASK, 0);
+  assert.strictEqual(ih.NON_CRITICAL_ALARM_MASK & ih.EXTERNAL_DIAGNOSTIC_ALARM_MASK, 0);
+  assert.strictEqual(
+    (ih.NON_CRITICAL_ALARM_MASK | ih.EXTERNAL_DIAGNOSTIC_ALARM_MASK | ih.CRITICAL_HEALTH_ALARM_MASK) & 0xFFFF,
+    0xFFFF,
+  );
+  assert.strictEqual(ih.CRITICAL_HEALTH_ALARM_MASK, 0x09B4);
+  assert.strictEqual(ih.EXTERNAL_DIAGNOSTIC_ALARM_MASK, 0x4648);
 
   let catalogMask = 0;
   for (const spec of ih.HEALTH_ALARM_CATALOG) {
@@ -87,7 +95,7 @@ test("classifyCriticalAlarms strictly excludes all 5 non-critical bits and glitc
   assert.strictEqual(res.glitch_skipped, 2);
 });
 
-test("classifyCriticalAlarms detects all 11 critical/fault bits when sustained (>=5m downtime)", () => {
+test("classifyCriticalAlarms detects all 6 pure hardware fault bits when sustained (>=5m downtime)", () => {
   const t0 = Date.UTC(2026, 6, 15, 1, 0, 0);
   const rows = ih.HEALTH_ALARM_CATALOG.map((spec, idx) => ({
     ts: t0 + idx * 20 * 60_000,
@@ -96,7 +104,7 @@ test("classifyCriticalAlarms detects all 11 critical/fault bits when sustained (
     alarm_value: spec.mask | 0x8000,
   }));
   const res = ih.classifyCriticalAlarms(rows);
-  assert.strictEqual(res.total_episodes, 11);
+  assert.strictEqual(res.total_episodes, 6);
   assert.strictEqual(res.non_critical_skipped, 0);
   assert.strictEqual(res.glitch_skipped, 0);
   for (const spec of ih.HEALTH_ALARM_CATALOG) {
@@ -104,7 +112,7 @@ test("classifyCriticalAlarms detects all 11 critical/fault bits when sustained (
   }
 });
 
-test("classifyCriticalAlarms excludes remotely-resettable <5m blips, sunrise wake-up, manual isolation & plant-wide grid events while retaining field-inspection & long-downtime faults", () => {
+test("classifyCriticalAlarms excludes external DC field/comms bits, remotely-resettable <5m blips, manual isolation & plant-wide grid events while retaining K1 & sustained hardware faults", () => {
   const sunrise534Manila = Date.UTC(2026, 6, 15, 21, 34, 0) - 86_400_000; // 05:34 Manila
   const midday1100Manila = Date.UTC(2026, 6, 15, 3, 0, 0); // 11:00 Manila
   const plantWideTime    = Date.UTC(2026, 6, 15, 4, 0, 0); // 12:00 Manila
@@ -115,55 +123,52 @@ test("classifyCriticalAlarms excludes remotely-resettable <5m blips, sunrise wak
   const wideBuckets = ih.buildPlantWideEventBuckets(wideSample);
 
   const rows = [
-    // Excluded remotely-resettable / operational artifacts:
-    { ts: sunrise534Manila,             cleared_ts: sunrise534Manila + 1600,    alarm_value: 0x2240 }, // Sunrise wake-up init
-    { ts: midday1100Manila,             cleared_ts: midday1100Manila + 2000,    alarm_value: 0x0008 }, // Remotely-resettable 2s Watchdog blip
-    { ts: midday1100Manila + 30_000,    cleared_ts: midday1100Manila + 34_000,  alarm_value: 0x0040 }, // Remotely-resettable 4s ADC blip
-    { ts: midday1100Manila + 60_000,    cleared_ts: midday1100Manila + 65_000,  alarm_value: 0x0004 }, // Remotely-resettable 5s CurrCtrl blip
-    { ts: midday1100Manila + 90_000,    cleared_ts: midday1100Manila + 120_000, alarm_value: 0x0200 }, // Brief 30s DC Prot (remote-resettable)
+    // Excluded external DC field / control-comms info alarms (0% weight in v4):
+    { ts: sunrise534Manila,             cleared_ts: sunrise534Manila + 600_000, alarm_value: 0x2240 }, // Sunrise wake-up init
+    { ts: midday1100Manila,             cleared_ts: midday1100Manila + 600_000, alarm_value: 0x0008 }, // Watchdog (control info)
+    { ts: midday1100Manila + 30_000,    cleared_ts: midday1100Manila + 630_000, alarm_value: 0x0040 }, // ADC/Sync (control info)
+    { ts: midday1100Manila + 90_000,    cleared_ts: midday1100Manila + 690_000, alarm_value: 0x0200 }, // DC Prot (external DC field)
+    { ts: sunrise534Manila + 180_000,   cleared_ts: sunrise534Manila + 780_000, alarm_value: 0x0400 }, // Insulation (external DC field)
+    { ts: midday1100Manila + 180_000,   cleared_ts: midday1100Manila + 780_000, alarm_value: 0x4000 }, // DC Overvoltage (external PV string)
+    // Excluded remotely-resettable / operational artifacts on hardware bits:
+    { ts: midday1100Manila + 60_000,    cleared_ts: midday1100Manila + 65_000,  alarm_value: 0x0004 }, // Brief 5s CurrCtrl blip
     { ts: midday1100Manila + 120_000,   cleared_ts: midday1100Manila + 900_000, alarm_value: 0x1100 }, // Operator manual stop + AC breaker open
     { ts: midday1100Manila + 150_000,   cleared_ts: midday1100Manila + 900_000, alarm_value: 0x0103 }, // External grid Freq+Vac+AC Prot
     { ts: plantWideTime,                cleared_ts: plantWideTime + 600_000,    alarm_value: 0x0100 }, // Simultaneous 6-inverter grid outage
-    // Retained field-inspection & long-downtime faults:
-    { ts: sunrise534Manila + 180_000,   cleared_ts: sunrise534Manila + 182_000, alarm_value: 0x0400 }, // Always field-inspection: Insulation
-    { ts: midday1100Manila + 180_000,   cleared_ts: midday1100Manila + 185_000, alarm_value: 0x4000 }, // Always field-inspection: DC Overvoltage
+    // Retained pure inverter hardware faults:
     { ts: midday1100Manila + 240_000,   cleared_ts: midday1100Manila + 245_000, alarm_value: 0x0800 }, // Always field-inspection: Contactor K1
-    { ts: midday1100Manila + 300_000,   cleared_ts: midday1100Manila + 1_200_000, alarm_value: 0x0210 }, // 15-min long-downtime RMS OC + DC Prot
+    { ts: midday1100Manila + 300_000,   cleared_ts: midday1100Manila + 1_200_000, alarm_value: 0x0210 }, // 15-min sustained RMS OC (bit 4 scored)
   ];
 
   const res = ih.classifyCriticalAlarms(rows, { plantWideBuckets: wideBuckets });
-  assert.strictEqual(res.artifact_skipped, 8, `Expected 8 transient/artifact rows skipped, got ${res.artifact_skipped}`);
-  assert.strictEqual(res.by_bit[10].episodes, 1, "Insulation fault must always be retained");
-  assert.strictEqual(res.by_bit[14].episodes, 1, "DC Overvoltage must always be retained");
+  assert.strictEqual(res.non_critical_skipped, 6, `Expected 6 external/non-critical rows skipped, got ${res.non_critical_skipped}`);
+  assert.strictEqual(res.artifact_skipped, 4, `Expected 4 transient/artifact rows skipped, got ${res.artifact_skipped}`);
   assert.strictEqual(res.by_bit[11].episodes, 1, "Contactor K1 fault must always be retained");
   assert.strictEqual(res.by_bit[4].episodes, 1, "15-min sustained RMS OC must be retained");
-  assert.strictEqual(res.by_bit[9].episodes, 1, "15-min sustained DC Prot must be retained");
-  assert.strictEqual(res.by_bit[3].episodes, 0, "Brief Watchdog blip must be excluded");
-  assert.strictEqual(res.by_bit[6].episodes, 0, "Brief ADC blip must be excluded");
   assert.strictEqual(res.by_bit[2].episodes, 0, "Brief Current Control blip must be excluded");
   assert.strictEqual(res.by_bit[8].episodes, 0, "Grid-coupled, manual-stop, and plant-wide 0x0100 must be excluded");
 });
 
-test("Long-window rate normalization (>90d) prevents All History from saturating occasional faults", () => {
+test("Long-window rate normalization (>90d) prevents All History from saturating occasional hardware faults", () => {
   const now = Date.UTC(2026, 6, 15, 4, 0, 0);
-  const mkNodeWithDcProt = (count) => {
+  const mkNodeWithAcProt = (count) => {
     const n = makeHealthyNode(1, now);
     const alarmRows = Array.from({ length: count }, (_, i) => ({
       ts: now - (i + 1) * 86_400_000,
       cleared_ts: now - (i + 1) * 86_400_000 + 600_000, // 10 min long downtime
-      alarm_value: 0x0200,
+      alarm_value: 0x0100,
     }));
     n.critical_alarms = ih.classifyCriticalAlarms(alarmRows);
     return n;
   };
   const r90 = ih.computeInverterHealth({
     inverter: 2, ip: "192.168.1.102", configured_slaves: [1, 2, 3, 4],
-    nodes: [mkNodeWithDcProt(6), makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    nodes: [mkNodeWithAcProt(6), makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
     effective_window_days: 90, now,
   });
   const r360 = ih.computeInverterHealth({
     inverter: 2, ip: "192.168.1.102", configured_slaves: [1, 2, 3, 4],
-    nodes: [mkNodeWithDcProt(6), makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    nodes: [mkNodeWithAcProt(6), makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
     effective_window_days: 360, now,
   });
   assert.ok(r90.risk_score > r360.risk_score, `6 faults in 90d (${r90.risk_score}) must outrank 6 faults spread over 360d (${r360.risk_score})`);
@@ -177,15 +182,15 @@ test("classifyCriticalAlarms applies 15-min per-bit flap dedup and retains live 
     { ts: t0 + 3 * 60_000,     cleared_ts: t0 + 3 * 60_000 + 600_000, alarm_value: 0x0020 },
     // Another sustained Overtemp 20 min later -> 2nd episode
     { ts: t0 + 20 * 60_000,    cleared_ts: t0 + 20 * 60_000 + 600_000, alarm_value: 0x0020 },
-    // Old cleared Insulation fault BEFORE cutoff -> skipped
-    { ts: t0 - 10 * 86_400_000, cleared_ts: t0 - 9 * 86_400_000, alarm_value: 0x0400 },
+    // Old cleared Contactor K1 fault BEFORE cutoff -> skipped
+    { ts: t0 - 10 * 86_400_000, cleared_ts: t0 - 9 * 86_400_000, alarm_value: 0x0800 },
     // Old UNCLEARED (live) AC Protection fault BEFORE cutoff -> MUST still be active!
     { ts: t0 - 10 * 86_400_000, cleared_ts: null, alarm_value: 0x0100 },
   ];
   const res = ih.classifyCriticalAlarms(rows, { cutoffMs: t0 - 1000 });
   assert.strictEqual(res.by_bit[5].episodes, 2);
   assert.strictEqual(res.by_bit[5].raw_rows, 3);
-  assert.strictEqual(res.by_bit[10].episodes, 0, "Cleared alarm before cutoff must be excluded");
+  assert.strictEqual(res.by_bit[11].episodes, 0, "Cleared alarm before cutoff must be excluded");
   assert.strictEqual(res.by_bit[8].live_active, true, "Live uncleared critical alarm must bypass cutoff");
   assert.strictEqual((res.live_critical_mask & 0x0100) !== 0, true);
 });
@@ -330,20 +335,52 @@ test("Healthy 4-stage modern inverter scores Healthy (>=90% health)", () => {
   assert.strictEqual(res.future_proofing.lost_capacity_kw, 0);
 });
 
-test("Legacy 2014 Boa/RTOS commboard alone stays Healthy while emitting future-proofing info finding", () => {
+test("External DC Field & Control/Commboard issues carry 0% scoring weight and surface only in external_diagnostics", () => {
   const now = Date.now();
+  const dirtyExternalNode = makeHealthyNode(1, now);
+  dirtyExternalNode.peer.zmin_kohm = 80;
+  dirtyExternalNode.peer.peer_yield_pct = 62;
+  dirtyExternalNode.stop_counts.aisl_dc = 4;
+  dirtyExternalNode.stop_counts.fus_dc = 3;
+  dirtyExternalNode.stop_counts.vin = 2;
+  dirtyExternalNode.critical_alarms = ih.classifyCriticalAlarms([
+    { ts: now - 3600_000, cleared_ts: now - 2400_000, alarm_value: 0x0400 },
+    { ts: now - 7200_000, cleared_ts: now - 6000_000, alarm_value: 0x0200 },
+    { ts: now - 9000_000, cleared_ts: now - 8000_000, alarm_value: 0x0008 },
+  ]);
+
   const res = ih.computeInverterHealth({
     inverter: 1, // Legacy 2014 Boa/RTOS commboard
     ip: "192.168.1.101",
     configured_slaves: [1, 2, 3, 4],
-    nodes: [1, 2, 3, 4].map((s) => makeHealthyNode(s, now)),
-    control: { availability_14d_pct: 99.5 },
+    nodes: [dirtyExternalNode, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    control: { availability_14d_pct: 68.0, dsp_stop_count: 5, rtc_invalid_nodes: 2 },
     now,
   });
-  assert.strictEqual(res.tier, "healthy", `Pure legacy commboard should stay healthy, got ${res.tier} (risk ${res.risk_score})`);
+  assert.strictEqual(res.tier, "healthy", `External DC/comms noise must keep inverter Healthy, got ${res.tier} (risk ${res.risk_score})`);
+  assert.ok(res.health_pct >= 95, `Expected >=95% pure hardware health, got ${res.health_pct}`);
+  assert.deepStrictEqual(Object.keys(res.pillars), ["igbt", "ac_switchgear", "cooling", "capacity_redundancy"]);
   assert.strictEqual(res.future_proofing.is_legacy_commboard, true);
-  assert.ok(res.top_findings.some((f) => f.severity === "info" && f.pillar === "control_comms"));
-  assert.ok(res.future_proofing.spares_suggested.some((s) => s.includes("Commboard")));
+  assert.ok(res.external_diagnostics.dc_field.notes.length >= 2, "DC field notes must populate external_diagnostics");
+  assert.ok(res.external_diagnostics.control_comms.notes.some((n) => n.text.includes("Legacy 2014")));
+});
+
+test("Clipping headroom keeps hotter <4-node inverters without Overtemp alarms Healthy on Cooling", () => {
+  const now = Date.now();
+  const clippingNodes = [1, 2, 3].map((s) => {
+    const n = makeHealthyNode(s, now);
+    n.peer.peer_temp_delta_c = 8.5; // +8.5C hotter due to 3-node clipping, zero alarms/derating
+    n.peer.peer_tempint_delta_c = 5.0;
+    return n;
+  });
+  const res = ih.computeInverterHealth({
+    inverter: 16,
+    ip: "192.168.1.116",
+    configured_slaves: [1, 2, 3],
+    nodes: clippingNodes,
+    now,
+  });
+  assert.ok(res.pillars.cooling.risk <= 22, `Passive clipping heat must stay Healthy (<=22 risk), got ${res.pillars.cooling.risk}`);
 });
 
 test("Worst-pillar dominance prevents 3 healthy stages from masking 1 dying IGBT stage", () => {
@@ -383,10 +420,10 @@ test("Hard veto floors promote fatal stop #28 and live critical alarms immediate
   assert.strictEqual(fatalRes.tier, "eol");
   assert.ok(fatalRes.risk_score >= 78);
 
-  // Live uncleared Insulation / Ground Fault (0x0400) on otherwise clean inverter
+  // Live uncleared AC Protection Fault (0x0100) on otherwise clean inverter
   const liveNode = makeHealthyNode(2, now);
   liveNode.critical_alarms = ih.classifyCriticalAlarms([
-    { ts: now - 60_000, cleared_ts: null, alarm_value: 0x0400 },
+    { ts: now - 60_000, cleared_ts: null, alarm_value: 0x0100 },
   ]);
   const liveRes = ih.computeInverterHealth({
     inverter: 10,
@@ -397,7 +434,7 @@ test("Hard veto floors promote fatal stop #28 and live critical alarms immediate
   });
   assert.ok(liveRes.risk_score >= 65, `Live critical alarm must trigger >=65 risk, got ${liveRes.risk_score}`);
   assert.ok(liveRes.tier === "aging" || liveRes.tier === "eol");
-  assert.strictEqual(liveRes.critical_alarms.live_mask, 0x0400);
+  assert.strictEqual(liveRes.critical_alarms.live_mask, 0x0100);
 });
 
 test("Missing stage bays (2/4 active) elevate Capacity pillar and track lost kW + spares", () => {

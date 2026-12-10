@@ -41,25 +41,36 @@ const acContactor = require("./acContactorHealth");
 const NON_CRITICAL_ALARM_BITS = Object.freeze([0, 1, 12, 13, 15]);
 const NON_CRITICAL_ALARM_MASK = 0xB003; // (1<<0)|(1<<1)|(1<<12)|(1<<13)|(1<<15)
 
-// All 11 hardware-fault and critical alarm bits mapped in the catalog:
-//   0x4FFC = bits {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14}
-const CRITICAL_HEALTH_ALARM_MASK = 0x4FFC;
-// Always field-inspection critical bits (physical hardware/array checks required
-// regardless of clearance time):
-//   bit 10 (0x0400 Insulation / Ground Fault), bit 11 (0x0800 Contactor Fault K1),
-//   bit 14 (0x4000 DC Overvoltage >1000 Vdc)
-const FIELD_INSPECTION_ALWAYS_MASK = 0x4C00;
+// All 6 pure inverter hardware-fault alarm bits scored in Inverter Health:
+//   0x09B4 = bits {2, 4, 5, 7, 8, 11}
+//   - bit 2  (0x0004) Current Control Fault      (>=5 min or live)
+//   - bit 4  (0x0010) RMS Overcurrent            (>=5 min or live)
+//   - bit 5  (0x0020) Overtemperature (>80 °C)   (>=5 min or live)
+//   - bit 7  (0x0080) Instantaneous Overcurrent  (>=5 min or live)
+//   - bit 8  (0x0100) AC Protection Fault        (>=5 min or live)
+//   - bit 11 (0x0800) Contactor Fault (K1)       (always field-inspection critical)
+//
+// Excluded from Inverter Health score (external DC field / comms / control noise):
+//   - External DC field: bit 9 (0x0200 DC Protection), bit 10 (0x0400 Insulation/Ground),
+//     bit 14 (0x4000 DC Overvoltage >1000 Vdc) — note: multi-bit IGBT precursors
+//     0x0240 and 0x0210 are still evaluated separately in criticalAlarmPatterns under IGBT.
+//   - Control/comms noise: bit 3 (0x0008 DSP Watchdog), bit 6 (0x0040 ADC/Sync).
+//   - Non-critical grid/ops: bit 0 (0x0001), bit 1 (0x0002), bit 12 (0x1000),
+//     bit 13 (0x2000), bit 15 (0x8000).
+const EXTERNAL_DIAGNOSTIC_ALARM_BITS = Object.freeze([3, 6, 9, 10, 14]);
+const EXTERNAL_DIAGNOSTIC_ALARM_MASK = 0x4648;
+const CRITICAL_HEALTH_ALARM_MASK = 0x09B4;
+// Always field-inspection critical inverter hardware bit (regardless of duration):
+//   bit 11 (0x0800 Contactor Fault K1)
+const FIELD_INSPECTION_ALWAYS_MASK = 0x0800;
 const HARD_FAULT_ALARM_MASK = FIELD_INSPECTION_ALWAYS_MASK;
-// Sustained / long-downtime hardware faults — only count as critical when causing
-// >= 5 min continuous downtime (or still live un-cleared), excluding remotely-resettable
-// or self-clearing transient blips (< 5 min):
-//   bit 2 (0x0004), bit 3 (0x0008), bit 4 (0x0010), bit 5 (0x0020),
-//   bit 6 (0x0040), bit 7 (0x0080), bit 8 (0x0100), bit 9 (0x0200)
+// Sustained / long-downtime inverter hardware faults — only count as critical when
+// causing >= 5 min continuous downtime (or still live un-cleared), excluding remotely-
+// resettable or self-clearing transient blips (< 5 min):
+//   bit 2 (0x0004), bit 4 (0x0010), bit 5 (0x0020), bit 7 (0x0080), bit 8 (0x0100)
 const MIN_LONG_DOWNTIME_SEC = 300; // 5 minutes continuous downtime
-// Bits susceptible to normal DSP sunrise/sunset wake-up, manual breaker opening,
-// or external utility grid blackout: bit 3 (WD), bit 6 (ADC), bit 8 (AC Prot), bit 9 (DC Prot)
-const ARTIFACT_SUSCEPTIBLE_MASK = 0x0348;
-const WAKEUP_INIT_BITS_MASK = 0x0248; // bits 3, 6, 9 (Watchdog, ADC/Sync, DC bus init)
+const ARTIFACT_SUSCEPTIBLE_MASK = 0x0100; // bit 8 (AC Prot susceptible to grid/manual isolation)
+const WAKEUP_INIT_BITS_MASK = 0x0000;
 const MAX_PLAUSIBLE_ALARM_BITS = 8; // >8 bits simultaneously = comm reset glitch (0xFFFF)
 const DEFAULT_ALARM_FLAP_SPACING_MS = 15 * 60 * 1000; // 15 min per-bit flap dedup
 const PLANT_WIDE_GRID_MIN_INVERTERS = 5; // >=5 distinct inverters in +-60s = external grid event
@@ -68,18 +79,10 @@ const HEALTH_ALARM_CATALOG = Object.freeze([
   Object.freeze({
     bit: 2, mask: 0x0004, hex: "0004", severity: "fault",
     label: "Current Control Fault",
-    pillars: Object.freeze(["igbt", "control_comms"]),
+    pillars: Object.freeze(["igbt"]),
     weightPerEpisode: 18, singleFloor: 20, recurringFloor: 45,
     action: "Check current-control loop (DebugDesc via SCOPE); inspect J4/J5/J21 connectors & back inductors (TrinPM18/20).",
     spare: "Measuring board / Electronic block",
-  }),
-  Object.freeze({
-    bit: 3, mask: 0x0008, hex: "0008", severity: "fault",
-    label: "DSP Watchdog Reset",
-    pillars: Object.freeze(["control_comms"]),
-    weightPerEpisode: 20, singleFloor: 20, recurringFloor: 45,
-    action: "Inspect DSP control board stability, commboard poll load (<=1 Hz), and auxiliary +15 V/+24 V rail.",
-    spare: "DSP control board / Commboard",
   }),
   Object.freeze({
     bit: 4, mask: 0x0010, hex: "0010", severity: "fault",
@@ -98,14 +101,6 @@ const HEALTH_ALARM_CATALOG = Object.freeze([
     spare: "Cooling fan / Air filter / TIM",
   }),
   Object.freeze({
-    bit: 6, mask: 0x0040, hex: "0040", severity: "fault",
-    label: "ADC / Sync Error",
-    pillars: Object.freeze(["control_comms"]),
-    weightPerEpisode: 14, singleFloor: 15, recurringFloor: 38,
-    action: "Check measuring board ADC chain, sync cabling, and verify no paired DC Protection Fault (0x0240).",
-    spare: "Measuring board / Ribbon harness",
-  }),
-  Object.freeze({
     bit: 7, mask: 0x0080, hex: "0080", severity: "fault",
     label: "Instantaneous Overcurrent",
     pillars: Object.freeze(["igbt"]),
@@ -122,36 +117,12 @@ const HEALTH_ALARM_CATALOG = Object.freeze([
     spare: "RVAC SPD / FAC fuses / Q4 breaker",
   }),
   Object.freeze({
-    bit: 9, mask: 0x0200, hex: "0200", severity: "critical",
-    label: "DC Protection Fault",
-    pillars: Object.freeze(["dc_insulation"]),
-    weightPerEpisode: 35, singleFloor: 35, recurringFloor: 65,
-    action: "Inspect DC fuses (XFDC), RVDC surge arresters, grounding-kit breaker, and DC-link capacitor bank.",
-    spare: "XFDC fuses / RVDC SPD",
-  }),
-  Object.freeze({
-    bit: 10, mask: 0x0400, hex: "0400", severity: "critical",
-    label: "Insulation / Ground Fault",
-    pillars: Object.freeze(["dc_insulation"]),
-    weightPerEpisode: 40, singleFloor: 45, recurringFloor: 78,
-    action: "Megger-test PV strings & DC combiner boxes for ground leakage / moisture ingress; check Zpos/Zneg trend.",
-    spare: "DC cabling / String connectors / Isolation monitor",
-  }),
-  Object.freeze({
-    bit: 11, mask: 0x0800, hex: "0800", severity: "fault",
+    bit: 11, mask: 0x0800, hex: "0800", severity: "critical",
     label: "Contactor Fault (K1)",
     pillars: Object.freeze(["ac_switchgear"]),
     weightPerEpisode: 25, singleFloor: 28, recurringFloor: 58,
     action: "Inspect AC contactor K1 contacts for pitting/welding, auxiliary feedback contact, and coil supply.",
     spare: "AC Contactor K1",
-  }),
-  Object.freeze({
-    bit: 14, mask: 0x4000, hex: "4000", severity: "critical",
-    label: "DC Overvoltage (>1000 Vdc)",
-    pillars: Object.freeze(["dc_insulation", "igbt"]),
-    weightPerEpisode: 35, singleFloor: 40, recurringFloor: 75,
-    action: "Verify PV string Voc & cold-morning voltage margins; prolonged >1000 Vdc erodes IGBT blocking capability.",
-    spare: "DC bus capacitors / IGBT stage",
   }),
 ]);
 
@@ -201,14 +172,22 @@ const PWR_RED_BIT_GRID_FAULT = 0x08; // bit 3: grid-fault reduction
 const PWR_RED_BIT_HIGH_VDC   = 0x10; // bit 4: high-Vdc power reduction
 const PWR_RED_BIT_HIGH_TEMP  = 0x20; // bit 5: high-temperature thermal derating
 
-// Whole-inverter composite weights across all 6 physical pillars (sum = 1.00)
+// Whole-inverter composite weights across the 4 pure Inverter Hardware pillars (sum = 1.00).
+// DC Field & Insulation and Control/Commboard are 0% weight (diagnostic info only in Passport).
+const HARDWARE_PILLAR_KEYS = Object.freeze([
+  "igbt",
+  "ac_switchgear",
+  "cooling",
+  "capacity_redundancy",
+]);
+
 const PILLAR_WEIGHTS = Object.freeze({
-  igbt:                0.26,
-  ac_switchgear:       0.18,
-  cooling:             0.18,
-  dc_insulation:       0.16,
-  control_comms:       0.10,
-  capacity_redundancy: 0.12,
+  igbt:                0.35,
+  ac_switchgear:       0.25,
+  capacity_redundancy: 0.28,
+  cooling:             0.12,
+  dc_insulation:       0.00,
+  control_comms:       0.00,
 });
 
 const TIER_LABELS = Object.freeze({
@@ -372,7 +351,9 @@ function filterHardwareAlarmRow(row, opts = {}) {
     return {
       accepted: false,
       criticalBits: 0,
-      skipReason: (low16 & NON_CRITICAL_ALARM_MASK) !== 0 ? "non_critical" : "zero",
+      skipReason: (low16 & EXTERNAL_DIAGNOSTIC_ALARM_MASK) !== 0
+        ? "external_dc_or_control"
+        : ((low16 & NON_CRITICAL_ALARM_MASK) !== 0 ? "non_critical" : "zero"),
     };
   }
 
@@ -475,6 +456,7 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
   let artifactSkipped = 0;
   const skippedByReason = {
     non_critical: 0,
+    external_dc_or_control: 0,
     glitch: 0,
     grid_coupled_ac: 0,
     manual_stop_isolation: 0,
@@ -500,6 +482,9 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
         } else if (verdict.skipReason === "non_critical") {
           nonCriticalSkipped++;
           skippedByReason.non_critical++;
+        } else if (verdict.skipReason === "external_dc_or_control") {
+          nonCriticalSkipped++;
+          skippedByReason.external_dc_or_control++;
         } else if (verdict.skipReason && skippedByReason[verdict.skipReason] != null) {
           artifactSkipped++;
           skippedByReason[verdict.skipReason]++;
@@ -913,10 +898,10 @@ function computeInverterHealth(inputs = {}) {
   }
 
   const findings = [];
+  const diagnosticNotes = [];
   const igbtNodeRisks = [];
   const acNodeRisks = [];
   const coolNodeRisks = [];
-  const dcNodeRisks = [];
   const stageSummaries = [];
 
   let anyOnlineStage = false;
@@ -1017,14 +1002,12 @@ function computeInverterHealth(inputs = {}) {
     const bit2 = alarms.by_bit[2]?.episodes || 0;
     const bit4 = alarms.by_bit[4]?.episodes || 0;
     const bit7 = alarms.by_bit[7]?.episodes || 0;
-    const bit14 = alarms.by_bit[14]?.episodes || 0;
 
-    // Include ALL IGBT hardware fault alarms & extra stop motives (rate-normalized for >90d windows)
+    // Include Inverter Hardware IGBT fault alarms & stop motives (rate-normalized for >90d windows)
     const igbtAlarmBoost =
       Math.min(45, normRate(bit7) * 20 + normRate(stops.iac_inst) * 22) +
       Math.min(35, normRate(bit4) * 12 + normRate(stops.iac_rms) * 14) +
-      Math.min(25, normRate(bit2) * 8) +
-      Math.min(30, normRate(bit14) * 16);
+      Math.min(25, normRate(bit2) * 8);
     igbtRisk = _clamp(Math.max(igbtRisk, igbtRisk + igbtAlarmBoost * 0.45));
 
     // Single-factor Watch/Urgent promotion rules (fixes the imbalance <=20 ceiling!)
@@ -1161,7 +1144,10 @@ function computeInverterHealth(inputs = {}) {
     }
     acNodeRisks.push(acRisk);
 
-    // ── Pillar 3: Cooling & Thermal System (node-level) ──
+    // ── Pillar 3: Cooling & Thermal System (node-level, clipping-adjusted) ──
+    // Fewer active stages (<4) naturally run hotter under clipping/higher DC:AC ratio,
+    // so grant clipping headroom and avoid over-weighting passive temperature alone;
+    // real Overtemp trips (0x0020 / stops 7,21) and sustained derating still score strongly.
     const peerDt = peer.peer_temp_delta_c ?? null;
     const peerIntDt = peer.peer_tempint_delta_c ?? null;
     const tempIntP95 = peer.tempint_p95_c ?? null;
@@ -1174,48 +1160,67 @@ function computeInverterHealth(inputs = {}) {
     }
     totalThermalDerateMin += derateMin;
 
-    const peerDtScore = _remap(peerDt, 2.0, 12.0);                 // +5°C → 30, +8°C → 60, +12°C → 100
-    const tempIntAbsScore = _remap(tempIntP95, 58.0, 76.0);        // 80°C threshold
-    const tempIntPeerScore = _remap(peerIntDt, 2.5, 10.0);
-    const tempIntScore = Math.max(tempIntAbsScore, tempIntPeerScore);
-    const derateScore = _remap(derateMin, 10, 180);                // 30m → 12, 60m → 29, 180m → 100
-    const tripScore = _clamp(Math.max(normRate(thermalStops) * 24, normRate(bit5) * 20));
+    const clippingHeadroomC = configuredSlaves.length > 0 && configuredSlaves.length < TOTAL_STAGE_BAYS_PER_INVERTER
+      ? Math.min(9.0, (TOTAL_STAGE_BAYS_PER_INVERTER - configuredSlaves.length) * 3.5 + 0.5)
+      : 0;
+    const adjPeerDt = peerDt != null ? Math.max(0, peerDt - clippingHeadroomC) : null;
+    const adjPeerIntDt = peerIntDt != null ? Math.max(0, peerIntDt - clippingHeadroomC * 0.6) : null;
 
+    const peerDtScore = _remap(adjPeerDt, 5.0, 20.0);              // gentle curve after clipping adjustment
+    const tempIntAbsScore = _remap(tempIntP95, 64.0, 79.0);        // 80°C cabinet trip threshold
+    const tempIntPeerScore = _remap(adjPeerIntDt, 5.0, 15.0);
+    const tempIntScore = Math.max(tempIntAbsScore, tempIntPeerScore);
+    const derateScore = _remap(derateMin, 30, 240);                // sustained derating only
+    const tripScore = _clamp(Math.max(normRate(thermalStops) * 24, normRate(bit5) * 22));
+
+    const hasThermalFault = (
+      thermalStops > 0 ||
+      bit5 > 0 ||
+      derateMin >= 90 ||
+      Boolean(peer.open_ntc_fault) ||
+      (tempIntP95 != null && tempIntP95 >= 74)
+    );
     let coolRisk = _clamp(
       Math.max(
-        0.35 * peerDtScore + 0.20 * tempIntScore + 0.25 * derateScore + 0.20 * tripScore,
-        peerDtScore * 0.85,
-        derateScore * 0.90,
+        0.20 * peerDtScore + 0.15 * tempIntScore + 0.30 * derateScore + 0.35 * tripScore,
+        peerDtScore * 0.42,
+        derateScore * 0.75,
         tripScore * 0.85,
-        tempIntScore * 0.80,
+        tempIntScore * 0.50,
       ),
     );
+    // Passive temperature readings alone (without overtemp trips / heavy derating / open NTC / >=74°C cabinet)
+    // must NOT over-penalize clipping nodes with fewer stages: stay Healthy (<=22) unless extreme (>+11°C above clipping margin, capped <=32).
+    if (!hasThermalFault) {
+      const passiveCap = (adjPeerDt != null && adjPeerDt >= 11.0) ? 32 : 22;
+      coolRisk = Math.min(coolRisk, passiveCap);
+    }
 
-    if (peerDt != null && peerDt >= 5.0) {
+    if (adjPeerDt != null && adjPeerDt >= 11.0) {
       hotHeatsinkNodes++;
-      coolRisk = Math.max(coolRisk, peerDt >= 9.0 ? 60 : 30);
+      coolRisk = Math.max(coolRisk, 30);
       findings.push(_finding(
-        peerDt >= 9 ? "degraded" : "watch", "cooling", slave,
-        `N${slave} running +${peerDt.toFixed(1)} °C hotter than fleet peers at matched load`,
+        "watch", "cooling", slave,
+        `N${slave} running +${peerDt.toFixed(1)} °C hotter than peers${clippingHeadroomC > 0 ? " (well above clipping margin)" : ""}`,
         "Inspect N" + slave + " cooling fan, clean heatsink fins, and check thermal interface paste.",
         "IGBT cooling fan / Thermal paste",
       ));
     }
-    if ((tempIntP95 != null && tempIntP95 >= 65) || (peerIntDt != null && peerIntDt >= 5.0)) {
+    if ((tempIntP95 != null && tempIntP95 >= 74) || (adjPeerIntDt != null && adjPeerIntDt >= 9.0)) {
       hotCabinetNodes++;
-      coolRisk = Math.max(coolRisk, (tempIntP95 != null && tempIntP95 >= 73) ? 62 : 28);
+      coolRisk = Math.max(coolRisk, (tempIntP95 != null && tempIntP95 >= 75) ? 45 : 28);
     }
-    if (derateMin >= 30) {
-      coolRisk = Math.max(coolRisk, derateMin >= 120 ? 62 : 32);
+    if (derateMin >= 60) {
+      coolRisk = Math.max(coolRisk, derateMin >= 180 ? 55 : 30);
       findings.push(_finding(
-        derateMin >= 120 ? "degraded" : "watch", "cooling", slave,
-        `N${slave} silent thermal power derating (${derateMin} min in last 14d, reg 30117 bit 5)`,
-        "Power output is being thermally throttled before 78 °C trip — clean filters & verify fan airflow.",
+        derateMin >= 180 ? "degraded" : "watch", "cooling", slave,
+        `N${slave} thermal power derating (${derateMin} min in last 14d, reg 30117 bit 5)`,
+        "Clean cabinet filters & verify fan airflow.",
         "Air filter mat / Cabinet fan",
       ));
     }
     if (peer.open_ntc_fault) {
-      coolRisk = Math.max(coolRisk, 38);
+      coolRisk = Math.max(coolRisk, 35);
       findings.push(_finding(
         "watch", "cooling", slave,
         `N${slave} heatsink temperature sensor fault (open NTC / -14 °C sentinel)`,
@@ -1225,7 +1230,7 @@ function computeInverterHealth(inputs = {}) {
     }
     coolNodeRisks.push(coolRisk);
 
-    // ── Pillar 4: DC Field, Insulation & Yield (node-level) ──
+    // ── External DC Field & Insulation (0% scoring weight — diagnostic info only for Passport) ──
     const zmin = peer.zmin_kohm ?? null;
     if (zmin != null && (minZOhm == null || zmin < minZOhm)) minZOhm = zmin;
     const yieldPct = peer.peer_yield_pct ?? null;
@@ -1233,105 +1238,57 @@ function computeInverterHealth(inputs = {}) {
       worstPeerYieldPct = yieldPct;
     }
     const effDelta = peer.efficiency_delta_pct ?? null;
-    const vpvAsym = peer.vpv_asymmetry_pct ?? null;
-    const highVdcMin = Number(peer.high_vdc_derate_min || 0);
 
-    const zScore = zmin != null ? _remapInverse(zmin, 600, 60) : 0; // <600 kOhm starts, <200=74, <60=100
-    const asymScore = _remap(vpvAsym, 20, 60);
-    const yieldScore = yieldPct != null ? _remapInverse(yieldPct, 92, 65) : 0; // <92% starts, 80%=44, 65%=100
-    const effScore = (effDelta != null && effDelta < -1.5) ? _remap(-effDelta, 1.5, 6.0) : 0;
-    const highVdcScore = _remap(highVdcMin, 15, 180);
-
-    const bit9 = alarms.by_bit[9]?.episodes || 0;   // DC Protection Fault
-    const bit10 = alarms.by_bit[10]?.episodes || 0; // Insulation / Ground Fault
-    const bit9Rate = normRate(bit9);
-    const bit10Rate = normRate(bit10);
-    const bit14Rate = normRate(bit14);
-    const dcAlarmScore = _clamp(
-      bit10Rate * 38 + Math.min(82, bit9Rate * 8.5) + bit14Rate * 28 +
-      normRate(stops.aisl_dc) * 38 + normRate(stops.fus_dc) * 45 + normRate(stops.vin) * 30,
-    );
-
-    let dcRisk = _clamp(
-      Math.max(
-        0.25 * zScore + 0.15 * asymScore + 0.25 * yieldScore + 0.10 * effScore + 0.25 * dcAlarmScore,
-        zScore * 0.90,
-        yieldScore * 0.80,
-        dcAlarmScore * 0.95,
-        highVdcScore * 0.75,
-      ),
-    );
-
-    if (bit10 > 0 || Number(stops.aisl_dc || 0) > 0) {
-      const cnt = Math.max(bit10, Number(stops.aisl_dc || 0));
-      const cntRate = Math.max(bit10Rate, normRate(stops.aisl_dc));
-      dcRisk = Math.max(dcRisk, cntRate >= 2 ? 78 : 52);
-      if (cntRate >= 2) hardVetoFloor = Math.max(hardVetoFloor, 75);
-      findings.push(_finding(
-        cntRate >= 2 ? "urgent" : "degraded", "dc_insulation", slave,
-        `N${slave} DC Insulation / Ground Fault (0x0400 ×${cnt})`,
+    if (Number(stops.aisl_dc || 0) > 0) {
+      diagnosticNotes.push(_finding(
+        "info", "dc_field", slave,
+        `N${slave} External DC Insulation / Ground Fault stop (×${stops.aisl_dc}) — check PV strings/combiners`,
         "Isolate DC strings and megger-test PV cabling/combiner boxes for ground leakage.",
-        "DC string cabling / Connectors",
+        null,
       ));
     } else if (zmin != null && zmin < 400) {
-      dcRisk = Math.max(dcRisk, zmin < 150 ? 60 : 30);
-      findings.push(_finding(
-        zmin < 150 ? "degraded" : "watch", "dc_insulation", slave,
-        `N${slave} low DC ground impedance (min Z = ${zmin} kΩ in last 14d)`,
-        "Check morning-dew / rain moisture ingress in combiner boxes & MC4 connectors before ground-fault trip.",
-        "DC connectors / Combiner seals",
+      diagnosticNotes.push(_finding(
+        "info", "dc_field", slave,
+        `N${slave} Low DC ground impedance (min Z = ${zmin} kΩ in last 14d) — external PV field moisture/leakage`,
+        "Check combiner boxes & MC4 connectors for moisture ingress.",
+        null,
       ));
     }
     if (Number(stops.fus_dc || 0) > 0) {
-      dcRisk = Math.max(dcRisk, normRate(stops.fus_dc) >= 2 ? 72 : 55);
-      findings.push(_finding(
-        "degraded", "dc_insulation", slave,
-        `N${slave} Blown DC Fuse (MOTIVO_PARO_FUS_DC ×${stops.fus_dc})`,
-        "Inspect XFDC string/bus fuses and verify no shorted PV string before replacement.",
-        "XFDC DC fuses",
+      diagnosticNotes.push(_finding(
+        "info", "dc_field", slave,
+        `N${slave} Blown DC Fuse stop (MOTIVO_PARO_FUS_DC ×${stops.fus_dc})`,
+        "Inspect XFDC / SCB string fuses before replacement.",
+        null,
       ));
     }
-    if (bit9 > 0) {
-      dcRisk = Math.max(dcRisk, bit9Rate >= 10 ? 78 : bit9Rate >= 4 ? 54 : bit9Rate >= 1 ? 26 : 16);
-      findings.push(_finding(
-        bit9Rate >= 10 ? "urgent" : bit9Rate >= 4 ? "degraded" : "watch", "dc_insulation", slave,
-        `N${slave} DC Protection Fault (0x0200 ×${bit9})`,
-        "Inspect XFDC fuses, RVDC surge arresters, and grounding-kit breaker.",
-        "XFDC fuses / RVDC SPD",
-      ));
-    }
-    if (bit14 > 0 || Number(stops.vin || 0) > 0) {
-      const cnt = Math.max(bit14, Number(stops.vin || 0));
-      dcRisk = Math.max(dcRisk, cnt >= 2 ? 75 : 42);
-      findings.push(_finding(
-        cnt >= 2 ? "urgent" : "watch", "dc_insulation", slave,
-        `N${slave} DC Overvoltage >1000 Vdc (0x4000 ×${cnt})`,
-        "Check string Voc sizing and cold-weather open-circuit voltage spikes.",
-        "DC bus capacitors",
+    if (Number(stops.vin || 0) > 0) {
+      diagnosticNotes.push(_finding(
+        "info", "dc_field", slave,
+        `N${slave} DC Overvoltage stop (MOTIVO_PARO_VIN ×${stops.vin}) — string Voc / cold morning`,
+        "Check PV string Voc sizing.",
+        null,
       ));
     }
     if (yieldPct != null && yieldPct < 88) {
-      dcRisk = Math.max(dcRisk, yieldPct < 75 ? 55 : 28);
-      findings.push(_finding(
-        yieldPct < 75 ? "degraded" : "watch", "dc_insulation", slave,
-        `N${slave} silent yield underperformance (${yieldPct.toFixed(0)}% of fleet peer median, non-curtailed)`,
-        "Check for blown DC string fuses, tripped combiner breaker, shading/soiling, or MPPT clamping.",
-        "DC string fuses",
+      diagnosticNotes.push(_finding(
+        "info", "dc_field", slave,
+        `N${slave} Array yield ${yieldPct.toFixed(0)}% vs peers (non-curtailed) — check shading/soiling/SCB fuses`,
+        "Inspect PV strings, SCB fuses, and shading/soiling.",
+        null,
       ));
     }
     if (effDelta != null && effDelta <= -3.0) {
-      dcRisk = Math.max(dcRisk, 30);
-      findings.push(_finding(
-        "watch", "dc_insulation", slave,
-        `N${slave} low conversion efficiency (${peer.efficiency_pct?.toFixed(1)}%, ${effDelta.toFixed(1)}% vs peers)`,
-        "Check DC/AC sensor calibration (TrinPM20) and elevated bridge switching losses.",
-        "Current/Voltage calibration",
+      diagnosticNotes.push(_finding(
+        "info", "dc_field", slave,
+        `N${slave} Conversion efficiency ${peer.efficiency_pct?.toFixed(1)}% (${effDelta.toFixed(1)}% vs peers)`,
+        "Check DC/AC sensor calibration (TrinPM20).",
+        null,
       ));
     }
-    dcNodeRisks.push(dcRisk);
 
-    // Worst per-node risk across its 4 hardware dimensions
-    const nodeRisk = _clamp(Math.max(igbtRisk, acRisk, coolRisk, dcRisk));
+    // Worst per-node risk across its 3 pure Inverter Hardware dimensions (IGBT, AC/K1, Cooling)
+    const nodeRisk = _clamp(Math.max(igbtRisk, acRisk, coolRisk));
     const nodeTier = (peer.sample_count === 0 && alarms.total_episodes === 0 && nodeRisk === 0)
       ? "offline"
       : tierForRisk(nodeRisk);
@@ -1340,7 +1297,7 @@ function computeInverterHealth(inputs = {}) {
       atRiskCapacityKw += ratedKw;
     }
 
-    // Pick single crisp top issue for the stage matrix
+    // Pick single crisp top hardware issue for the stage matrix
     const stageFindings = findings.filter((f) => f.node === slave);
     const sevOrder = { urgent: 3, degraded: 2, watch: 1, info: 0 };
     stageFindings.sort((a, b) => (sevOrder[b.severity] || 0) - (sevOrder[a.severity] || 0));
@@ -1355,7 +1312,7 @@ function computeInverterHealth(inputs = {}) {
       igbt_risk: _round1(igbtRisk),
       ac_risk: _round1(acRisk),
       cooling_risk: _round1(coolRisk),
-      dc_risk: _round1(dcRisk),
+      dc_risk: 0,
       temp_ci_c: peer.temp_ci_now_c ?? null,
       tempint_c: peer.tempint_now_c ?? null,
       peer_temp_delta_c: peerDt,
@@ -1383,17 +1340,14 @@ function computeInverterHealth(inputs = {}) {
     ));
   }
 
-  // ── Aggregate Pillars 1–4 across configured nodes ──
+  // ── Aggregate Hardware Pillars 1–3 across configured nodes ──
   const igbtPillarRisk = _aggregateNodeRisks(igbtNodeRisks);
   const acPillarRisk = _aggregateNodeRisks(acNodeRisks);
   let coolPillarRisk = _aggregateNodeRisks(coolNodeRisks);
   if (hotCabinetNodes >= 2) coolPillarRisk = _clamp(Math.max(coolPillarRisk, coolPillarRisk + 10));
-  const dcPillarRisk = _aggregateNodeRisks(dcNodeRisks);
 
-  // ── Pillar 5: Control Board, Commboard & Telemetry Reliability ──
+  // ── Control & Commboard Diagnostic Info (0% scoring weight — Passport info only) ──
   const commMeta = commboardGenerationForInverter(inv);
-  const wdAlarmEpisodes = invCriticalAlarmBreakdown[3]?.episodes || 0;
-  const adcAlarmEpisodes = invCriticalAlarmBreakdown[6]?.episodes || 0;
   const dspStopCount = Number(control.dsp_stop_count || 0);
   const availPct = control.availability_14d_pct != null ? Number(control.availability_14d_pct) : null;
   const rtcInvalidNodes = Number(control.rtc_invalid_nodes || 0);
@@ -1404,86 +1358,52 @@ function computeInverterHealth(inputs = {}) {
   const cmdFailRatePct = control.command_fail_rate_pct != null ? Number(control.command_fail_rate_pct) : null;
   const cmdTotal = Number(control.command_total_count || 0);
 
-  // Per Slice κ.7 field ruling: standalone 0x0040 (ADC/Sync without DC protection)
-  // is a mild watch indicator capped at 28 so lone ADC blips don't falsely push
-  // healthy inverters to Urgent; genuine Watchdog resets and DSP stops scale cleanly.
-  const wdRate = normRate(wdAlarmEpisodes);
-  const adcRate = normRate(adcAlarmEpisodes);
-  const dspStopRate = normRate(dspStopCount);
-  const dspFaultScore = _clamp(
-    Math.min(85, wdRate * 6.5) +
-    Math.min(28, adcRate * 1.4) +
-    Math.min(85, dspStopRate * 20),
-  );
-  const availScore = availPct != null ? _remapInverse(availPct, 98, 55) : 0;
-  const rtcScore = _clamp(
-    rtcInvalidNodes * 25 +
-    frozenCounterNodes * 30 +
-    (rtcDriftMaxS != null ? _remap(rtcDriftMaxS, 120, 1800) * 0.5 : 0),
-  );
-  const cmdScore = (cmdTotal >= 3 && cmdFailRatePct != null) ? _remap(cmdFailRatePct, 5, 50) : 0;
-  const fwObsolScore = _clamp(
-    (commMeta.is_legacy ? 22 : 0) +
-    (fwDriftCount > 0 || fwDistinctCount > 1 ? 25 : 0),
-  );
-
-  let controlPillarRisk = _clamp(
-    Math.max(
-      0.30 * dspFaultScore + 0.30 * availScore + 0.15 * rtcScore + 0.10 * cmdScore + 0.15 * fwObsolScore,
-      dspFaultScore * 0.85,
-      availScore * 0.85,
-      rtcScore * 0.75,
-      fwObsolScore * 0.90,
-    ),
-  );
-
   if (commMeta.is_legacy) {
-    findings.push(_finding(
+    diagnosticNotes.push(_finding(
       "info", "control_comms", 0,
-      "Legacy 2014 Boa/RTOS commboard (RS-485/.S flashing only — obsolescence risk)",
-      "Include in future-proofing upgrade roadmap to modern Linux commboard (AAX1031CN/AAX0057).",
-      "Modern Linux Commboard (AAX1031CN)",
+      "Legacy 2014 Boa/RTOS commboard (RS-485/.S flashing only — future-proofing note)",
+      "Include in upgrade roadmap to modern Linux commboard (AAX1031CN/AAX0057).",
+      null,
     ));
   }
   if (fwDriftCount > 0 || fwDistinctCount > 1) {
-    findings.push(_finding(
-      "watch", "control_comms", 0,
-      `Firmware version mismatch across inverter stages (${fwDistinctCount} versions / ${fwDriftCount} non-canonical)`,
-      "Audit firmware parity across N1–N4 and align to canonical fleet firmware.",
-      "Firmware standardization",
+    diagnosticNotes.push(_finding(
+      "info", "control_comms", 0,
+      `Firmware version mismatch across stages (${fwDistinctCount} versions / ${fwDriftCount} non-canonical)`,
+      "Audit firmware parity across N1–N4.",
+      null,
     ));
   }
-  if (wdAlarmEpisodes > 0 || dspStopCount > 0) {
-    const cnt = Math.max(wdAlarmEpisodes, dspStopCount);
-    findings.push(_finding(
-      cnt >= 3 ? "degraded" : "watch", "control_comms", 0,
-      `DSP / Control board resets or SPI/ADC faults (×${cnt})`,
-      "Check DSP control board power supply, measuring board ribbon cables, and poll rate (<=1 Hz).",
-      "DSP control board / Measuring board",
+  if (dspStopCount > 0) {
+    diagnosticNotes.push(_finding(
+      "info", "control_comms", 0,
+      `DSP / SPI / ADC stop events (×${dspStopCount})`,
+      "Check measuring board ribbon cables and commboard poll rate (<=1 Hz).",
+      null,
     ));
   }
   if (availPct != null && availPct < 92 && configuredSlaves.length > 0) {
-    findings.push(_finding(
-      availPct < 75 ? "degraded" : "watch", "control_comms", 0,
-      `Low 14-day daytime availability (${availPct.toFixed(1)}%)`,
-      "Inspect commboard Ethernet/RS-485 stability, switch port, and unscheduled trip history.",
-      "Commboard / Ethernet link",
+    diagnosticNotes.push(_finding(
+      "info", "control_comms", 0,
+      `14-day daytime comms/report availability: ${availPct.toFixed(1)}%`,
+      "Check Ethernet/RS-485 link stability or unscheduled outage log.",
+      null,
     ));
   }
   if (rtcInvalidNodes > 0 || frozenCounterNodes > 0) {
-    findings.push(_finding(
-      "watch", "control_comms", 0,
-      `Clock/Counter anomaly (${rtcInvalidNodes} invalid RTC, ${frozenCounterNodes} frozen counter)`,
-      "Sync inverter RTC and inspect control-board backup battery / NVRAM.",
-      "Control board RTC battery",
+    diagnosticNotes.push(_finding(
+      "info", "control_comms", 0,
+      `Clock/Counter note (${rtcInvalidNodes} invalid RTC, ${frozenCounterNodes} frozen counter)`,
+      "Sync inverter RTC if needed.",
+      null,
     ));
   }
   if (cmdTotal >= 3 && cmdFailRatePct != null && cmdFailRatePct >= 20) {
-    findings.push(_finding(
-      "watch", "control_comms", 0,
-      `APC / Grid-control command failures (${cmdFailRatePct.toFixed(0)}% of ${cmdTotal} writes)`,
-      "Verify Modbus holding-register response and commboard queue health before NGCP dispatch.",
-      "Commboard",
+    diagnosticNotes.push(_finding(
+      "info", "control_comms", 0,
+      `APC / Grid-control write failures (${cmdFailRatePct.toFixed(0)}% of ${cmdTotal} writes)`,
+      "Verify Modbus queue health.",
+      null,
     ));
   }
 
@@ -1523,9 +1443,9 @@ function computeInverterHealth(inputs = {}) {
     ));
   }
 
-  // ── Live Critical Alarm Immediate Promotion ──
+  // ── Live Hardware Critical Alarm Immediate Promotion ──
   if (liveCriticalMask !== 0) {
-    const hasSevereLive = (liveCriticalMask & (0x0100 | 0x0200 | 0x0400 | 0x4000)) !== 0;
+    const hasSevereLive = (liveCriticalMask & (0x0100 | 0x0080 | 0x0020 | 0x0800)) !== 0;
     hardVetoFloor = Math.max(hardVetoFloor, hasSevereLive ? 65 : 35);
     findings.push(_finding(
       hasSevereLive ? "urgent" : "degraded", "igbt", 0,
@@ -1535,13 +1455,11 @@ function computeInverterHealth(inputs = {}) {
     ));
   }
 
-  // ── Whole-Inverter Composite Score (Worst-Pillar-Dominant + Breadth) ──
+  // ── Pure 4-Pillar Inverter Hardware Composite Score (Worst-Pillar-Dominant + Breadth) ──
   const pillarValues = {
     igbt: _round1(igbtPillarRisk),
     ac_switchgear: _round1(acPillarRisk),
     cooling: _round1(coolPillarRisk),
-    dc_insulation: _round1(dcPillarRisk),
-    control_comms: _round1(controlPillarRisk),
     capacity_redundancy: _round1(capacityPillarRisk),
   };
 
@@ -1559,19 +1477,16 @@ function computeInverterHealth(inputs = {}) {
       PILLAR_WEIGHTS.igbt                * igbtPillarRisk +
       PILLAR_WEIGHTS.ac_switchgear       * acPillarRisk +
       PILLAR_WEIGHTS.cooling             * coolPillarRisk +
-      PILLAR_WEIGHTS.dc_insulation       * dcPillarRisk +
-      PILLAR_WEIGHTS.control_comms       * controlPillarRisk +
       PILLAR_WEIGHTS.capacity_redundancy * capacityPillarRisk;
 
     const sortedPillars = Object.values(pillarValues).sort((a, b) => b - a);
     const worstPillar = sortedPillars[0] || 0;
     const secondWorst = sortedPillars[1] || 0;
-    // Count how many pillars are elevated (>=25) to amplify multi-device degradation
+    // Count how many hardware pillars are elevated (>=25) to amplify multi-device degradation
     const elevatedCount = sortedPillars.filter((v) => v >= 25).length;
     const breadthBonus = elevatedCount >= 3 ? (elevatedCount - 2) * 4 : 0;
 
-    // Worst-pillar dominance: never average away a single dying device,
-    // while keeping pure Legacy-2014-only info (20 * 0.72 = 14.4) safely Healthy.
+    // Worst-pillar dominance: never average away a single dying inverter subsystem
     const dominantRisk = 0.72 * worstPillar + 0.28 * secondWorst + breadthBonus;
     compositeRisk = _clamp(Math.max(weightedRisk, dominantRisk, hardVetoFloor));
     overallTier = isSilent && compositeRisk < 25 ? "offline" : tierForRisk(compositeRisk);
@@ -1660,20 +1575,6 @@ function computeInverterHealth(inputs = {}) {
         hot_cabinet_nodes: hotCabinetNodes,
         hot_heatsink_nodes: hotHeatsinkNodes,
       }),
-      dc_insulation: mkPillar("dc_insulation", "DC Field & Insulation", dcPillarRisk, {
-        zmin_kohm: minZOhm,
-        worst_peer_yield_pct: worstPeerYieldPct,
-      }),
-      control_comms: mkPillar("control_comms", "Control & Commboard", controlPillarRisk, {
-        commboard_gen: commMeta.gen,
-        commboard_label: commMeta.label,
-        is_legacy_commboard: commMeta.is_legacy,
-        availability_14d_pct: availPct != null ? _round1(availPct) : null,
-        rtc_invalid_nodes: rtcInvalidNodes,
-        frozen_counter_nodes: frozenCounterNodes,
-        firmware_drift_nodes: fwDriftCount,
-        command_fail_rate_pct: cmdFailRatePct != null ? _round1(cmdFailRatePct) : null,
-      }),
       capacity_redundancy: mkPillar("capacity_redundancy", "Capacity & Redundancy", capacityPillarRisk, {
         configured_stages: configuredCount,
         total_bays: TOTAL_STAGE_BAYS_PER_INVERTER,
@@ -1682,13 +1583,31 @@ function computeInverterHealth(inputs = {}) {
         lost_capacity_kw: lostCapacityKw,
       }),
     },
+    external_diagnostics: {
+      dc_field: {
+        zmin_kohm: minZOhm,
+        worst_peer_yield_pct: worstPeerYieldPct,
+        notes: diagnosticNotes.filter((n) => n.pillar === "dc_field").slice(0, 6),
+      },
+      control_comms: {
+        commboard_gen: commMeta.gen,
+        commboard_label: commMeta.label,
+        is_legacy_commboard: commMeta.is_legacy,
+        availability_14d_pct: availPct != null ? _round1(availPct) : null,
+        rtc_invalid_nodes: rtcInvalidNodes,
+        frozen_counter_nodes: frozenCounterNodes,
+        firmware_drift_nodes: fwDriftCount,
+        command_fail_rate_pct: cmdFailRatePct != null ? _round1(cmdFailRatePct) : null,
+        notes: diagnosticNotes.filter((n) => n.pillar === "control_comms").slice(0, 6),
+      },
+    },
     nodes: stageSummaries,
     critical_alarms: {
       total_episodes: totalCriticalAlarms,
       live_mask: liveCriticalMask,
       live_labels: [...liveCriticalLabels],
       breakdown: Object.values(invCriticalAlarmBreakdown).sort((a, b) => b.episodes - a.episodes),
-      excluded_non_critical_bits: NON_CRITICAL_ALARM_BITS,
+      excluded_non_critical_bits: [...NON_CRITICAL_ALARM_BITS, ...EXTERNAL_DIAGNOSTIC_ALARM_BITS].sort((a, b) => a - b),
     },
     top_findings: findings.slice(0, 8),
     recommended_actions: recommendedActions.slice(0, 8),
@@ -1717,6 +1636,8 @@ module.exports = {
   // Constants
   NON_CRITICAL_ALARM_BITS,
   NON_CRITICAL_ALARM_MASK,
+  EXTERNAL_DIAGNOSTIC_ALARM_BITS,
+  EXTERNAL_DIAGNOSTIC_ALARM_MASK,
   CRITICAL_HEALTH_ALARM_MASK,
   FIELD_INSPECTION_ALWAYS_MASK,
   MIN_LONG_DOWNTIME_SEC,
@@ -1729,6 +1650,7 @@ module.exports = {
   ALL_CRITICAL_STOP_MOTIVES,
   LEGACY_BOA_COMMBOARD_INVERTERS,
   MODERN_LINUX_COMMBOARD_INVERTERS,
+  HARDWARE_PILLAR_KEYS,
   PILLAR_WEIGHTS,
   TIER_LABELS,
   TOTAL_STAGE_BAYS_PER_INVERTER,

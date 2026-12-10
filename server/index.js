@@ -67,6 +67,7 @@ const {
   listArchiveMonthKeys,
   queryAllAlarmsArchiveAware,
   queryStopReasonsRangeArchiveAware,
+  queryDailyEnergyActivityArchiveAware,
   archiveStopReasonsBeforeCutoff,
   archiveReadingsRows,
   archiveEnergyRows,
@@ -16615,6 +16616,7 @@ function _buildInverterHealthCtx() {
     loadCriticalPatterns,
     queryAllAlarmsArchiveAware,
     queryStopReasonsRangeArchiveAware,
+    queryDailyEnergyActivityArchiveAware,
     listArchiveMonthKeys,
     ratedKwPerNode: NODE_KW_MAX,
     totalInverters: Math.max(1, Number(getSetting("inverterCount", 27)) || 27),
@@ -16759,6 +16761,130 @@ app.get("/api/contactor/fleet.xlsx", async (req, res) => {
   }
 });
 
+// GET /api/inverter-health/maintenance — Fleet-wide PMS & CMS maintenance log
+app.get("/api/inverter-health/maintenance", (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
+  try {
+    const rawInv = req.query?.inverter;
+    const inv = rawInv != null && String(rawInv).trim() !== "" && String(rawInv) !== "all"
+      ? Number(rawInv)
+      : null;
+    if (inv != null && (!Number.isFinite(inv) || inv < 1 || inv > 99)) {
+      return res.status(400).json({ ok: false, error: "Invalid inverter number" });
+    }
+    const rawType = String(req.query?.type || "").trim().toLowerCase();
+    const limit = Math.max(1, Math.min(5000, Number(req.query?.limit) || 2500));
+    const allRows = inverterHealthService.listMaintenanceLogs(db, inv, limit, null);
+    let pmsCount = 0;
+    let cmsCount = 0;
+    for (const r of allRows) {
+      if (r.record_type === "pms") pmsCount++;
+      else cmsCount++;
+    }
+    const entries = rawType === "pms"
+      ? allRows.filter((r) => r.record_type === "pms")
+      : rawType === "cms"
+        ? allRows.filter((r) => r.record_type !== "pms")
+        : (rawType && rawType !== "all")
+          ? allRows.filter((r) => (r.record_type || "maintenance") === rawType)
+          : allRows;
+    res.json({
+      ok: true,
+      entries,
+      counts: { total: allRows.length, pms: pmsCount, cms: cmsCount },
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// POST /api/inverter-health/maintenance/batch — Log one or more PMS/CMS entries atomically
+app.post("/api/inverter-health/maintenance/batch", express.json(), (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res, "", { forwardOperatorAuth: true });
+  try {
+    const body = req.body || {};
+    const list = Array.isArray(body.entries) ? body.entries : [];
+    if (list.length === 0) {
+      return res.status(400).json({ ok: false, error: "At least one maintenance entry is required" });
+    }
+    const invMax = Math.max(27, Number(getSetting("inverterCount", 27)) || 27);
+    const headerActor = String(req.headers["x-dashboard-operator"] || "").trim();
+    const sessionUser = req.dashboardAuth?.session?.username || "";
+    const defaultActor = String(body.performed_by || headerActor || sessionUser || getSetting("operatorName", "OPERATOR")).trim() || "OPERATOR";
+
+    const normalized = list.map((item) => {
+      const inv = Number(item?.inverter);
+      if (!Number.isFinite(inv) || inv < 1 || inv > invMax) {
+        throw new Error(`Invalid inverter number: ${item?.inverter}`);
+      }
+      return {
+        inverter: inv,
+        slave: Number(item?.slave || 0),
+        subsystem: item?.subsystem || "all",
+        record_type: item?.record_type || "maintenance",
+        part_code: item?.part_code || "",
+        qty: item?.qty,
+        action_type: item?.action_type,
+        notes: item?.notes || "",
+        performed_by: String(item?.performed_by || defaultActor).trim() || defaultActor,
+        performed_date: item?.performed_date,
+        performed_at_ms: item?.performed_at_ms,
+        reset_baseline: item?.reset_baseline === true || Number(item?.reset_baseline) === 1,
+      };
+    });
+
+    const created = inverterHealthService.addMaintenanceBatch(db, normalized);
+    try {
+      const invList = [...new Set(created.map((e) => e.inverter))].sort((a, b) => a - b);
+      const first = created[0];
+      insertAuditLogRow({
+        ts: Date.now(),
+        operator: first.performed_by,
+        inverter: invList.length === 1 ? invList[0] : 0,
+        node: invList.length === 1 ? Number(first.slave || 0) : 0,
+        action: "health_maintenance_logged",
+        scope: String(first.record_type || "maintenance"),
+        result: "ok",
+        reason: `${first.action_type} (${invList.length === 1 ? `INV ${invList[0]}` : `${invList.length} inverters: ${invList.join(",")}`})`.slice(0, 300),
+      });
+    } catch (_) {}
+    res.json({ ok: true, entries: created, count: created.length });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// PUT /api/inverter-health/maintenance/:id — Update an existing PMS/CMS record
+app.put("/api/inverter-health/maintenance/:id", express.json(), (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res, "", { forwardOperatorAuth: true });
+  try {
+    const body = req.body || {};
+    const headerActor = String(req.headers["x-dashboard-operator"] || "").trim();
+    const sessionUser = req.dashboardAuth?.session?.username || "";
+    const actor = String(body.performed_by || headerActor || sessionUser || getSetting("operatorName", "OPERATOR")).trim() || "OPERATOR";
+    const entry = inverterHealthService.updateMaintenanceLog(db, req.params.id, {
+      ...body,
+      performed_by: body.performed_by != null && String(body.performed_by).trim() ? body.performed_by : undefined,
+    });
+    if (!entry) return res.status(404).json({ ok: false, error: "Maintenance log not found" });
+    try {
+      insertAuditLogRow({
+        ts: Date.now(),
+        operator: actor,
+        inverter: Number(entry.inverter || 0),
+        node: Number(entry.slave || 0),
+        action: "health_maintenance_updated",
+        scope: String(entry.record_type || "maintenance"),
+        result: "ok",
+        reason: `Updated #${entry.id}: ${entry.action_type}${entry.notes ? ` — ${entry.notes}` : ""}`.slice(0, 300),
+      });
+    } catch (_) {}
+    res.json({ ok: true, entry });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
 // DELETE /api/inverter-health/maintenance/:id — Delete maintenance record
 app.delete("/api/inverter-health/maintenance/:id", (req, res) => {
   if (isRemoteMode()) return proxyToRemote(req, res, "", { forwardOperatorAuth: true });
@@ -16849,6 +16975,7 @@ app.post("/api/inverter-health/:inverter/maintenance", express.json(), (req, res
       action_type: body.action_type,
       notes: body.notes || "",
       performed_by: performedBy,
+      performed_date: body.performed_date,
       performed_at_ms: body.performed_at_ms,
       reset_baseline: body.reset_baseline !== false,
     });

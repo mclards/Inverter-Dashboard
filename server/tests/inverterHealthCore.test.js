@@ -130,13 +130,15 @@ test("classifyCriticalAlarms excludes external DC field/comms bits, remotely-res
     { ts: midday1100Manila + 90_000,    cleared_ts: midday1100Manila + 690_000, alarm_value: 0x0200 }, // DC Prot (external DC field)
     { ts: sunrise534Manila + 180_000,   cleared_ts: sunrise534Manila + 780_000, alarm_value: 0x0400 }, // Insulation (external DC field)
     { ts: midday1100Manila + 180_000,   cleared_ts: midday1100Manila + 780_000, alarm_value: 0x4000 }, // DC Overvoltage (external PV string)
-    // Excluded remotely-resettable / operational artifacts on hardware bits:
-    { ts: midday1100Manila + 60_000,    cleared_ts: midday1100Manila + 65_000,  alarm_value: 0x0004 }, // Brief 5s CurrCtrl blip
+    // Excluded brief <5s control blip & operational artifacts on hardware bits:
+    { ts: midday1100Manila + 60_000,    cleared_ts: midday1100Manila + 62_000,  alarm_value: 0x0004 }, // Brief 2s CurrCtrl blip (<5s)
     { ts: midday1100Manila + 120_000,   cleared_ts: midday1100Manila + 900_000, alarm_value: 0x1100 }, // Operator manual stop + AC breaker open
     { ts: midday1100Manila + 150_000,   cleared_ts: midday1100Manila + 900_000, alarm_value: 0x0103 }, // External grid Freq+Vac+AC Prot
     { ts: plantWideTime,                cleared_ts: plantWideTime + 600_000,    alarm_value: 0x0100 }, // Simultaneous 6-inverter grid outage
-    // Retained pure inverter hardware faults:
-    { ts: midday1100Manila + 240_000,   cleared_ts: midday1100Manila + 245_000, alarm_value: 0x0800 }, // Always field-inspection: Contactor K1
+    // Retained pure inverter hardware faults (fast trips 0x0800/0x0080/0x0020 at any duration + >=5s faults):
+    { ts: midday1100Manila + 240_000,   cleared_ts: midday1100Manila + 242_000, alarm_value: 0x0800 }, // Fast-trip Contactor K1
+    { ts: midday1100Manila + 250_000,   cleared_ts: midday1100Manila + 252_000, alarm_value: 0x0080 }, // Fast-trip Instantaneous Overcurrent
+    { ts: midday1100Manila + 260_000,   cleared_ts: midday1100Manila + 262_000, alarm_value: 0x0020 }, // Fast-trip Overtemperature
     { ts: midday1100Manila + 300_000,   cleared_ts: midday1100Manila + 1_200_000, alarm_value: 0x0210 }, // 15-min sustained RMS OC (bit 4 scored)
   ];
 
@@ -144,8 +146,10 @@ test("classifyCriticalAlarms excludes external DC field/comms bits, remotely-res
   assert.strictEqual(res.non_critical_skipped, 6, `Expected 6 external/non-critical rows skipped, got ${res.non_critical_skipped}`);
   assert.strictEqual(res.artifact_skipped, 4, `Expected 4 transient/artifact rows skipped, got ${res.artifact_skipped}`);
   assert.strictEqual(res.by_bit[11].episodes, 1, "Contactor K1 fault must always be retained");
-  assert.strictEqual(res.by_bit[4].episodes, 1, "15-min sustained RMS OC must be retained");
-  assert.strictEqual(res.by_bit[2].episodes, 0, "Brief Current Control blip must be excluded");
+  assert.strictEqual(res.by_bit[7].episodes, 1, "Instantaneous Overcurrent fast-trip must always be retained");
+  assert.strictEqual(res.by_bit[5].episodes, 1, "Overtemperature fast-trip must always be retained");
+  assert.strictEqual(res.by_bit[4].episodes, 1, "Sustained RMS OC must be retained");
+  assert.strictEqual(res.by_bit[2].episodes, 0, "Brief <5s Current Control blip must be excluded");
   assert.strictEqual(res.by_bit[8].episodes, 0, "Grid-coupled, manual-stop, and plant-wide 0x0100 must be excluded");
 });
 

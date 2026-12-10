@@ -29805,19 +29805,19 @@ function renderInverterHealthKpiStrip(data) {
     : `${cov.daily_report_days || 0} report days`;
 
   strip.innerHTML = `
-    <div class="inv-hstat stat-urgent" title="Immediate engineering attention">
+    <div class="inv-hstat stat-urgent" data-kpi-tier="eol" style="cursor:pointer" title="Filter Urgent">
       <span class="inv-hdot"></span><span class="inv-hstat-lbl">Urgent</span><b class="inv-hstat-val">${s.urgent_count || 0}</b>
     </div>
-    <div class="inv-hstat stat-degraded" title="Plan near-term PMS">
+    <div class="inv-hstat stat-degraded" data-kpi-tier="aging" style="cursor:pointer" title="Filter Degraded">
       <span class="inv-hdot"></span><span class="inv-hstat-lbl">Degraded</span><b class="inv-hstat-val">${s.degraded_count || 0}</b>
     </div>
-    <div class="inv-hstat stat-watch" title="Early degradation precursors">
+    <div class="inv-hstat stat-watch" data-kpi-tier="watch" style="cursor:pointer" title="Filter Watch">
       <span class="inv-hdot"></span><span class="inv-hstat-lbl">Watch</span><b class="inv-hstat-val">${s.watch_count || 0}</b>
     </div>
-    <div class="inv-hstat stat-healthy" title="Operating cleanly across all pillars">
+    <div class="inv-hstat stat-healthy" data-kpi-tier="healthy" style="cursor:pointer" title="Filter Healthy">
       <span class="inv-hdot"></span><span class="inv-hstat-lbl">Healthy</span><b class="inv-hstat-val">${s.healthy_count || 0}</b>
     </div>
-    <div class="inv-hstat stat-offline" title="Offline or 0 configured stages">
+    <div class="inv-hstat stat-offline" data-kpi-tier="offline" style="cursor:pointer" title="Filter Offline">
       <span class="inv-hdot"></span><span class="inv-hstat-lbl">Offline</span><b class="inv-hstat-val">${s.offline_count || 0}</b>
     </div>
     <span class="inv-hstat-sep" aria-hidden="true"></span>
@@ -29833,6 +29833,24 @@ function renderInverterHealthKpiStrip(data) {
     </div>
     <div class="inv-hstat-right" title="Archive-aware plant history span">${escapeHtmlForPe(spanSub)}</div>
   `;
+  strip.querySelectorAll("[data-kpi-tier]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const targetTier = el.getAttribute("data-kpi-tier");
+      const group = document.querySelector("#page-igbt-health .tier-filter-group");
+      if (!group || !targetTier) return;
+      const chip = group.querySelector(`.tier-chip[data-tier="${targetTier}"]`);
+      const wasOnlySelected = chip && chip.getAttribute("data-selected") === "true" &&
+        [...group.querySelectorAll('.tier-chip:not([data-tier="all"])')].filter((c) => c.getAttribute("data-selected") === "true").length === 1;
+      group.querySelectorAll(".tier-chip").forEach((c) => {
+        if (wasOnlySelected) {
+          c.setAttribute("data-selected", c.dataset.tier === "all" ? "true" : "false");
+        } else {
+          c.setAttribute("data-selected", c.dataset.tier === targetTier ? "true" : "false");
+        }
+      });
+      applyTierFilter();
+    });
+  });
 }
 
 function renderInverterHealthGrid(data) {
@@ -29846,6 +29864,20 @@ function renderInverterHealthGrid(data) {
     return;
   }
 
+  const tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : 4);
+  const cmpUrgent = (a, b) => {
+    const ta = tierOrder(a.tier);
+    const tb = tierOrder(b.tier);
+    if (ta !== tb) return ta - tb;
+    const ra = Number(a.risk_score ?? 0);
+    const rb = Number(b.risk_score ?? 0);
+    if (rb !== ra) return rb - ra;
+    const ca = Number(a.critical_alarms?.total_episodes || 0);
+    const cb = Number(b.critical_alarms?.total_episodes || 0);
+    if (cb !== ca) return cb - ca;
+    return a.inverter - b.inverter;
+  };
+
   const sortBy = $("invHealthSortSelect")?.value || "priority";
   list.sort((a, b) => {
     if (sortBy === "inverter") return a.inverter - b.inverter;
@@ -29853,23 +29885,20 @@ function renderInverterHealthGrid(data) {
       const da = a.trend?.delta_7d ?? -999;
       const db = b.trend?.delta_7d ?? -999;
       if (db !== da) return db - da;
-      return (b.priority_score || 0) - (a.priority_score || 0);
+      return cmpUrgent(a, b);
     }
     if (sortBy === "capacity") {
       const la = (a.future_proofing?.lost_capacity_kw || 0) + (a.future_proofing?.at_risk_capacity_kw || 0);
       const lb = (b.future_proofing?.lost_capacity_kw || 0) + (b.future_proofing?.at_risk_capacity_kw || 0);
       if (lb !== la) return lb - la;
-      return (b.priority_score || 0) - (a.priority_score || 0);
+      return cmpUrgent(a, b);
     }
-    const pa = Number(a.priority_score || 0);
-    const pb = Number(b.priority_score || 0);
-    if (pb !== pa) return pb - pa;
-    return a.inverter - b.inverter;
+    return cmpUrgent(a, b);
   });
 
   const rankMap = new Map();
   [...list]
-    .sort((a, b) => (Number(b.priority_score || 0) - Number(a.priority_score || 0)) || (a.inverter - b.inverter))
+    .sort(cmpUrgent)
     .forEach((inv, idx) => rankMap.set(inv.inverter, idx + 1));
 
   const tableWrap = document.createElement("div");

@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "4b"; // v4b: pure 4-pillar hardware health + full archive-shard utilization
+const HEALTH_MODEL_VERSION = "4c"; // v4c: pure 4-pillar hardware health + 5s/fast-trip alarms + full archive utilization
 
 const VALID_SUBSYSTEMS = new Set([
   "all",
@@ -1006,10 +1006,17 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     if (invResult.critical_alarms.live_mask !== 0) liveCritInverters++;
   }
 
+  const _tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : 4);
   inverters.sort((a, b) => {
-    const pa = Number(a.priority_score || 0);
-    const pb = Number(b.priority_score || 0);
-    if (pb !== pa) return pb - pa;
+    const ta = _tierOrder(a.tier);
+    const tb = _tierOrder(b.tier);
+    if (ta !== tb) return ta - tb;
+    const ra = Number(a.risk_score ?? 0);
+    const rb = Number(b.risk_score ?? 0);
+    if (rb !== ra) return rb - ra;
+    const ca = Number(a.critical_alarms?.total_episodes || 0);
+    const cb = Number(b.critical_alarms?.total_episodes || 0);
+    if (cb !== ca) return cb - ca;
     return a.inverter - b.inverter;
   });
 
@@ -1263,8 +1270,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
 
       // Inverter-degrading hardware alarm check (red font on Alarms History sheet)
       const hwVerdict = inverterHealth.filterHardwareAlarmRow(r, { plantWideBuckets, minDowntimeSec: 5 });
-      const isIgbtPrecursor = ((low16 & 0x0240) === 0x0240 && (low16 & 0x2000) === 0) || (low16 & 0x0210) === 0x0210;
-      const degrading = Boolean(hwVerdict.accepted || isIgbtPrecursor);
+      const degrading = Boolean(hwVerdict.accepted);
 
       const hexCode = low16.toString(16).toUpperCase().padStart(4, "0") + "H";
       const k = `${dStr}|${inv}`;

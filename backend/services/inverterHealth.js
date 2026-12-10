@@ -60,15 +60,15 @@ const NON_CRITICAL_ALARM_MASK = 0xB003; // (1<<0)|(1<<1)|(1<<12)|(1<<13)|(1<<15)
 const EXTERNAL_DIAGNOSTIC_ALARM_BITS = Object.freeze([3, 6, 9, 10, 14]);
 const EXTERNAL_DIAGNOSTIC_ALARM_MASK = 0x4648;
 const CRITICAL_HEALTH_ALARM_MASK = 0x09B4;
-// Always field-inspection critical inverter hardware bit (regardless of duration):
-//   bit 11 (0x0800 Contactor Fault K1)
-const FIELD_INSPECTION_ALWAYS_MASK = 0x0800;
+// Always-counted inverter hardware trip bits (regardless of duration — INGECON fast
+// hardware trips latch a stop motive and often clear the live alarm bit in <5s):
+//   bit 11 (0x0800 Contactor K1), bit 7 (0x0080 Instantaneous Overcurrent), bit 5 (0x0020 Overtemperature)
+const FIELD_INSPECTION_ALWAYS_MASK = 0x08A0;
 const HARD_FAULT_ALARM_MASK = FIELD_INSPECTION_ALWAYS_MASK;
-// Sustained / long-downtime inverter hardware faults — only count as critical when
-// causing >= 5 min continuous downtime (or still live un-cleared), excluding remotely-
-// resettable or self-clearing transient blips (< 5 min):
-//   bit 2 (0x0004), bit 4 (0x0010), bit 5 (0x0020), bit 7 (0x0080), bit 8 (0x0100)
-const MIN_LONG_DOWNTIME_SEC = 300; // 5 minutes continuous downtime
+// Sustained inverter hardware faults — require >= 5s duration (or still live un-cleared),
+// excluding brief <5s control-loop blips (e.g. 1-2s 0x0004 glitches):
+//   bit 2 (0x0004), bit 4 (0x0010), bit 8 (0x0100)
+const MIN_LONG_DOWNTIME_SEC = 5; // 5 seconds minimum duration for non-fast-trip bits
 const ARTIFACT_SUSCEPTIBLE_MASK = 0x0100; // bit 8 (AC Prot susceptible to grid/manual isolation)
 const WAKEUP_INIT_BITS_MASK = 0x0000;
 const MAX_PLAUSIBLE_ALARM_BITS = 8; // >8 bits simultaneously = comm reset glitch (0xFFFF)
@@ -1523,13 +1523,10 @@ function computeInverterHealth(inputs = {}) {
     if (f.spare) sparesSet.add(f.spare);
   }
 
-  // Priority rank score (higher = needs urgent attention first)
-  // Factors: composite risk + rapid worsening boost + live alarm boost + legacy/lost capacity tie-breaker
+  // Priority rank score strictly tracks compositeRisk (with tiny live-alarm tie-breaker
+  // so tiers and Health % order are NEVER scrambled by 7d trend noise).
   const priorityScore = _round1(
-    compositeRisk +
-    (trendDir === "worsening" && delta7d > 0 ? Math.min(15, delta7d * 0.75) : 0) +
-    (liveCriticalMask !== 0 ? 12 : 0) +
-    (missingBays >= 2 && compositeRisk >= 25 ? 5 : 0),
+    compositeRisk + (liveCriticalMask !== 0 ? 0.4 : 0),
   );
 
   const staleMin = lastParamTsMax != null && now >= lastParamTsMax

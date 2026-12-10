@@ -209,19 +209,56 @@ function _writeInverterHeaderRow(ws, rowIdx, firstColLabel, invNumbers, colWidth
   });
 }
 
+function _writeCompactLegendRow(ws, rowIdx, items, totalCols) {
+  const row = ws.getRow(rowIdx);
+  row.height = 20;
+  const lbl = row.getCell(1);
+  lbl.value = "Legend";
+  lbl.fill = NOTE_ROW_FILL;
+  lbl.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF334155" } };
+  lbl.alignment = { vertical: "middle", horizontal: "center" };
+  lbl.border = THIN_BORDER;
+
+  let col = 2;
+  for (const item of items) {
+    const span = Math.max(1, Number(item.span || 1));
+    const endCol = Math.min(totalCols, col + span - 1);
+    if (col > totalCols) break;
+    if (endCol > col) ws.mergeCells(rowIdx, col, rowIdx, endCol);
+    const c = row.getCell(col);
+    c.value = item.label;
+    if (item.fill) c.fill = item.fill;
+    c.font = item.font || { name: "Calibri", size: 9, bold: true, color: { argb: "FF1E293B" } };
+    c.alignment = { vertical: "middle", horizontal: "center" };
+    c.border = THIN_BORDER;
+    col = endCol + 1;
+  }
+}
+
 /**
- * 1. 5-Sheet All-Time Inverter Health Workbook (.xlsx)
- *    - Sheet 1: Health Summary  (Legend, RANKING 1=healthiest..27, Latest Health %, Active Stages, Date × Inv. #1..#27)
- *    - Sheet 2: PMS History     (Period YYYY-Q1..Q4/AS/US × Inv. #1..#27 exact completion dates)
- *    - Sheet 3: CMS History     (Date × Inv. #1..#27 bulleted corrective activities & spare parts)
- *    - Sheet 4: Alarms History  (Ranking 1=most, Total Critical Alarms, Date × Inv. #1..#27 >=5s chronological hex codes)
- *    - Sheet 5: Downtime        (Ranking 1=most, Total DT in Mins., Date × Inv. #1..#27 simultaneous solar-hour mins)
+ * 1. 6-Sheet All-Time Inverter Health Workbook (.xlsx)
+ *    - Sheet 1: Fleet Overview  (UI-matched KPI strip + 27-row live table with N1–N4 stage squares & pillars)
+ *    - Sheet 2: Health Summary  (Legend, RANKING 1=healthiest..27, Latest Health %, Active Stages, Date × Inv. #1..#27)
+ *    - Sheet 3: PMS History     (Legend, Total PMS, Period YYYY-Q1..Q4/AS/US × Inv. #1..#27)
+ *    - Sheet 4: CMS History     (Legend, Total CMS, Date × Inv. #1..#27 non-empty dates only)
+ *    - Sheet 5: Alarms History  (Legend, Ranking 1=most, Total Critical & HW Degrading Alarms, non-empty alarm dates only)
+ *    - Sheet 6: Downtime        (Legend, Ranking 1=most, Total DT in Mins., non-empty downtime dates only)
  */
 async function buildFleetInverterHealthXlsx(fleetData) {
   const wb = new ExcelJS.Workbook();
   wb.creator = "ADSI Inverter Dashboard";
   wb.created = new Date();
 
+  const tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : 4);
+  const invertersByUrgency = [...(fleetData?.inverters || [])].sort((a, b) => {
+    const ta = tierOrder(a.tier);
+    const tb = tierOrder(b.tier);
+    if (ta !== tb) return ta - tb;
+    const ra = Number(a.risk_score ?? 0);
+    const rb = Number(b.risk_score ?? 0);
+    if (rb !== ra) return rb - ra;
+    return a.inverter - b.inverter;
+  });
   const inverters = [...(fleetData?.inverters || [])].sort((a, b) => a.inverter - b.inverter);
   const invNumbers = inverters.length > 0
     ? inverters.map((i) => Number(i.inverter))
@@ -237,47 +274,208 @@ async function buildFleetInverterHealthXlsx(fleetData) {
   const downtimeDaily = expEvents.downtime_daily || {};
 
   const todayIso = _fmtManilaDate(fleetData?.generated_at_ms || Date.now());
-  const dailyDates = (Array.isArray(dailyMatrix.dates) && dailyMatrix.dates.length > 0)
+  const rawDailyDates = (Array.isArray(dailyMatrix.dates) && dailyMatrix.dates.length > 0)
     ? dailyMatrix.dates
     : [todayIso];
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Sheet 1: Health Summary
+  // Sheet 1: Fleet Overview (Exact UI-matched Executive Table Snapshot)
+  // ═══════════════════════════════════════════════════════════════════════════
+  const wsUi = wb.addWorksheet("Fleet Overview");
+  const uiCols = [
+    { key: "rank",    label: "#",             width: 5,  align: "center" },
+    { key: "inv",     label: "Inverter",      width: 10, align: "left"   },
+    { key: "comm",    label: "Comm",          width: 7,  align: "center" },
+    { key: "ip",      label: "IP Address",    width: 14, align: "center" },
+    { key: "status",  label: "Status",        width: 11, align: "center" },
+    { key: "health",  label: "Health %",      width: 10, align: "center" },
+    { key: "trend",   label: "7d Δ",          width: 6,  align: "center" },
+    { key: "stages",  label: "Stages",        width: 8,  align: "center" },
+    { key: "n1",      label: "N1",            width: 6.5, align: "center" },
+    { key: "n2",      label: "N2",            width: 6.5, align: "center" },
+    { key: "n3",      label: "N3",            width: 6.5, align: "center" },
+    { key: "n4",      label: "N4",            width: 6.5, align: "center" },
+    { key: "igbt",    label: "IGBT",          width: 8,  align: "center" },
+    { key: "ac",      label: "AC/K1",         width: 8,  align: "center" },
+    { key: "cool",    label: "Cool",          width: 8,  align: "center" },
+    { key: "alarms",  label: "Alarms",        width: 8,  align: "center" },
+    { key: "issue",   label: "Primary Issue", width: 52, align: "left"   },
+  ];
+  uiCols.forEach((col, i) => { wsUi.getColumn(i + 1).width = col.width; });
+
+  // Row 1: Compact Fleet KPI Strip (matching the UI summary bar)
+  const s = fleetData?.summary || {};
+  const cov = fleetData?.history_coverage || {};
+  const avgHealthStr = s.fleet_avg_health_pct != null ? `${Number(s.fleet_avg_health_pct).toFixed(1)}%` : "—";
+  const lostMwStr = (Number(s.lost_capacity_kw || 0) / 1000).toFixed(2);
+  const spanStr = cov.earliest_date
+    ? `Since ${cov.earliest_date} · ${cov.archive_shard_count || 0} archive shard${cov.archive_shard_count === 1 ? "" : "s"}`
+    : todayIso;
+
+  const kpiRow = wsUi.getRow(1);
+  kpiRow.height = 22;
+  const kpiCells = [
+    { c1: 1,  c2: 2,  val: `Urgent: ${s.urgent_count || 0}`,     style: TABLE_TIER_STYLE.urgent  },
+    { c1: 3,  c2: 4,  val: `Degraded: ${s.degraded_count || 0}`, style: TABLE_TIER_STYLE.degraded },
+    { c1: 5,  c2: 6,  val: `Watch: ${s.watch_count || 0}`,       style: TABLE_TIER_STYLE.watch   },
+    { c1: 7,  c2: 8,  val: `Healthy: ${s.healthy_count || 0}`,   style: TABLE_TIER_STYLE.healthy },
+    { c1: 9,  c2: 10, val: `Offline: ${s.offline_count || 0}`,   style: TABLE_TIER_STYLE.offline },
+    { c1: 11, c2: 12, val: `Avg: ${avgHealthStr}`,               style: { fill: RANK_ROW_FILL, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF0F172A" } } } },
+    { c1: 13, c2: 15, val: `Bays: ${s.total_active_stages || 0}/${s.total_bays || 108} (-${lostMwStr} MW)`, style: { fill: RANK_ROW_FILL, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF0F172A" } } } },
+    { c1: 16, c2: 16, val: `2014: ${s.legacy_commboard_count || 0}`, style: { fill: TOTAL_ROW_FILL, font: { name: "Calibri", size: 9, bold: true, color: { argb: "FF475569" } } } },
+    { c1: 17, c2: 17, val: spanStr,                              style: { fill: NOTE_ROW_FILL, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF475569" } } } },
+  ];
+  for (const k of kpiCells) {
+    if (k.c2 > k.c1) wsUi.mergeCells(1, k.c1, 1, k.c2);
+    const cell = kpiRow.getCell(k.c1);
+    cell.value = k.val;
+    cell.fill = k.style.fill;
+    cell.font = k.style.font;
+    cell.alignment = { vertical: "middle", horizontal: k.c1 === 17 ? "right" : "center" };
+    cell.border = THIN_BORDER;
+  }
+
+  // Row 2: Column Headers
+  const uiHdr = wsUi.getRow(2);
+  uiHdr.height = 22;
+  uiCols.forEach((col, i) => {
+    const cell = uiHdr.getCell(i + 1);
+    cell.value = col.label;
+    cell.fill = MATRIX_HDR_FILL;
+    cell.font = MATRIX_HDR_FONT;
+    cell.alignment = { vertical: "middle", horizontal: col.align };
+    cell.border = THIN_BORDER;
+  });
+
+  const STAGE_SQUARE_STYLE = {
+    healthy: { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF16A34A" } }, font: { name: "Calibri", size: 8.5, bold: true, color: { argb: "FFFFFFFF" } } },
+    watch:   { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFEAB308" } }, font: { name: "Calibri", size: 8.5, bold: true, color: { argb: "FF111827" } } },
+    aging:   { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFF97316" } }, font: { name: "Calibri", size: 8.5, bold: true, color: { argb: "FFFFFFFF" } } },
+    eol:     { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFDC2626" } }, font: { name: "Calibri", size: 8.5, bold: true, color: { argb: "FFFFFFFF" } } },
+    offline: { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2E8F0" } }, font: { name: "Calibri", size: 8.5, color: { argb: "FF94A3B8" } } },
+  };
+  const PILLAR_FONT_COLOR = {
+    eol: "FFB91C1C",
+    aging: "FFC2410C",
+    watch: "FFA16207",
+    healthy: "FF475569",
+  };
+
+  invertersByUrgency.forEach((inv, idx) => {
+    const r = wsUi.getRow(3 + idx);
+    r.height = 20;
+    const isOff = inv.tier === "offline" || (inv.future_proofing?.configured_stages ?? 0) === 0;
+    const rowBg = idx % 2 === 1 ? { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8FAFC" } } : null;
+
+    const setC = (colIdx, val, opts = {}) => {
+      const c = r.getCell(colIdx);
+      c.value = val;
+      c.border = THIN_BORDER;
+      c.alignment = { vertical: "middle", horizontal: opts.align || uiCols[colIdx - 1].align };
+      c.font = opts.font || BODY_FONT;
+      if (opts.fill) c.fill = opts.fill;
+      else if (rowBg) c.fill = rowBg;
+      if (opts.numFmt) c.numFmt = opts.numFmt;
+      return c;
+    };
+
+    setC(1, idx + 1, { font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF64748B" } } });
+    setC(2, `INV ${String(inv.inverter).padStart(2, "0")}`, { font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF0F172A" } } });
+    setC(3, inv.future_proofing?.is_legacy_commboard ? "2014" : "", { font: { name: "Calibri", size: 8.5, color: { argb: "FF64748B" } } });
+    setC(4, _safeCell(inv.ip || ""), { font: { name: "Calibri", size: 9.5, color: { argb: "FF475569" } } });
+
+    const tierSt = TABLE_TIER_STYLE[String(inv.tier || "offline").toLowerCase()] || TABLE_TIER_STYLE.offline;
+    setC(5, inv.tier_label || "Offline", { fill: tierSt.fill, font: tierSt.font });
+
+    if (inv.health_pct != null && Number.isFinite(Number(inv.health_pct))) {
+      const hp = Math.round(Number(inv.health_pct) * 10) / 10;
+      setC(6, hp, {
+        numFmt: '0.0"%"',
+        font: { name: "Calibri", size: 10, bold: true, color: tierSt.font.color },
+      });
+    } else {
+      setC(6, "—", { font: MUTED_NONE_FONT });
+    }
+
+    const tDir = inv.trend?.direction || "stable";
+    const trendTxt = tDir === "worsening" ? "▲" : (tDir === "improving" ? "▼" : "—");
+    const trendClr = tDir === "worsening" ? "FFB91C1C" : (tDir === "improving" ? "FF15803D" : "FF94A3B8");
+    setC(7, trendTxt, { font: { name: "Calibri", size: 9.5, bold: tDir !== "stable", color: { argb: trendClr } } });
+
+    const cfgStages = inv.future_proofing?.configured_stages ?? 0;
+    const totBays = inv.future_proofing?.total_bays ?? 4;
+    setC(8, `${cfgStages}/${totBays}`, {
+      font: { name: "Calibri", size: 9.5, bold: cfgStages < totBays, color: { argb: cfgStages === 0 ? "FF64748B" : cfgStages < totBays ? "FFC2410C" : "FF334155" } },
+    });
+
+    // N1–N4 stage squares
+    const nodeBySlave = new Map((inv.nodes || []).map((n) => [Number(n.slave), n]));
+    for (let sl = 1; sl <= 4; sl++) {
+      const st = nodeBySlave.get(sl);
+      if (!st || !st.configured) {
+        setC(8 + sl, "—", { fill: STAGE_SQUARE_STYLE.offline.fill, font: STAGE_SQUARE_STYLE.offline.font });
+      } else {
+        const sq = STAGE_SQUARE_STYLE[st.tier] || STAGE_SQUARE_STYLE.offline;
+        const val = st.health_pct != null && Number.isFinite(Number(st.health_pct)) ? `${Math.round(Number(st.health_pct))}%` : "OFF";
+        setC(8 + sl, val, { fill: sq.fill, font: sq.font });
+      }
+    }
+
+    // IGBT / AC/K1 / Cool pillar health %
+    [["igbt", 13], ["ac_switchgear", 14], ["cooling", 15]].forEach(([pk, cIdx]) => {
+      const p = inv.pillars?.[pk];
+      if (isOff || !p || p.health_pct == null) {
+        setC(cIdx, "—", { font: MUTED_NONE_FONT });
+      } else {
+        const pct = Math.round(Number(p.health_pct));
+        const clr = PILLAR_FONT_COLOR[p.tier] || "FF475569";
+        setC(cIdx, pct, {
+          numFmt: '0"%"',
+          font: { name: "Calibri", size: 9.5, bold: p.tier !== "healthy", color: { argb: clr } },
+        });
+      }
+    });
+
+    const critCnt = inv.critical_alarms?.total_episodes || 0;
+    setC(16, critCnt, {
+      numFmt: "#,##0",
+      font: { name: "Calibri", size: 9.5, bold: critCnt > 0, color: { argb: critCnt > 0 ? "FFB91C1C" : "FF94A3B8" } },
+    });
+
+    const primaryText = inv.top_findings?.[0]?.text || "Nominal across all 4 hardware pillars";
+    const primarySev = inv.top_findings?.[0]?.severity || "ok";
+    const issueClr = primarySev === "urgent" ? "FFB91C1C" : (primarySev === "degraded" ? "FFC2410C" : (primarySev === "watch" ? "FF92400E" : "FF475569"));
+    setC(17, _safeCell(primaryText), {
+      font: { name: "Calibri", size: 9.5, color: { argb: issueClr } },
+    });
+  });
+
+  wsUi.views = [{ state: "frozen", xSplit: 2, ySplit: 2 }];
+  wsUi.autoFilter = {
+    from: { row: 2, column: 1 },
+    to: { row: Math.max(2, 2 + invertersByUrgency.length), column: uiCols.length },
+  };
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Sheet 2: Health Summary (non-empty dates only)
   // ═══════════════════════════════════════════════════════════════════════════
   const wsHealth = wb.addWorksheet("Health Summary");
   wsHealth.getColumn(1).width = 16;
 
   // Row 1: Compact 6-level color legend across top
-  const legRow = wsHealth.getRow(1);
-  legRow.height = 20;
-  const legTitle = legRow.getCell(1);
-  legTitle.value = "Legend";
-  legTitle.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF334155" } };
-  legTitle.fill = NOTE_ROW_FILL;
-  legTitle.alignment = { vertical: "middle", horizontal: "center" };
-  legTitle.border = THIN_BORDER;
-
-  const legendSpecs = [
-    ["Very Healthy (85–100%)", HEALTH_CELL_STYLE.very_healthy],
-    ["Healthy (75–84%)",       HEALTH_CELL_STYLE.healthy],
-    ["Watch (50–74%)",         HEALTH_CELL_STYLE.watch],
-    ["Degraded (25–49%)",      HEALTH_CELL_STYLE.degraded],
-    ["Urgent (0–24%)",         HEALTH_CELL_STYLE.urgent],
-    ["Offline / 0 Stages",     HEALTH_CELL_STYLE.offline],
-  ];
-  legendSpecs.forEach(([label, st], idx) => {
-    const startCol = 2 + idx * 2;
-    const endCol = startCol + 1;
-    if (endCol <= totalCols) {
-      wsHealth.mergeCells(1, startCol, 1, endCol);
-    }
-    const c = legRow.getCell(startCol);
-    c.value = label;
-    c.fill = st.fill;
-    c.font = st.font;
-    c.alignment = { vertical: "middle", horizontal: "center" };
-    c.border = THIN_BORDER;
-  });
+  _writeCompactLegendRow(
+    wsHealth,
+    1,
+    [
+      { label: "Very Healthy (85–100%)", span: 2, ...HEALTH_CELL_STYLE.very_healthy },
+      { label: "Healthy (75–84%)",       span: 2, ...HEALTH_CELL_STYLE.healthy      },
+      { label: "Watch (50–74%)",         span: 2, ...HEALTH_CELL_STYLE.watch        },
+      { label: "Degraded (25–49%)",      span: 2, ...HEALTH_CELL_STYLE.degraded     },
+      { label: "Urgent (0–24%)",         span: 2, ...HEALTH_CELL_STYLE.urgent       },
+      { label: "Offline / 0 Stages",     span: 2, ...HEALTH_CELL_STYLE.offline      },
+    ],
+    totalCols,
+  );
 
   // Row 2: RANKING (1 = Healthiest -> 27 = Needs Most Attention)
   const rankByInv = dailyMatrix.rank_by_inv || {};
@@ -374,8 +572,11 @@ async function buildFleetInverterHealthXlsx(fleetData) {
   // Row 5: Date | Inv. #1 .. Inv. #27
   _writeInverterHeaderRow(wsHealth, 5, "Date", invNumbers, 10.5);
 
-  // Rows 6+: Daily Health matrix (Dates vertically down Col A × Inverters horizontally)
+  // Rows 6+: Daily Health matrix — omit completely blank dates
   const healthCellsByInv = dailyMatrix.cells || {};
+  const dailyDates = rawDailyDates.filter((dStr) => (
+    dStr === todayIso || invNumbers.some((invNum) => Boolean(healthCellsByInv[invNum]?.[dStr]))
+  ));
   dailyDates.forEach((dStr, rIdx) => {
     const row = wsHealth.getRow(6 + rIdx);
     row.height = 19;
@@ -413,12 +614,28 @@ async function buildFleetInverterHealthXlsx(fleetData) {
   wsHealth.views = [{ state: "frozen", xSplit: 1, ySplit: 5 }];
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Sheet 2: PMS History (YYYY-Q1..Q4, YYYY-AS, YYYY-US × Inv. #1..#27)
+  // Sheet 3: PMS History (YYYY-Q1..Q4 + populated AS/US × Inv. #1..#27)
   // ═══════════════════════════════════════════════════════════════════════════
   const wsPms = wb.addWorksheet("PMS History");
   wsPms.getColumn(1).width = 14;
 
-  const pmsRows = Array.isArray(pmsMatrix.rows) ? pmsMatrix.rows : [];
+  _writeCompactLegendRow(
+    wsPms,
+    1,
+    [
+      { label: "PMS Completed (YYYY-MM-DD)", span: 2, fill: PMS_DONE_FILL, font: { name: "Calibri", size: 9, bold: true, color: { argb: "FF166534" } } },
+      { label: "Blank = Not Scheduled / Open", span: 2, fill: NOTE_ROW_FILL, font: { name: "Calibri", size: 9, color: { argb: "FF64748B" } } },
+    ],
+    totalCols,
+  );
+
+  // Keep Q1..Q4 for every year; drop empty AS/US shutdown rows so there are no blank rows
+  const rawPmsRows = Array.isArray(pmsMatrix.rows) ? pmsMatrix.rows : [];
+  const pmsRows = rawPmsRows.filter((pr) => {
+    const hasAny = Object.values(pr?.datesByInv || {}).some(Boolean);
+    if (hasAny) return true;
+    return /Q[1-4]$/i.test(String(pr?.period || ""));
+  });
   const pmsCountByInv = {};
   for (const invNum of invNumbers) pmsCountByInv[invNum] = 0;
   for (const pr of pmsRows) {
@@ -428,8 +645,8 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     }
   }
 
-  // Row 1: Total PMS Completed
-  const rPmsTot = wsPms.getRow(1);
+  // Row 2: Total PMS Completed
+  const rPmsTot = wsPms.getRow(2);
   rPmsTot.height = 20;
   const rPmsTotLbl = rPmsTot.getCell(1);
   rPmsTotLbl.value = "Total PMS";
@@ -447,11 +664,11 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     c.border = THIN_BORDER;
   });
 
-  // Row 2: Period | Inv. #1 .. Inv. #27
-  _writeInverterHeaderRow(wsPms, 2, "Period", invNumbers, 12.5);
+  // Row 3: Period | Inv. #1 .. Inv. #27
+  _writeInverterHeaderRow(wsPms, 3, "Period", invNumbers, 12.5);
 
   pmsRows.forEach((pr, rIdx) => {
-    const row = wsPms.getRow(3 + rIdx);
+    const row = wsPms.getRow(4 + rIdx);
     row.height = 20;
     const pc = row.getCell(1);
     pc.value = _safeCell(pr.period);
@@ -477,16 +694,28 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     });
   });
 
-  wsPms.views = [{ state: "frozen", xSplit: 1, ySplit: 2 }];
+  wsPms.views = [{ state: "frozen", xSplit: 1, ySplit: 3 }];
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Sheet 3: CMS History (Corrective Maintenance / Spare Parts / New Power Blocks)
+  // Sheet 4: CMS History (non-empty CMS dates only)
   // ═══════════════════════════════════════════════════════════════════════════
   const wsCms = wb.addWorksheet("CMS History");
   wsCms.getColumn(1).width = 14;
 
-  const cmsDates = Array.isArray(cmsMatrix.dates) ? cmsMatrix.dates : [];
+  _writeCompactLegendRow(
+    wsCms,
+    1,
+    [
+      { label: "Spare Part / CMS", span: 1, fill: CMS_EVENT_FILL, font: { name: "Calibri", size: 9, bold: true, color: { argb: "FF1E293B" } } },
+      { label: "New Power Block",  span: 1, fill: CMS_NEWPB_FILL, font: { name: "Calibri", size: 9, bold: true, color: { argb: "FF065F46" } } },
+    ],
+    totalCols,
+  );
+
   const cmsCells = cmsMatrix.cells || {};
+  const cmsDates = (Array.isArray(cmsMatrix.dates) ? cmsMatrix.dates : []).filter((dStr) => (
+    invNumbers.some((invNum) => Boolean(cmsCells[dStr]?.[invNum]))
+  ));
   const cmsCountByInv = {};
   for (const invNum of invNumbers) cmsCountByInv[invNum] = 0;
   for (const dStr of cmsDates) {
@@ -498,8 +727,8 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     }
   }
 
-  // Row 1: Total CMS Records
-  const rCmsTot = wsCms.getRow(1);
+  // Row 2: Total CMS Records
+  const rCmsTot = wsCms.getRow(2);
   rCmsTot.height = 20;
   const rCmsTotLbl = rCmsTot.getCell(1);
   rCmsTotLbl.value = "Total CMS";
@@ -517,11 +746,11 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     c.border = THIN_BORDER;
   });
 
-  // Row 2: Date | Inv. #1 .. Inv. #27
-  _writeInverterHeaderRow(wsCms, 2, "Date", invNumbers, 28);
+  // Row 3: Date | Inv. #1 .. Inv. #27
+  _writeInverterHeaderRow(wsCms, 3, "Date", invNumbers, 28);
 
   cmsDates.forEach((dStr, rIdx) => {
-    const row = wsCms.getRow(3 + rIdx);
+    const row = wsCms.getRow(4 + rIdx);
     const dc = row.getCell(1);
     dc.value = dStr;
     dc.fill = DATE_COL_FILL;
@@ -553,20 +782,34 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     row.height = Math.min(200, Math.max(20, maxWrappedLines * 14.5 + 6));
   });
 
-  wsCms.views = [{ state: "frozen", xSplit: 1, ySplit: 2 }];
+  wsCms.views = [{ state: "frozen", xSplit: 1, ySplit: 3 }];
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Sheet 4: Alarms History (>= 5s chronological codes, red bold for degrading)
+  // Sheet 5: Alarms History (Solar-Window >=5s — non-empty alarm dates only)
   // ═══════════════════════════════════════════════════════════════════════════
   const wsAlarms = wb.addWorksheet("Alarms History");
   wsAlarms.getColumn(1).width = 21;
+
+  _writeCompactLegendRow(
+    wsAlarms,
+    1,
+    [
+      { label: "0 Alarms",               span: 1, fill: ALARM_COUNT_FILL.zero,   font: { name: "Calibri", size: 9, bold: true, color: { argb: "FF166534" } } },
+      { label: "1–3 Alarms",             span: 1, fill: ALARM_COUNT_FILL.low,    font: { name: "Calibri", size: 9, bold: true, color: { argb: "FF854D0E" } } },
+      { label: "4–5 Alarms",             span: 1, fill: ALARM_COUNT_FILL.medium, font: { name: "Calibri", size: 9, bold: true, color: { argb: "FFC2410C" } } },
+      { label: "6+ Alarms",              span: 1, fill: ALARM_COUNT_FILL.high,   font: { name: "Calibri", size: 9, bold: true, color: { argb: "FFB91C1C" } } },
+      { label: "Red Bold: HW Degrading", span: 2, fill: NOTE_ROW_FILL,           font: { name: "Calibri", size: 9, bold: true, color: { argb: "FFB91C1C" } } },
+      { label: "Gray: Gen-Loss Only",    span: 2, fill: NOTE_ROW_FILL,           font: { name: "Calibri", size: 9, color: { argb: "FF374151" } } },
+    ],
+    totalCols,
+  );
 
   const alarmRankByInv = alarmsDaily.rank_by_inv || {};
   const alarmTotalByInv = alarmsDaily.total_by_inv || {};
   const alarmCriticalByInv = alarmsDaily.critical_by_inv || {};
 
-  // Row 1: Ranking (1 = MOST alarms)
-  const rAlRank = wsAlarms.getRow(1);
+  // Row 2: Ranking (1 = MOST alarms)
+  const rAlRank = wsAlarms.getRow(2);
   rAlRank.height = 20;
   const rAlRankLbl = rAlRank.getCell(1);
   rAlRankLbl.value = "Ranking";
@@ -589,8 +832,8 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     };
   });
 
-  // Row 2: Total Critical Alarms (solar-window generation-loss alarms >=5s)
-  const rAlAll = wsAlarms.getRow(2);
+  // Row 3: Total Critical Alarms (solar-window generation-loss alarms >=5s)
+  const rAlAll = wsAlarms.getRow(3);
   rAlAll.height = 19;
   const rAlAllLbl = rAlAll.getCell(1);
   rAlAllLbl.value = "Total Critical Alarms";
@@ -608,8 +851,8 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     c.border = THIN_BORDER;
   });
 
-  // Row 3: Hardware-Degrading Alarms (subset that degrades inverter health itself)
-  const rAlCrit = wsAlarms.getRow(3);
+  // Row 4: Hardware-Degrading Alarms (subset that degrades inverter health itself)
+  const rAlCrit = wsAlarms.getRow(4);
   rAlCrit.height = 20;
   const rAlCritLbl = rAlCrit.getCell(1);
   rAlCritLbl.value = "HW Degrading Alarms";
@@ -628,20 +871,24 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     c.border = THIN_BORDER;
   });
 
-  // Row 4: Date | Inv. #1 .. Inv. #27
-  _writeInverterHeaderRow(wsAlarms, 4, "Date", invNumbers, 15);
+  // Row 5: Date | Inv. #1 .. Inv. #27
+  _writeInverterHeaderRow(wsAlarms, 5, "Date", invNumbers, 15);
 
-  const alarmDates = (Array.isArray(alarmsDaily.dates) && alarmsDaily.dates.length > 0)
+  // Only include dates where at least 1 inverter had a solar-window alarm (no empty all-"None" rows!)
+  const alarmsCells = alarmsDaily.cells || {};
+  const rawAlarmDates = (Array.isArray(alarmsDaily.dates) && alarmsDaily.dates.length > 0)
     ? alarmsDaily.dates
     : dailyDates;
-  const alarmsCells = alarmsDaily.cells || {};
+  const alarmDates = rawAlarmDates.filter((dStr) => (
+    invNumbers.some((invNum) => Array.isArray(alarmsCells[dStr]?.[invNum]) && alarmsCells[dStr][invNum].length > 0)
+  ));
   const MAX_ALARM_LINES = 30;
   const RED_ALARM_FONT = { name: "Calibri", size: 9, bold: true, color: { argb: "FFB91C1C" } };
   const STD_ALARM_FONT = { name: "Calibri", size: 9, color: { argb: "FF374151" } };
   const MORE_ALARM_FONT = { name: "Calibri", size: 8.5, italic: true, color: { argb: "FF6B7280" } };
 
   alarmDates.forEach((dStr, rIdx) => {
-    const row = wsAlarms.getRow(5 + rIdx);
+    const row = wsAlarms.getRow(6 + rIdx);
     const dc = row.getCell(1);
     dc.value = dStr;
     dc.fill = DATE_COL_FILL;
@@ -692,19 +939,30 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     row.height = Math.min(260, Math.max(19, maxLines * 13 + 6));
   });
 
-  wsAlarms.views = [{ state: "frozen", xSplit: 1, ySplit: 4 }];
+  wsAlarms.views = [{ state: "frozen", xSplit: 1, ySplit: 5 }];
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Sheet 5: Downtime (Simultaneous All-Stages Solar-Window Alarm Downtime)
+  // Sheet 6: Downtime (Simultaneous All-Stages Solar-Window — non-empty dates only)
   // ═══════════════════════════════════════════════════════════════════════════
   const wsDt = wb.addWorksheet("Downtime");
   wsDt.getColumn(1).width = 18;
 
+  _writeCompactLegendRow(
+    wsDt,
+    1,
+    [
+      { label: "Mild (<30m)",       span: 2, fill: DOWNTIME_FILL.mild,   font: { name: "Calibri", size: 9, bold: true, color: { argb: "FF854D0E" } } },
+      { label: "Moderate (30–119m)", span: 2, fill: DOWNTIME_FILL.medium, font: { name: "Calibri", size: 9, bold: true, color: { argb: "FFC2410C" } } },
+      { label: "Severe (>=120m)",   span: 2, fill: DOWNTIME_FILL.severe, font: { name: "Calibri", size: 9, bold: true, color: { argb: "FFB91C1C" } } },
+    ],
+    totalCols,
+  );
+
   const dtRankByInv = downtimeDaily.rank_by_inv || {};
   const dtTotalByInv = downtimeDaily.total_min_by_inv || {};
 
-  // Row 1: Ranking (1 = MOST downtime)
-  const rDtRank = wsDt.getRow(1);
+  // Row 2: Ranking (1 = MOST downtime)
+  const rDtRank = wsDt.getRow(2);
   rDtRank.height = 20;
   const rDtRankLbl = rDtRank.getCell(1);
   rDtRankLbl.value = "Ranking";
@@ -727,8 +985,8 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     };
   });
 
-  // Row 2: Total DT in Mins.
-  const rDtTot = wsDt.getRow(2);
+  // Row 3: Total DT in Mins.
+  const rDtTot = wsDt.getRow(3);
   rDtTot.height = 20;
   const rDtTotLbl = rDtTot.getCell(1);
   rDtTotLbl.value = "Total DT in Mins.";
@@ -747,16 +1005,20 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     c.border = THIN_BORDER;
   });
 
-  // Row 3: Date | Inv. #1 .. Inv. #27
-  _writeInverterHeaderRow(wsDt, 3, "Date", invNumbers, 13.5);
+  // Row 4: Date | Inv. #1 .. Inv. #27
+  _writeInverterHeaderRow(wsDt, 4, "Date", invNumbers, 13.5);
 
-  const dtDates = (Array.isArray(downtimeDaily.dates) && downtimeDaily.dates.length > 0)
+  // Only include dates where at least 1 inverter had downtime > 0 mins (no blank date rows!)
+  const dtCells = downtimeDaily.cells || {};
+  const rawDtDates = (Array.isArray(downtimeDaily.dates) && downtimeDaily.dates.length > 0)
     ? downtimeDaily.dates
     : dailyDates;
-  const dtCells = downtimeDaily.cells || {};
+  const dtDates = rawDtDates.filter((dStr) => (
+    invNumbers.some((invNum) => Number(dtCells[dStr]?.[invNum] || 0) > 0)
+  ));
 
   dtDates.forEach((dStr, rIdx) => {
-    const row = wsDt.getRow(4 + rIdx);
+    const row = wsDt.getRow(5 + rIdx);
     row.height = 19;
     const dc = row.getCell(1);
     dc.value = dStr;
@@ -787,7 +1049,7 @@ async function buildFleetInverterHealthXlsx(fleetData) {
     });
   });
 
-  wsDt.views = [{ state: "frozen", xSplit: 1, ySplit: 3 }];
+  wsDt.views = [{ state: "frozen", xSplit: 1, ySplit: 4 }];
 
   const arrBuf = await wb.xlsx.writeBuffer();
   return Buffer.from(arrBuf);

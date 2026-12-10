@@ -455,19 +455,27 @@ async function run() {
       const fleet = svc.computeFleetInverterHealth(ctx, { windowDays: "all", now, includeExportEvents: true });
       const passport = svc.computeSingleInverterPassport(ctx, 1, { windowDays: "all", now, allEvents: true });
 
-      // 1. 5-Sheet All-Time Fleet XLSX matching user template
+      // 1. 6-Sheet All-Time Fleet XLSX (Fleet Overview UI snapshot + 5 historical sheets, zero empty rows + legends)
       const fleetBuf = await xlsx.buildFleetInverterHealthXlsx(fleet);
       assert.ok(Buffer.isBuffer(fleetBuf) && fleetBuf.length > 2000);
       assert.strictEqual(fleetBuf.slice(0, 2).toString("ascii"), "PK", "XLSX must be valid ZIP");
       const wbFleet = new ExcelJS.Workbook();
       await wbFleet.xlsx.load(fleetBuf);
-      assert.strictEqual(wbFleet.worksheets.length, 5, "Fleet XLSX must have 5 worksheets");
+      assert.strictEqual(wbFleet.worksheets.length, 6, "Fleet XLSX must have 6 worksheets");
       assert.deepStrictEqual(
         wbFleet.worksheets.map((w) => w.name),
-        ["Health Summary", "PMS History", "CMS History", "Alarms History", "Downtime"],
+        ["Fleet Overview", "Health Summary", "PMS History", "CMS History", "Alarms History", "Downtime"],
       );
 
-      // Sheet 1: Health Summary (RANKING in Row 2, Date | Inv. #1..#5 in Row 5, dates down Col A)
+      // Sheet 1: Fleet Overview (UI-matched table with KPI strip + N1–N4 stage squares + pillars)
+      const uiWs = wbFleet.getWorksheet("Fleet Overview");
+      assert.strictEqual(uiWs.getCell(2, 2).value, "Inverter");
+      assert.strictEqual(uiWs.getCell(2, 9).value, "N1");
+      assert.strictEqual(uiWs.getCell(2, 13).value, "IGBT");
+      assert.strictEqual(uiWs.getCell(2, 17).value, "Primary Issue");
+      assert.strictEqual(uiWs.rowCount, 2 + fleet.inverters.length, "Fleet Overview must have header + all inverters");
+
+      // Sheet 2: Health Summary (RANKING in Row 2, Date | Inv. #1..#5 in Row 5, dates down Col A)
       // Must include archived 2025-11-12 from the 2025-11.db shard (not clipped by daily_report!)
       const hsWs = wbFleet.getWorksheet("Health Summary");
       assert.strictEqual(hsWs.getCell(2, 1).value, "RANKING");
@@ -476,9 +484,10 @@ async function run() {
       assert.strictEqual(hsWs.getCell(5, 6).value, "Inv. #5");
       assert.strictEqual(String(hsWs.getCell(6, 1).value), "2025-11-12", "All-History Health Summary must start at archived 2025-11-12 shard date");
 
-      // Sheet 3: CMS History — verify bulleted CMS entry and no unescaped =CMD| formula injection
+      // Sheet 4: CMS History — verify legend, bulleted CMS entry, no unescaped =CMD| formula injection, and no empty rows
       const cmsWs = wbFleet.getWorksheet("CMS History");
-      assert.strictEqual(cmsWs.getCell(2, 1).value, "Date");
+      assert.strictEqual(cmsWs.getCell(1, 1).value, "Legend");
+      assert.strictEqual(cmsWs.getCell(3, 1).value, "Date");
       let foundCms = false;
       cmsWs.eachRow((row) => {
         row.eachCell((cell) => {
@@ -490,17 +499,21 @@ async function run() {
       });
       assert.strictEqual(foundCms, true, "Expected logged CMS entry in CMS History sheet");
 
-      // Sheet 4: Alarms History — verify >=5s solar-window richText codes with red bold degrading font
+      // Sheet 5: Alarms History — verify legend, >=5s solar-window richText codes, red bold degrading font, and ZERO all-None rows
       const alWs = wbFleet.getWorksheet("Alarms History");
-      assert.strictEqual(alWs.getCell(1, 1).value, "Ranking");
-      assert.strictEqual(alWs.getCell(2, 1).value, "Total Critical Alarms");
-      assert.strictEqual(alWs.getCell(3, 1).value, "HW Degrading Alarms");
-      assert.strictEqual(alWs.getCell(4, 1).value, "Date");
+      assert.strictEqual(alWs.getCell(1, 1).value, "Legend");
+      assert.strictEqual(alWs.getCell(2, 1).value, "Ranking");
+      assert.strictEqual(alWs.getCell(3, 1).value, "Total Critical Alarms");
+      assert.strictEqual(alWs.getCell(4, 1).value, "HW Degrading Alarms");
+      assert.strictEqual(alWs.getCell(5, 1).value, "Date");
       let foundRedDegrading = false;
       alWs.eachRow((row, rNum) => {
-        if (rNum < 5) return;
-        row.eachCell((cell) => {
+        if (rNum < 6) return;
+        let rowHasAlarm = false;
+        row.eachCell((cell, colNum) => {
+          if (colNum === 1) return;
           if (cell.value && typeof cell.value === "object" && Array.isArray(cell.value.richText)) {
+            rowHasAlarm = true;
             for (const run of cell.value.richText) {
               if (run.font?.bold && run.font?.color?.argb === "FFB91C1C" && /0080H|0020H|0800H/.test(run.text)) {
                 foundRedDegrading = true;
@@ -508,15 +521,18 @@ async function run() {
             }
           }
         });
+        assert.strictEqual(rowHasAlarm, true, `Alarms History row ${rNum} (${row.getCell(1).value}) must not be an empty all-None row`);
       });
       assert.strictEqual(foundRedDegrading, true, "Expected red bold hardware degrading alarm code in Alarms History");
 
-      // Sheet 5: Downtime — verify INV 4 simultaneous N1+N2 15-min solar-window alarm downtime
+      // Sheet 6: Downtime — verify legend, INV 4 15-min simultaneous downtime, and ZERO empty rows
       const dtWs = wbFleet.getWorksheet("Downtime");
-      assert.strictEqual(dtWs.getCell(1, 1).value, "Ranking");
-      assert.strictEqual(dtWs.getCell(2, 1).value, "Total DT in Mins.");
-      assert.strictEqual(dtWs.getCell(2, 5).value, 15, "INV 4 (Col E) must report 15.00 mins simultaneous whole-inverter downtime");
-      assert.strictEqual(dtWs.getCell(1, 5).value, 1, "INV 4 must rank #1 for highest downtime");
+      assert.strictEqual(dtWs.getCell(1, 1).value, "Legend");
+      assert.strictEqual(dtWs.getCell(2, 1).value, "Ranking");
+      assert.strictEqual(dtWs.getCell(3, 1).value, "Total DT in Mins.");
+      assert.strictEqual(dtWs.getCell(3, 5).value, 15, "INV 4 (Col E) must report 15.00 mins simultaneous whole-inverter downtime");
+      assert.strictEqual(dtWs.getCell(2, 5).value, 1, "INV 4 must rank #1 for highest downtime");
+      assert.strictEqual(dtWs.rowCount, 5, "Downtime sheet must contain ONLY the 1 non-empty downtime date row (no empty rows)");
 
       // 2. Single-inverter tidy 4-sheet Passport XLSX (also verifies formula neutralization)
       const passBuf = await xlsx.buildSingleInverterPassportXlsx(passport);

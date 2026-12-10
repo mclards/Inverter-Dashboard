@@ -29602,23 +29602,28 @@ function getInverterHealthWindowParam() {
 }
 
 // Active subsystem tab inside Asset Health:
-// "inverter" (default) | "igbt" | "contactor" | "maintenance" (PMS & CMS)
+// "inverter" (default) | "igbt" | "contactor" | "pms" | "cms"
 let _peActiveTab = "inverter";
 let _invHealthFleetCache = null;
 let _invPassportChart = null;
 function getActivePeTab() { return _peActiveTab; }
 
+function _normalizePeTab(tab) {
+  if (tab === "maintenance") return "pms";
+  if (tab === "igbt" || tab === "contactor" || tab === "inverter" || tab === "pms" || tab === "cms") return tab;
+  return "inverter";
+}
+
 function _syncPeToolbarForTab(tab) {
+  const isMaint = tab === "pms" || tab === "cms";
   const sortWrap = $("invHealthSortWrap");
   if (sortWrap) sortWrap.style.display = tab === "inverter" ? "" : "none";
   const tierWrap = $("igbtTierFilters");
-  if (tierWrap) tierWrap.style.display = tab === "maintenance" ? "none" : "";
+  if (tierWrap) tierWrap.style.display = isMaint ? "none" : "";
 }
 
 function initIgbtHealthPage(opts = {}) {
-  const targetTab = (opts?.tab === "igbt" || opts?.tab === "contactor" || opts?.tab === "inverter" || opts?.tab === "maintenance")
-    ? opts.tab
-    : "inverter";
+  const targetTab = _normalizePeTab(opts?.tab);
   _peActiveTab = targetTab;
   document.querySelectorAll("#peSubsystemTabs .pe-tab").forEach((b) => {
     const sel = b.dataset.peTab === targetTab;
@@ -29679,7 +29684,7 @@ function attachInverterHealthControls() {
     xlsxBtn.dataset.bound = "1";
     xlsxBtn.addEventListener("click", () => {
       const tab = getActivePeTab();
-      if (tab === "inverter" || tab === "maintenance") {
+      if (tab === "inverter" || tab === "pms" || tab === "cms") {
         triggerHealthXlsxDownload(
           xlsxBtn,
           `/api/inverter-health/fleet.xlsx?days=${encodeURIComponent(getInverterHealthWindowParam())}`,
@@ -29717,20 +29722,20 @@ function attachPeTabListeners() {
 }
 
 function setActivePeTab(which) {
-  if (which !== "inverter" && which !== "igbt" && which !== "contactor" && which !== "maintenance") return;
-  if (which === _peActiveTab) return;
-  _peActiveTab = which;
+  const norm = _normalizePeTab(which);
+  if (norm === _peActiveTab) return;
+  _peActiveTab = norm;
   document.querySelectorAll("#peSubsystemTabs .pe-tab").forEach((b) => {
-    const sel = b.dataset.peTab === which;
+    const sel = b.dataset.peTab === norm;
     b.setAttribute("data-selected", sel ? "true" : "false");
     b.setAttribute("aria-selected", sel ? "true" : "false");
   });
   document.querySelectorAll("#page-igbt-health .pe-tab-pane").forEach((p) => {
-    const sel = p.getAttribute("data-pe-pane") === which || p.dataset.peTab === which;
+    const sel = p.getAttribute("data-pe-pane") === norm || p.dataset.peTab === norm;
     if (sel) p.removeAttribute("hidden");
     else p.setAttribute("hidden", "");
   });
-  _syncPeToolbarForTab(which);
+  _syncPeToolbarForTab(norm);
   closeAssetDrilldownPanel();
   loadAndRenderActivePeTab().catch((err) => {
     console.error("[pe-health] tab load failed:", err);
@@ -29761,7 +29766,8 @@ function attachPeDrilldownCloseListener() {
 
 function loadAndRenderActivePeTab() {
   if (_peActiveTab === "inverter") return loadAndRenderInverterHealthPage();
-  if (_peActiveTab === "maintenance") return loadAndRenderPmsCmsWorkspace();
+  if (_peActiveTab === "pms") return loadAndRenderPmsWorkspace();
+  if (_peActiveTab === "cms") return loadAndRenderCmsWorkspace();
   return _peActiveTab === "contactor"
     ? loadAndRenderContactorPage()
     : loadAndRenderIgbtHealthPage();
@@ -29824,8 +29830,8 @@ function renderInverterHealthKpiStrip(data) {
     <div class="inv-hstat" title="Average health across active inverters">
       <span class="inv-hstat-lbl">Avg Health</span><b class="inv-hstat-val">${avgHealth}</b>
     </div>
-    <div class="inv-hstat" title="Active power stages out of 108 bays (lost nameplate capacity)">
-      <span class="inv-hstat-lbl">Bays</span><b class="inv-hstat-val">${s.total_active_stages || 0}/${s.total_bays || 108}</b>
+    <div class="inv-hstat" title="Active nodes out of 108 (lost nameplate capacity)">
+      <span class="inv-hstat-lbl">Nodes</span><b class="inv-hstat-val">${s.total_active_stages || 0}/${s.total_bays || 108}</b>
       <span class="inv-hstat-note">(-${lostMw} MW)</span>
     </div>
     <div class="inv-hstat" title="Legacy 2014 Boa/RTOS commboard upgrade candidates">
@@ -29912,8 +29918,8 @@ function renderInverterHealthGrid(data) {
         <th class="col-inv">Inverter</th>
         <th class="col-status">Status</th>
         <th class="col-health">Health</th>
-        <th class="col-stages">Stages (N1–N4)</th>
-        <th class="col-num" title="Power Stages / IGBT health">IGBT</th>
+        <th class="col-stages">Nodes (N1–N4)</th>
+        <th class="col-num" title="Power Nodes / IGBT health">IGBT</th>
         <th class="col-num" title="AC Switchgear / K1 health">AC/K1</th>
         <th class="col-num" title="Cooling &amp; Thermal health">Cool</th>
         <th class="col-num" title="Inverter hardware critical alarm episodes (excluding external grid, DC field, and comms noise)">Alarms</th>
@@ -29960,7 +29966,7 @@ function renderInverterHealthGrid(data) {
 
     const stageDots = (inv.nodes || []).map((st) => {
       if (!st.configured) {
-        return `<span class="st-dot st-off" title="N${st.slave}: disabled / empty bay"></span>`;
+        return `<span class="st-dot st-off" title="N${st.slave}: disabled / empty node"></span>`;
       }
       const stPct = st.health_pct != null ? `${Math.round(st.health_pct)}%` : "Offline";
       return `<span class="st-dot tier-${st.tier}" title="N${st.slave} (${stPct}): ${escapeHtmlForPe(st.top_issue || "Normal")}"></span>`;
@@ -30046,7 +30052,7 @@ async function renderInverterHealthPassport(invNum) {
 
     const stageRowsHtml = (inv.nodes || []).map((st) => {
       if (!st.configured) {
-        return `<tr style="opacity:0.5"><td>N${st.slave}</td><td colspan="6" style="text-align:center">Disabled / Empty Bay</td></tr>`;
+        return `<tr style="opacity:0.5"><td>N${st.slave}</td><td colspan="6" style="text-align:center">Disabled / Empty Node</td></tr>`;
       }
       const f1 = (v, sfx = "") => (v != null && Number.isFinite(Number(v))) ? `${Number(v).toFixed(1)}${sfx}` : "—";
       const dtStr = st.peer_temp_delta_c != null ? `${st.peer_temp_delta_c >= 0 ? "+" : ""}${st.peer_temp_delta_c.toFixed(1)}°` : "—";
@@ -30112,7 +30118,7 @@ async function renderInverterHealthPassport(invNum) {
         const rType = m.record_type || "maintenance";
         const tagClass = rType === "spare_part" ? "type-spare" : (rType === "pms" ? "type-pms" : "type-maint");
         const tagLabel = rType === "spare_part" ? "CMS·SPARE" : (rType === "pms" ? "PMS" : "CMS");
-        const stageLabel = m.slave ? `N${m.slave}` : "All Stages";
+        const stageLabel = m.slave ? `N${m.slave}` : "All Nodes";
         const refTag = m.part_code ? ` · ${escapeHtmlForPe(m.part_code)}` : "";
         return `
           <div class="event-item">
@@ -30152,7 +30158,7 @@ async function renderInverterHealthPassport(invNum) {
             </div>
           </div>
           <div style="font-size:11px;color:var(--text2);margin-top:4px;">
-            Risk Score: <b>${inv.risk_score ?? "—"}</b> · Stages: <b>${inv.future_proofing.configured_stages}/4</b> · Lost: <b>${inv.future_proofing.lost_capacity_kw} kW</b> · Commboard: <b>${escapeHtmlForPe(inv.future_proofing.commboard_label)}</b>
+            Risk Score: <b>${inv.risk_score ?? "—"}</b> · Nodes: <b>${inv.future_proofing.configured_stages}/4</b> · Lost: <b>${inv.future_proofing.lost_capacity_kw} kW</b> · Commboard: <b>${escapeHtmlForPe(inv.future_proofing.commboard_label)}</b>
           </div>
           <div class="ihp-header-actions">
             <button id="btnExportInvPassportXlsx" class="btn btn-accent btn-xs" type="button">
@@ -30174,10 +30180,10 @@ async function renderInverterHealthPassport(invNum) {
         </div>
 
         <div class="igbt-detail-section">
-          <div class="igbt-detail-section-title">4-Stage Side-by-Side Matrix (N1–N4)</div>
+          <div class="igbt-detail-section-title">4-Node Matrix (N1–N4)</div>
           <div style="overflow-x:auto;">
             <table class="ihp-stage-matrix">
-              <thead><tr><th>Bay</th><th>Hlth</th><th>Temp</th><th>ΔT</th><th>Derate</th><th>Iac%</th><th>Vac%</th></tr></thead>
+              <thead><tr><th>Node</th><th>Hlth</th><th>Temp</th><th>ΔT</th><th>Derate</th><th>Iac%</th><th>Vac%</th></tr></thead>
               <tbody>${stageRowsHtml}</tbody>
             </table>
           </div>
@@ -30200,7 +30206,7 @@ async function renderInverterHealthPassport(invNum) {
           <div class="igbt-detail-row"><div class="igbt-detail-label">Spare Parts Used</div><div class="igbt-detail-value">${hc.spare_parts_count || 0} logged</div></div>
           ${newPbSummary ? `<div class="igbt-detail-row"><div class="igbt-detail-label">New Power Blocks</div><div class="igbt-detail-value" style="color:var(--green,#10b981);font-weight:600">${escapeHtmlForPe(newPbSummary)}</div></div>` : ""}
           <div class="igbt-detail-row"><div class="igbt-detail-label">Report History Used</div><div class="igbt-detail-value">${hc.report_days || 0} days (${hc.report_first_date || "—"} → ${hc.report_last_date || "—"})</div></div>
-          <div class="igbt-detail-row"><div class="igbt-detail-label">Critical Alarm Policy</div><div class="igbt-detail-value">Inverter hardware faults (K1 / ≥5m downtime)</div></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">Critical Alarm Policy</div><div class="igbt-detail-value">Solar-window hardware faults (≥5s)</div></div>
         </div>
 
         <div class="igbt-detail-section">
@@ -30251,19 +30257,19 @@ async function renderInverterHealthPassport(invNum) {
                   <option value="spare_part">Spare Part</option>
                   <option value="maintenance">CMS Repair</option>
                 </select>
-                <select id="ihpMaintSlave" class="sel" title="Target stage or all stages">
-                  <option value="0">All Stages</option>
-                  <option value="1">Stage N1</option>
-                  <option value="2">Stage N2</option>
-                  <option value="3">Stage N3</option>
-                  <option value="4">Stage N4</option>
+                <select id="ihpMaintSlave" class="sel" title="Target node or all nodes">
+                  <option value="0">All Nodes</option>
+                  <option value="1">Node N1</option>
+                  <option value="2">Node N2</option>
+                  <option value="3">Node N3</option>
+                  <option value="4">Node N4</option>
                 </select>
                 <input id="ihpCmsDate" class="inp" type="date" value="${_curManilaDateStr()}" title="Activity Date" />
               </div>
               <div class="ihp-maint-row cols-3" style="margin-top:6px;">
                 <select id="ihpMaintSub" class="sel" title="Subsystem">
                   <option value="all">All Subsystems</option>
-                  <option value="igbt">Power Stages (IGBT)</option>
+                  <option value="igbt">Power Nodes (IGBT)</option>
                   <option value="ac_switchgear">AC Switchgear (K1)</option>
                   <option value="cooling">Cooling &amp; Fans</option>
                   <option value="dc_insulation">DC Field</option>
@@ -30331,7 +30337,7 @@ async function renderInverterHealthPassport(invNum) {
                     const rType = m.record_type || "maintenance";
                     const tagClass = rType === "spare_part" ? "type-spare" : "type-maint";
                     const tagLabel = rType === "spare_part" ? "CMS·SPARE" : "CMS";
-                    const stageLabel = m.slave ? `N${m.slave}` : "All Stages";
+                    const stageLabel = m.slave ? `N${m.slave}` : "All Nodes";
                     const refTag = m.part_code ? ` · ${escapeHtmlForPe(m.part_code)}` : "";
                     return `<div class="event-item"><div class="ihp-maint-item-head"><div class="event-item-time"><span class="maint-type-tag ${tagClass}">${tagLabel}</span><span>${fmtMaintDate(m.performed_at_ms)} · ${stageLabel}${refTag}${m.reset_baseline ? " · [Reset]" : ""}</span></div><button type="button" class="ihp-maint-del-btn" data-del-maint-id="${m.id}" title="Delete record"><span class="mdi mdi-delete-outline"></span></button></div><div class="event-item-name"><b>${escapeHtmlForPe(m.action_type)}</b> <span style="color:var(--text3)">(${escapeHtmlForPe(m.performed_by)})</span>${m.notes ? `<div class="ihp-maint-note">${escapeHtmlForPe(m.notes)}</div>` : ""}</div></div>`;
                   }).join("")}</div>`
@@ -30397,8 +30403,8 @@ async function renderInverterHealthPassport(invNum) {
                 action_type: `${perLabel} (${periodKey})`,
                 performed_date: $("ihpPmsDate")?.value || _curManilaDateStr(),
                 notes: extraNotes
-                  ? `Uniform plant PMS checklist completed. ${extraNotes}`
-                  : "Uniform plant PMS checklist completed.",
+                  ? `[Checklist: ${PMS_TOTAL_CHECKLIST_ITEMS}/${PMS_TOTAL_CHECKLIST_ITEMS} OK | Stops: 0x1000, None, None] ${extraNotes}`
+                  : `[Checklist: ${PMS_TOTAL_CHECKLIST_ITEMS}/${PMS_TOTAL_CHECKLIST_ITEMS} OK | Stops: 0x1000, None, None] ${PMS_DEFAULT_OBSERVATIONS}`,
                 reset_baseline: false,
               };
             } else {
@@ -30515,7 +30521,7 @@ function renderInverterPassportChart(historyRows) {
   });
 }
 
-// ─── Fleet PMS & CMS Workbench ───────────────────────────────────────────────
+// ─── Fleet PMS & CMS Separate Workbenches ───────────────────────────────────
 
 function _curManilaDateStr(ms = Date.now()) {
   const d = new Date(Number(ms) + 8 * 3600 * 1000);
@@ -30530,30 +30536,182 @@ function _curManilaQuarter(ms = Date.now()) {
   return `Q${Math.min(4, Math.max(1, Math.ceil(m / 3)))}`;
 }
 
-const CMS_ACTIVITY_PRESETS = [
-  { key: "custom",     label: "Custom",                        type: "spare_part",  sub: "all",           action: "",                                    reset: false },
-  { key: "new_pb",     label: "New Power Block",               type: "spare_part",  sub: "all",           action: "Power Block Replacement (New PB)",    reset: true  },
-  { key: "igbt",       label: "IGBT Module",                   type: "spare_part",  sub: "igbt",          action: "IGBT Module Replacement",             reset: true  },
-  { key: "contactor",  label: "AC Contactor (K1)",             type: "spare_part",  sub: "ac_switchgear", action: "AC Contactor (K1) Replacement",       reset: true  },
-  { key: "fan",        label: "Cooling / Ventilator Fan",      type: "spare_part",  sub: "cooling",       action: "Ventilator / Cooling Fan Replacement", reset: true  },
-  { key: "spd",        label: "Surge Arrester (RVAC/RVDC)",    type: "spare_part",  sub: "ac_switchgear", action: "Surge Arrester (SPD) Replacement",    reset: false },
-  { key: "fuse",       label: "AC / DC Fuse",                  type: "spare_part",  sub: "ac_switchgear", action: "Fuse Replacement",                    reset: false },
-  { key: "ntc",        label: "NTC Temperature Sensor",        type: "spare_part",  sub: "cooling",       action: "NTC Sensor Replacement",              reset: true  },
-  { key: "commboard",  label: "Commboard / Control Card",      type: "spare_part",  sub: "control_comms", action: "Commboard Replacement",               reset: false },
-  { key: "repair",     label: "Corrective Repair (No Part)",   type: "maintenance", sub: "all",           action: "Corrective Inspection & Repair",      reset: false },
+const PMS_DEFAULT_OBSERVATIONS =
+  "No major defects or abnormalities were found during the Preventive Maintenance Service (PMS) inspection. The inverter was found to be in good operating condition.\n\n" +
+  "The inverter is considered fit for continuous operation. Continue regular monitoring and preventive maintenance in accordance with the recommended maintenance schedule. Any abnormal condition observed during operation should be promptly reported and addressed.";
+
+const PMS_REMARK_CODES = [
+  { code: "",        label: "—",       desc: "No code" },
+  { code: "CLN",     label: "CLN",     desc: "Cleaned" },
+  { code: "ISO",     label: "ISO",     desc: "Isolated" },
+  { code: "LCK",     label: "LCK",     desc: "Locked" },
+  { code: "LCK+TAG", label: "LCK+TAG", desc: "Locked and Tagged" },
+  { code: "N/A",     label: "N/A",     desc: "Not Applicable" },
+  { code: "NONE",    label: "NONE",    desc: "None" },
+  { code: "RPR",     label: "RPR",     desc: "Repaired" },
+  { code: "RPL",     label: "RPL",     desc: "Replaced" },
+  { code: "SEA",     label: "SEA",     desc: "Sealed" },
+  { code: "TAG",     label: "TAG",     desc: "Tagged" },
 ];
 
-const _pmsCmsState = {
+const PMS_PERIOD_OPTIONS = [
+  { code: "Q1", label: "Q1 · Jan–Mar" },
+  { code: "Q2", label: "Q2 · Apr–Jun" },
+  { code: "Q3", label: "Q3 · Jul–Sep" },
+  { code: "Q4", label: "Q4 · Oct–Dec" },
+  { code: "AS", label: "AS · Annual Shutdown" },
+  { code: "US", label: "US · Unscheduled Shutdown" },
+];
+
+const PMS_CHECKLIST_SECTIONS = [
+  {
+    id: "s1",
+    title: "1. Inverter Shutdown [LOTO]",
+    scope: "Inverter",
+    items: [
+      { id: "1.1", text: "Inverter stopped via display / E-Stop." },
+      { id: "1.2", text: "AC circuit breaker opened and locked." },
+      { id: "1.3", text: "Verify DC isolators opened / DC fuses removed and locked." },
+      { id: "1.4", text: "Auxiliary power supply isolated and locked." },
+      { id: "1.5", text: "Zero voltage verified (AC, DC, Aux)." },
+      { id: "1.6", text: "Warning tags installed." },
+    ],
+  },
+  {
+    id: "s2",
+    title: "2. Air Circulation Circuit",
+    scope: "N1–N4",
+    items: [
+      { id: "2.1", text: "Replace inverter air filters located in input grilles." },
+      { id: "2.2", text: "Clean inverter air input grilles condition." },
+      { id: "2.3", text: "Check for airflow obstructions inside and outside inverter." },
+      { id: "2.4", text: "Check that the fans are in perfect condition." },
+      { id: "2.5", text: "Run vent fan test via display; verify all fans operate." },
+      { id: "2.6", text: "Check PCB XDFVM/L (ABB0062) terminals 2–6: 0/15 VDC stop; 4–11 VDC run." },
+    ],
+  },
+  {
+    id: "s3",
+    title: "3. Inside the Inverter",
+    scope: "N1–N4",
+    items: [
+      { id: "3.1", text: "Clean the entire interior of the inverter." },
+      { id: "3.2", text: "Verify all electrical components are dust-free." },
+      { id: "3.3", text: "Verify the lack of dampness inside the inverter." },
+    ],
+  },
+  {
+    id: "s4",
+    title: "4. Noise & Mechanical Vibration",
+    scope: "N1–N4",
+    items: [
+      { id: "4.1", text: "Verify absence of any anomalous noise generated by the inverter." },
+      { id: "4.2", text: "Verify absence of abnormal mechanical vibration from the inverter." },
+    ],
+  },
+  {
+    id: "s5",
+    title: "5. Voltage Parameters Reading",
+    scope: "N1–N4",
+    items: [
+      { id: "5.1", text: "Verify inverter SCBs input DC voltages reading." },
+      { id: "5.2", text: "Verify input DC voltages on power board terminals and LVRT Kit." },
+      { id: "5.3", text: "Verify inverter output AC voltages readings." },
+      { id: "5.4", text: "Verify input AC voltages reading on varistors." },
+    ],
+  },
+  {
+    id: "s6",
+    title: "6. Electrical & Terminal Connections (Torque & IR Scan)",
+    scope: "N1–N4",
+    items: [
+      { id: "6.1", text: "Verify absence of hotspots using IR thermal scanning." },
+      { id: "6.2", text: "Check torque markings for alignment or dislocation." },
+      { id: "6.3", text: "Perform torque checks on all terminal connections." },
+    ],
+  },
+  {
+    id: "s7",
+    title: "7. Cabinet Condition",
+    scope: "N1–N4",
+    items: [
+      { id: "7.1", text: "Verify no damage or corrosion inside or outside inverter cabinet." },
+      { id: "7.2", text: "Verify door seals are in good condition and properly installed." },
+      { id: "7.3", text: "Verify correct sealing of cables entering the inverter cabinet." },
+    ],
+  },
+  {
+    id: "s8",
+    title: "8. Re-Energization",
+    scope: "Inverter",
+    items: [
+      { id: "8.1", text: "Tools and loose items removed." },
+      { id: "8.2", text: "Covers and doors secured." },
+      { id: "8.3", text: "LOTO removed by authorized personnel." },
+      { id: "8.4", text: "Auxiliary supply ON." },
+      { id: "8.5", text: "Verify DC side energized after doors were closed." },
+      { id: "8.6", text: "AC breaker / E-Stop closed." },
+      { id: "8.7", text: "Inverter started and monitored." },
+    ],
+  },
+];
+
+const PMS_TOTAL_CHECKLIST_ITEMS = PMS_CHECKLIST_SECTIONS.reduce((acc, sec) => acc + sec.items.length, 0);
+
+const CMS_ACTIVITY_PRESETS = [
+  { key: "custom",     label: "Custom",                        type: "spare_part",  sub: "all",           action: "",                                     reset: false },
+  { key: "new_pb",     label: "New Power Block",               type: "spare_part",  sub: "all",           action: "Power Block Replacement (New PB)",     reset: true  },
+  { key: "igbt",       label: "IGBT Module",                   type: "spare_part",  sub: "igbt",          action: "IGBT Module Replacement",              reset: true  },
+  { key: "contactor",  label: "AC Contactor (K1)",             type: "spare_part",  sub: "ac_switchgear", action: "AC Contactor (K1) Replacement",        reset: true  },
+  { key: "fan",        label: "Cooling / Ventilator Fan",      type: "spare_part",  sub: "cooling",       action: "Ventilator / Cooling Fan Replacement", reset: true  },
+  { key: "spd",        label: "Surge Arrester (RVAC/RVDC)",    type: "spare_part",  sub: "ac_switchgear", action: "Surge Arrester (SPD) Replacement",     reset: false },
+  { key: "fuse",       label: "AC / DC Fuse",                  type: "spare_part",  sub: "ac_switchgear", action: "Fuse Replacement",                     reset: false },
+  { key: "ntc",        label: "NTC Temperature Sensor",        type: "spare_part",  sub: "cooling",       action: "NTC Sensor Replacement",               reset: true  },
+  { key: "commboard",  label: "Commboard / Control Card",      type: "spare_part",  sub: "control_comms", action: "Commboard Replacement",                reset: false },
+  { key: "repair",     label: "Corrective Repair (No Part)",   type: "maintenance", sub: "all",           action: "Corrective Inspection & Repair",       reset: false },
+];
+
+function _defaultMaintActor() {
+  return String(State?.settings?.operatorName || State?.auth?.username || "O&M Team").trim() || "O&M Team";
+}
+
+function _createDefaultPmsDraft() {
+  return {
+    year: _curManilaYear(),
+    period: _curManilaQuarter(),
+    date: _curManilaDateStr(),
+    performedBy: _defaultMaintActor(),
+    observations: PMS_DEFAULT_OBSERVATIONS,
+    stop1: "0x1000",
+    stop2: "None",
+    stop3: "None",
+    noItems: new Set(),
+    itemCodes: {},
+  };
+}
+
+const _maintStore = {
   entries: [],
   counts: { total: 0, pms: 0, cms: 0 },
-  formMode: "pms",       // "pms" | "cms"
-  viewMode: "log",       // "log" | "matrix"
-  filterType: "all",     // "all" | "pms" | "cms"
+};
+
+const _pmsState = {
+  viewMode: "matrix",    // "matrix" | "log"
+  matrixYear: _curManilaYear(),
+  filterPeriod: "all",
   filterInv: "all",
   search: "",
-  matrixYear: _curManilaYear(),
   selectedInvs: new Set(),
-  editingEntry: null,    // entry object when editing
+  checklistOpen: false,
+  editingEntry: null,
+  draft: _createDefaultPmsDraft(),
+};
+
+const _cmsState = {
+  filterCat: "all",      // "all" | "spare_part" | "maintenance"
+  filterInv: "all",
+  search: "",
+  editingEntry: null,
 };
 
 function _extractPmsPeriodFromEntry(m) {
@@ -30569,233 +30727,276 @@ function _extractPmsPeriodFromEntry(m) {
   return { year: y, period: q, key: `${y}-${q}` };
 }
 
-function _defaultMaintActor() {
-  return String(State?.settings?.operatorName || State?.auth?.username || "O&M Team").trim() || "O&M Team";
+function _formatActorShort(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "—";
+  return s.replace(/\s*\([^)]*\)\s*$/, "").trim() || s;
 }
 
-async function loadAndRenderPmsCmsWorkspace() {
-  const host = $("pmsCmsWorkspace");
-  if (!host) return;
+function _buildPmsNotesFromDraft(draft) {
+  const noArr = [...(draft.noItems || [])].sort();
+  const okCount = Math.max(0, PMS_TOTAL_CHECKLIST_ITEMS - noArr.length);
+  const codePairs = Object.entries(draft.itemCodes || {})
+    .filter(([, code]) => Boolean(code))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, code]) => `${id}=${code}`);
+  const metaParts = [`Checklist: ${okCount}/${PMS_TOTAL_CHECKLIST_ITEMS} OK`];
+  if (noArr.length > 0) metaParts.push(`N/O: ${noArr.join(", ")}`);
+  if (codePairs.length > 0) metaParts.push(`Codes: ${codePairs.join(", ")}`);
+  const s1 = String(draft.stop1 || "0x1000").trim() || "0x1000";
+  const s2 = String(draft.stop2 || "None").trim() || "None";
+  const s3 = String(draft.stop3 || "None").trim() || "None";
+  metaParts.push(`Stops: ${s1}, ${s2}, ${s3}`);
+  const obs = String(draft.observations || "").trim() || PMS_DEFAULT_OBSERVATIONS;
+  return `[${metaParts.join(" | ")}] ${obs}`;
+}
+
+function _parsePmsNotes(rawNotes) {
+  const raw = String(rawNotes || "").trim();
+  const res = {
+    okCount: PMS_TOTAL_CHECKLIST_ITEMS,
+    totalCount: PMS_TOTAL_CHECKLIST_ITEMS,
+    noItems: new Set(),
+    itemCodes: {},
+    stop1: "0x1000",
+    stop2: "None",
+    stop3: "None",
+    observations: PMS_DEFAULT_OBSERVATIONS,
+    preview: "Fit for continuous operation — no major defects found.",
+  };
+  if (!raw) return res;
+
+  const metaMatch = /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(raw);
+  if (metaMatch) {
+    const metaStr = metaMatch[1];
+    const body = metaMatch[2].trim();
+    const parts = metaStr.split("|").map((p) => p.trim());
+    for (const part of parts) {
+      const mChk = /^Checklist:\s*(\d+)\s*\/\s*(\d+)/i.exec(part);
+      if (mChk) {
+        res.okCount = Number(mChk[1]);
+        res.totalCount = Number(mChk[2]) || PMS_TOTAL_CHECKLIST_ITEMS;
+      } else if (/^N\/O:/i.test(part)) {
+        part.replace(/^N\/O:\s*/i, "").split(",").map((x) => x.trim()).filter(Boolean).forEach((id) => res.noItems.add(id));
+      } else if (/^Codes:/i.test(part)) {
+        part.replace(/^Codes:\s*/i, "").split(",").map((x) => x.trim()).filter(Boolean).forEach((kv) => {
+          const [k, v] = kv.split("=").map((x) => x.trim());
+          if (k && v) res.itemCodes[k] = v;
+        });
+      } else if (/^Stops:/i.test(part)) {
+        const st = part.replace(/^Stops:\s*/i, "").split(",").map((x) => x.trim());
+        if (st[0]) res.stop1 = st[0];
+        if (st[1]) res.stop2 = st[1];
+        if (st[2]) res.stop3 = st[2];
+      }
+    }
+    res.observations = body || PMS_DEFAULT_OBSERVATIONS;
+    if (res.observations.startsWith("No major defects or abnormalities")) {
+      res.preview = "Fit for continuous operation — no major defects found.";
+    } else {
+      res.preview = res.observations.replace(/\s+/g, " ");
+    }
+    return res;
+  }
+
+  // Legacy seeded uniform PMS records
+  if (/Uniform\s+(Quarterly\s+|plant\s+)?PMS\s+Checklist/i.test(raw)) {
+    const extra = raw
+      .replace(/^.*Uniform\s+(Quarterly\s+|plant\s+)?PMS\s+Checklist[^.]*\.\s*/i, "")
+      .trim();
+    res.observations = extra ? `${PMS_DEFAULT_OBSERVATIONS}\n\nRemarks: ${extra}` : PMS_DEFAULT_OBSERVATIONS;
+    res.preview = extra || "Fit for continuous operation — no major defects found.";
+    return res;
+  }
+
+  res.observations = raw;
+  res.preview = raw.replace(/\s+/g, " ");
+  return res;
+}
+
+async function fetchMaintenanceRecords() {
+  const res = await fetch(`/api/inverter-health/maintenance?limit=2500&_t=${Date.now()}`);
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || "Failed to load maintenance records");
+  _maintStore.entries = Array.isArray(data.entries) ? data.entries : [];
+  _maintStore.counts = data.counts || {
+    total: _maintStore.entries.length,
+    pms: _maintStore.entries.filter((e) => e.record_type === "pms").length,
+    cms: _maintStore.entries.filter((e) => e.record_type !== "pms").length,
+  };
+  return _maintStore;
+}
+
+async function loadAndRenderPmsWorkspace() {
+  if (!$("pmsWorkspace")) return;
   try {
-    const res = await fetch(`/api/inverter-health/maintenance?limit=2500&_t=${Date.now()}`);
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error || "Failed to load PMS/CMS records");
-    _pmsCmsState.entries = Array.isArray(data.entries) ? data.entries : [];
-    _pmsCmsState.counts = data.counts || { total: _pmsCmsState.entries.length, pms: 0, cms: 0 };
-    renderPmsCmsWorkspace();
+    await fetchMaintenanceRecords();
+    renderPmsWorkspace();
   } catch (err) {
-    console.error("[pms-cms] load failed:", err);
-    showToast("Error: " + (err?.message || "Failed to load PMS & CMS records"), 4000);
+    console.error("[pms] load failed:", err);
+    showToast("Error: " + (err?.message || "Failed to load PMS records"), 4000);
   }
 }
 
-function renderPmsCmsWorkspace() {
-  const host = $("pmsCmsWorkspace");
+async function loadAndRenderCmsWorkspace() {
+  if (!$("cmsWorkspace")) return;
+  try {
+    await fetchMaintenanceRecords();
+    renderCmsWorkspace();
+  } catch (err) {
+    console.error("[cms] load failed:", err);
+    showToast("Error: " + (err?.message || "Failed to load CMS records"), 4000);
+  }
+}
+
+function _syncPmsDraftFromDom() {
+  const d = _pmsState.draft;
+  const yr = $("pmsInputYear");
+  const per = $("pmsInputPeriod");
+  const dt = $("pmsInputDate");
+  const by = $("pmsInputBy");
+  const obs = $("pmsInputObs");
+  const s1 = $("pmsStop1");
+  const s2 = $("pmsStop2");
+  const s3 = $("pmsStop3");
+  if (yr) d.year = Number(yr.value) || d.year;
+  if (per) d.period = per.value || d.period;
+  if (dt && dt.value) d.date = dt.value;
+  if (by) d.performedBy = by.value;
+  if (obs) d.observations = obs.value;
+  if (s1) d.stop1 = s1.value;
+  if (s2) d.stop2 = s2.value;
+  if (s3) d.stop3 = s3.value;
+}
+
+function renderPmsWorkspace() {
+  const host = $("pmsWorkspace");
   if (!host) return;
 
   const invCount = Math.max(27, Number(State?.settings?.inverterCount || 27) || 27);
   const invList = Array.from({ length: invCount }, (_, i) => i + 1);
-  const st = _pmsCmsState;
+  const st = _pmsState;
+  const d = st.draft;
   const ed = st.editingEntry;
   const curYr = _curManilaYear();
-  const curQ = _curManilaQuarter();
-  const todayStr = _curManilaDateStr();
-  const actorDef = _defaultMaintActor();
 
+  const pmsEntries = _maintStore.entries.filter((e) => e.record_type === "pms");
   const yearsAvail = new Set([2025, 2026, curYr, curYr + 1]);
-  for (const e of st.entries) {
-    if (e.record_type === "pms") yearsAvail.add(_extractPmsPeriodFromEntry(e).year);
-  }
+  for (const e of pmsEntries) yearsAvail.add(_extractPmsPeriodFromEntry(e).year);
   const sortedYears = [...yearsAvail].sort((a, b) => a - b);
 
-  // Pre-fill values when editing
-  const edDate = ed ? _curManilaDateStr(ed.performed_at_ms) : todayStr;
-  const edPmsPer = ed && ed.record_type === "pms" ? _extractPmsPeriodFromEntry(ed) : { year: curYr, period: curQ };
+  const noCount = d.noItems.size;
+  const okCount = Math.max(0, PMS_TOTAL_CHECKLIST_ITEMS - noCount);
+  const chkStatusCls = noCount > 0 ? "warn" : "ok";
+  const chkStatusTxt = noCount > 0
+    ? `${okCount}/${PMS_TOTAL_CHECKLIST_ITEMS} OK · ${noCount} N/O`
+    : `${okCount}/${PMS_TOTAL_CHECKLIST_ITEMS} OK`;
 
-  const pmsFormHtml = `
-    <form id="pmsBatchForm">
-      <div class="pmscms-inv-picker-head">
-        <span><b>Inverters</b> (${st.selectedInvs.size} selected)</span>
-        <span style="display:inline-flex;gap:6px;">
-          <button type="button" id="btnPmsSelectAll" class="btn btn-outline btn-xs">All</button>
-          <button type="button" id="btnPmsClearAll" class="btn btn-outline btn-xs">Clear</button>
-        </span>
-      </div>
-      <div class="pmscms-inv-chips" id="pmsInvChips">
-        ${invList.map((n) => `<button type="button" class="pmscms-inv-chip ${st.selectedInvs.has(n) ? "selected" : ""}" data-inv="${n}">#${n}</button>`).join("")}
-      </div>
-      <div class="pmscms-form-grid">
-        <div class="pmscms-field">
-          <label for="pmsInputYear">Year</label>
-          <select id="pmsInputYear" class="sel">
-            ${sortedYears.map((y) => `<option value="${y}" ${y === edPmsPer.year ? "selected" : ""}>${y}</option>`).join("")}
-          </select>
+  const checklistBodyHtml = st.checklistOpen
+    ? `
+      <div class="pms-chk-body">
+        <div class="pms-chk-sections">
+          ${PMS_CHECKLIST_SECTIONS.map((sec) => {
+            const secNo = sec.items.filter((it) => d.noItems.has(it.id)).length;
+            const secOk = sec.items.length - secNo;
+            return `
+              <div class="pms-chk-sec">
+                <div class="pms-chk-sec-head">
+                  <span>${escapeHtmlForPe(sec.title)}</span>
+                  <span style="display:inline-flex;align-items:center;gap:6px;">
+                    <span class="pms-chk-scope">${escapeHtmlForPe(sec.scope)}</span>
+                    <span style="font-size:10.5px;color:${secNo > 0 ? "var(--orange,#f59e0b)" : "var(--green,#10b981)"};">${secOk}/${sec.items.length}</span>
+                  </span>
+                </div>
+                <div class="pms-chk-list">
+                  ${sec.items.map((it) => {
+                    const isNo = d.noItems.has(it.id);
+                    const curCode = d.itemCodes[it.id] || "";
+                    return `
+                      <div class="pms-chk-item ${isNo ? "is-no" : ""}">
+                        <span class="pms-chk-num">${it.id}</span>
+                        <span class="pms-chk-txt">${escapeHtmlForPe(it.text)}</span>
+                        <button type="button" class="pms-chk-state-btn ${isNo ? "no" : "ok"}" data-chk-toggle="${it.id}" title="Toggle OK / N/O">${isNo ? "N/O" : "OK"}</button>
+                        <select class="sel pms-chk-code-sel" data-chk-code="${it.id}" title="Official remark code">
+                          ${PMS_REMARK_CODES.map((rc) => `<option value="${rc.code}" ${curCode === rc.code ? "selected" : ""} title="${escapeHtmlForPe(rc.desc)}">${rc.label}</option>`).join("")}
+                        </select>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </div>
+            `;
+          }).join("")}
         </div>
-        <div class="pmscms-field">
-          <label for="pmsInputPeriod">Period</label>
-          <select id="pmsInputPeriod" class="sel">
-            ${["Q1", "Q2", "Q3", "Q4", "AS", "US"].map((p) => `<option value="${p}" ${p === edPmsPer.period ? "selected" : ""}>${p}</option>`).join("")}
-          </select>
+        <div class="pms-chk-stops">
+          <div class="pmscms-field">
+            <label for="pmsStop1">Last Stop Reason / Motive</label>
+            <input id="pmsStop1" class="inp" type="text" value="${escapeHtmlForPe(d.stop1)}" placeholder="e.g. 0x1000" />
+          </div>
+          <div class="pmscms-field">
+            <label for="pmsStop2">2nd-to-Last Stop Motive</label>
+            <input id="pmsStop2" class="inp" type="text" value="${escapeHtmlForPe(d.stop2)}" placeholder="None" />
+          </div>
+          <div class="pmscms-field">
+            <label for="pmsStop3">3rd-to-Last Stop Motive</label>
+            <input id="pmsStop3" class="inp" type="text" value="${escapeHtmlForPe(d.stop3)}" placeholder="None" />
+          </div>
         </div>
-        <div class="pmscms-field">
-          <label for="pmsInputDate">Date</label>
-          <input id="pmsInputDate" class="inp" type="date" value="${edDate}" required />
-        </div>
-        <div class="pmscms-field">
-          <label for="pmsInputBy">Performed By</label>
-          <input id="pmsInputBy" class="inp" type="text" value="${escapeHtmlForPe(ed ? ed.performed_by : actorDef)}" placeholder="Technician / Team" />
-        </div>
-      </div>
-      <div class="pmscms-field">
-        <label for="pmsInputNotes">Remarks</label>
-        <input id="pmsInputNotes" class="inp" type="text" value="${escapeHtmlForPe(ed ? (ed.notes || "") : "")}" placeholder="Optional remarks" />
-      </div>
-      <div class="pmscms-form-footer">
-        <label class="chk-inline">
-          <input id="pmsUniformChk" type="checkbox" checked />
-          <span>Uniform PMS checklist</span>
-        </label>
-        <div style="display:inline-flex;gap:6px;">
-          ${ed ? `<button type="button" id="btnPmsCmsCancelEdit" class="btn btn-outline btn-xs">Cancel</button>` : ""}
-          <button type="submit" id="btnPmsSubmit" class="btn btn-accent btn-xs">
-            <span class="mdi mdi-check"></span><span>${ed ? "Update PMS" : "Log PMS"}</span>
-          </button>
+        <div class="pms-chk-codes-ref">
+          <b>Remark Codes:</b> CLN Cleaned · ISO Isolated · LCK Locked · LCK+TAG Locked &amp; Tagged · N/A Not Applicable · NONE None · RPR Repaired · RPL Replaced · SEA Sealed · TAG Tagged
         </div>
       </div>
-    </form>
-  `;
+    `
+    : "";
 
-  const cmsFormHtml = `
-    <form id="cmsEntryForm">
-      <div class="pmscms-form-grid">
-        <div class="pmscms-field">
-          <label for="cmsInputInv">Inverter</label>
-          <select id="cmsInputInv" class="sel">
-            ${invList.map((n) => `<option value="${n}" ${ed && Number(ed.inverter) === n ? "selected" : ""}>Inv. #${n}</option>`).join("")}
-          </select>
-        </div>
-        <div class="pmscms-field">
-          <label for="cmsInputSlave">Stage</label>
-          <select id="cmsInputSlave" class="sel">
-            <option value="0" ${!ed || Number(ed.slave) === 0 ? "selected" : ""}>All Stages</option>
-            ${[1, 2, 3, 4].map((s) => `<option value="${s}" ${ed && Number(ed.slave) === s ? "selected" : ""}>N${s}</option>`).join("")}
-          </select>
-        </div>
-        <div class="pmscms-field">
-          <label for="cmsInputDate">Date</label>
-          <input id="cmsInputDate" class="inp" type="date" value="${edDate}" required />
-        </div>
-        <div class="pmscms-field">
-          <label for="cmsInputPreset">Template</label>
-          <select id="cmsInputPreset" class="sel">
-            ${CMS_ACTIVITY_PRESETS.map((p) => `<option value="${p.key}">${escapeHtmlForPe(p.label)}</option>`).join("")}
-          </select>
-        </div>
-      </div>
-      <div class="pmscms-form-grid">
-        <div class="pmscms-field span-2">
-          <label for="cmsInputAction">Activity / Part Replaced</label>
-          <input id="cmsInputAction" class="inp" type="text" value="${escapeHtmlForPe(ed ? ed.action_type : "")}" placeholder="e.g. Replacement of 2 defective Ventilator Fans in Cabinet 2" required />
-        </div>
-        <div class="pmscms-field">
-          <label for="cmsInputPartCode">Part Code</label>
-          <input id="cmsInputPartCode" class="inp" type="text" value="${escapeHtmlForPe(ed ? (ed.part_code || "") : "")}" placeholder="Optional" />
-        </div>
-        <div class="pmscms-field">
-          <label for="cmsInputQty">Qty</label>
-          <input id="cmsInputQty" class="inp" type="number" min="0" step="1" value="${ed && ed.qty != null ? ed.qty : 1}" />
-        </div>
-      </div>
-      <div class="pmscms-form-grid">
-        <div class="pmscms-field">
-          <label for="cmsInputType">Category</label>
-          <select id="cmsInputType" class="sel">
-            <option value="spare_part" ${!ed || ed.record_type === "spare_part" ? "selected" : ""}>Spare Part</option>
-            <option value="maintenance" ${ed && ed.record_type === "maintenance" ? "selected" : ""}>CMS Repair</option>
-          </select>
-        </div>
-        <div class="pmscms-field">
-          <label for="cmsInputSub">Subsystem</label>
-          <select id="cmsInputSub" class="sel">
-            ${[
-              ["all", "All Subsystems"],
-              ["igbt", "IGBT / Power Block"],
-              ["ac_switchgear", "AC Switchgear (K1)"],
-              ["cooling", "Cooling / Fans"],
-              ["dc_insulation", "DC Field"],
-              ["control_comms", "Control / Comms"],
-            ].map(([k, lbl]) => `<option value="${k}" ${(ed?.subsystem || "all") === k ? "selected" : ""}>${lbl}</option>`).join("")}
-          </select>
-        </div>
-        <div class="pmscms-field">
-          <label for="cmsInputBy">Performed By</label>
-          <input id="cmsInputBy" class="inp" type="text" value="${escapeHtmlForPe(ed ? ed.performed_by : actorDef)}" placeholder="Technician / Team" />
-        </div>
-        <div class="pmscms-field">
-          <label for="cmsInputNotes">Remarks / S/N</label>
-          <input id="cmsInputNotes" class="inp" type="text" value="${escapeHtmlForPe(ed ? (ed.notes || "") : "")}" placeholder="Optional" />
-        </div>
-      </div>
-      <div class="pmscms-form-footer">
-        <label class="chk-inline">
-          <input id="cmsInputReset" type="checkbox" ${ed && Number(ed.reset_baseline) ? "checked" : ""} />
-          <span>Reset health baseline</span>
-        </label>
-        <div style="display:inline-flex;gap:6px;">
-          ${ed ? `<button type="button" id="btnPmsCmsCancelEdit" class="btn btn-outline btn-xs">Cancel</button>` : ""}
-          <button type="submit" id="btnCmsSubmit" class="btn btn-accent btn-xs">
-            <span class="mdi mdi-check"></span><span>${ed ? "Update CMS" : "Log CMS"}</span>
-          </button>
-        </div>
-      </div>
-    </form>
-  `;
+  // PMS Matrix for selected year
+  const periods = ["Q1", "Q2", "Q3", "Q4", "AS", "US"];
+  const pmsLookup = new Map();
+  const periodCounts = Object.fromEntries(periods.map((p) => [p, 0]));
+  for (const e of pmsEntries) {
+    const p = _extractPmsPeriodFromEntry(e);
+    if (p.year !== Number(st.matrixYear)) continue;
+    const k = `${e.inverter}|${p.period}`;
+    if (!pmsLookup.has(k)) {
+      pmsLookup.set(k, e);
+      if (periodCounts[p.period] != null) periodCounts[p.period]++;
+    }
+  }
 
-  // Filtered log entries
+  // Filtered PMS History entries
   const q = st.search.trim().toLowerCase();
-  const filteredEntries = st.entries.filter((e) => {
-    if (st.filterType === "pms" && e.record_type !== "pms") return false;
-    if (st.filterType === "cms" && e.record_type === "pms") return false;
+  const filteredPms = pmsEntries.filter((e) => {
+    const p = _extractPmsPeriodFromEntry(e);
+    if (st.filterPeriod !== "all" && p.period !== st.filterPeriod) return false;
     if (st.filterInv !== "all" && Number(e.inverter) !== Number(st.filterInv)) return false;
     if (q) {
-      const hay = `${e.action_type || ""} ${e.part_code || ""} ${e.notes || ""} ${e.performed_by || ""} inv ${e.inverter} ${_curManilaDateStr(e.performed_at_ms)}`.toLowerCase();
+      const hay = `${p.key} ${e.action_type || ""} ${e.notes || ""} ${e.performed_by || ""} inv ${e.inverter} ${_curManilaDateStr(e.performed_at_ms)}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
-  // PMS Matrix rows for selected year
-  const pmsLookup = new Map();
-  for (const e of st.entries) {
-    if (e.record_type !== "pms") continue;
-    const p = _extractPmsPeriodFromEntry(e);
-    if (p.year !== Number(st.matrixYear)) continue;
-    const k = `${e.inverter}|${p.period}`;
-    if (!pmsLookup.has(k)) pmsLookup.set(k, e);
-  }
-  const periods = ["Q1", "Q2", "Q3", "Q4", "AS", "US"];
-
-  const bottomContentHtml = st.viewMode === "matrix"
+  const pmsTableHtml = st.viewMode === "matrix"
     ? `
       <div class="pmscms-table-wrap">
-        <table class="pmscms-table">
+        <table class="pmscms-table pmscms-matrix-table">
           <thead>
             <tr>
               <th>Inverter</th>
-              ${periods.map((p) => `<th style="text-align:center;">${st.matrixYear}-${p}</th>`).join("")}
+              ${periods.map((p) => `<th>${st.matrixYear}-${p}<span class="pmscms-matrix-cnt">${periodCounts[p]}/${invCount}</span></th>`).join("")}
             </tr>
           </thead>
           <tbody>
             ${invList.map((n) => `
               <tr>
-                <td><b>Inv. #${n}</b></td>
+                <td><b>INV ${String(n).padStart(2, "0")}</b></td>
                 ${periods.map((p) => {
                   const rec = pmsLookup.get(`${n}|${p}`);
                   if (rec) {
                     const ds = _curManilaDateStr(rec.performed_at_ms);
-                    return `<td class="pmscms-matrix-cell done" data-edit-id="${rec.id}" title="Edit ${st.matrixYear}-${p}">${ds}</td>`;
+                    return `<td class="pmscms-matrix-cell done" data-pms-edit-id="${rec.id}" title="Click to view / edit ${st.matrixYear}-${p} PMS"><span class="pmscms-matrix-date-pill">${ds}</span></td>`;
                   }
-                  return `<td class="pmscms-matrix-cell empty" data-add-inv="${n}" data-add-period="${p}" title="Log ${st.matrixYear}-${p}">+</td>`;
+                  return `<td class="pmscms-matrix-cell empty" data-pms-add-inv="${n}" data-pms-add-period="${p}" title="Click to log ${st.matrixYear}-${p} PMS for INV ${String(n).padStart(2, "0")}">+</td>`;
                 }).join("")}
               </tr>
             `).join("")}
@@ -30805,45 +31006,49 @@ function renderPmsCmsWorkspace() {
     `
     : `
       <div class="pmscms-table-wrap">
-        <table class="pmscms-table">
+        <table class="pmscms-table is-fixed">
+          <colgroup>
+            <col style="width:98px" />
+            <col style="width:76px" />
+            <col style="width:106px" />
+            <col style="width:136px" />
+            <col />
+            <col style="width:158px" />
+            <col style="width:74px" />
+          </colgroup>
           <thead>
             <tr>
               <th>Date</th>
-              <th>Type</th>
               <th>Inverter</th>
-              <th>Stage</th>
-              <th>Period / Part</th>
-              <th>Qty</th>
-              <th>Activity</th>
-              <th>By</th>
+              <th>Period</th>
+              <th>Checklist</th>
+              <th>Observations &amp; Recommendations</th>
+              <th>Prepared By</th>
               <th style="text-align:right;">Actions</th>
             </tr>
           </thead>
           <tbody>
-            ${filteredEntries.length === 0
-              ? `<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:18px;">No records found</td></tr>`
-              : filteredEntries.slice(0, 400).map((e) => {
-                  const rType = e.record_type || "maintenance";
-                  const tagCls = rType === "pms" ? "type-pms" : (rType === "spare_part" ? "type-spare" : "type-maint");
-                  const tagLbl = rType === "pms" ? "PMS" : (rType === "spare_part" ? "CMS" : "CMS");
-                  const stg = e.slave ? `N${e.slave}` : "All";
+            ${filteredPms.length === 0
+              ? `<tr><td colspan="7" style="text-align:center;color:var(--text3);padding:20px;">No PMS records found</td></tr>`
+              : filteredPms.slice(0, 400).map((e) => {
+                  const p = _extractPmsPeriodFromEntry(e);
+                  const parsed = _parsePmsNotes(e.notes);
+                  const hasNo = parsed.noItems.size > 0;
+                  const chkBadge = hasNo
+                    ? `<span class="pms-chk-badge warn">${parsed.okCount}/${parsed.totalCount} · ${parsed.noItems.size} N/O</span>`
+                    : `<span class="pms-chk-badge ok">✓ ${parsed.okCount}/${parsed.totalCount} OK</span>`;
                   return `
                     <tr>
                       <td style="white-space:nowrap;">${_curManilaDateStr(e.performed_at_ms)}</td>
-                      <td><span class="maint-type-tag ${tagCls}">${tagLbl}</span></td>
-                      <td style="white-space:nowrap;"><b>Inv. #${e.inverter}</b></td>
-                      <td>${stg}</td>
-                      <td style="white-space:nowrap;color:var(--text2);">${escapeHtmlForPe(e.part_code || "—")}</td>
-                      <td>${e.qty != null ? e.qty : "—"}</td>
-                      <td>
-                        <div>${escapeHtmlForPe(e.action_type)}${Number(e.reset_baseline) ? ` <span class="pb-new-tag">RESET</span>` : ""}</div>
-                        ${e.notes ? `<div class="ihp-maint-note">${escapeHtmlForPe(e.notes)}</div>` : ""}
-                      </td>
-                      <td style="color:var(--text2);">${escapeHtmlForPe(e.performed_by || "")}</td>
+                      <td style="white-space:nowrap;"><b>INV ${String(e.inverter).padStart(2, "0")}</b></td>
+                      <td><span class="pmscms-code-tag">${escapeHtmlForPe(p.key)}</span></td>
+                      <td>${chkBadge}</td>
+                      <td><span class="pmscms-ellipsis" style="color:var(--text2);" title="${escapeHtmlForPe(parsed.observations)}">${escapeHtmlForPe(parsed.preview)}</span></td>
+                      <td><span class="pmscms-ellipsis" style="color:var(--text2);" title="${escapeHtmlForPe(e.performed_by || "")}">${escapeHtmlForPe(_formatActorShort(e.performed_by))}</span></td>
                       <td style="text-align:right;">
                         <span class="pmscms-act-btns">
-                          <button type="button" class="pmscms-icon-btn" data-edit-id="${e.id}" title="Edit"><span class="mdi mdi-pencil-outline"></span></button>
-                          <button type="button" class="pmscms-icon-btn del" data-del-id="${e.id}" title="Delete"><span class="mdi mdi-delete-outline"></span></button>
+                          <button type="button" class="pmscms-icon-btn" data-pms-edit-id="${e.id}" title="View / Edit PMS"><span class="mdi mdi-pencil-outline"></span></button>
+                          <button type="button" class="pmscms-icon-btn del" data-pms-del-id="${e.id}" title="Delete PMS"><span class="mdi mdi-delete-outline"></span></button>
                         </span>
                       </td>
                     </tr>
@@ -30857,84 +31062,134 @@ function renderPmsCmsWorkspace() {
   host.innerHTML = `
     <div class="pmscms-card">
       <div class="pmscms-card-head">
-        <div class="pmscms-seg" id="pmsCmsFormModeSeg">
-          <button type="button" class="pmscms-seg-btn ${st.formMode === "pms" ? "active" : ""}" data-fmode="pms">
-            <span class="mdi mdi-calendar-check-outline"></span><span>Log PMS</span>
-          </button>
-          <button type="button" class="pmscms-seg-btn ${st.formMode === "cms" ? "active" : ""}" data-fmode="cms">
-            <span class="mdi mdi-wrench-outline"></span><span>Log CMS / Spare</span>
-          </button>
+        <div class="pmscms-card-title">
+          <span class="mdi mdi-clipboard-check-outline"></span>
+          <span>Preventive Maintenance Service (PMS)</span>
         </div>
-        <div style="font-size:12px;color:var(--text2);">
-          <b>${st.counts.pms}</b> PMS · <b>${st.counts.cms}</b> CMS
-        </div>
+        <span class="pmscms-count-pill">${pmsEntries.length} PMS Records</span>
       </div>
-      ${ed ? `<div class="pmscms-edit-banner"><span>Editing #${ed.id} · Inv. #${ed.inverter} (${_curManilaDateStr(ed.performed_at_ms)})</span></div>` : ""}
-      ${st.formMode === "pms" ? pmsFormHtml : cmsFormHtml}
+      ${ed ? `<div class="pmscms-edit-banner"><span>Editing PMS #${ed.id} · INV ${String(ed.inverter).padStart(2, "0")} (${_curManilaDateStr(ed.performed_at_ms)})</span></div>` : ""}
+      <form id="pmsBatchForm">
+        <div class="pmscms-inv-picker-head">
+          <span><b>Inverters</b> (${st.selectedInvs.size} selected)</span>
+          <span style="display:inline-flex;gap:6px;">
+            <button type="button" id="btnPmsSelectAll" class="btn btn-outline btn-xs">Select All (27)</button>
+            <button type="button" id="btnPmsClearAll" class="btn btn-outline btn-xs">Clear</button>
+          </span>
+        </div>
+        <div class="pmscms-inv-chips" id="pmsInvChips">
+          ${invList.map((n) => `<button type="button" class="pmscms-inv-chip ${st.selectedInvs.has(n) ? "selected" : ""}" data-inv="${n}">#${n}</button>`).join("")}
+        </div>
+        <div class="pmscms-form-grid">
+          <div class="pmscms-field">
+            <label for="pmsInputYear">Year</label>
+            <select id="pmsInputYear" class="sel">
+              ${sortedYears.map((y) => `<option value="${y}" ${Number(y) === Number(d.year) ? "selected" : ""}>${y}</option>`).join("")}
+            </select>
+          </div>
+          <div class="pmscms-field">
+            <label for="pmsInputPeriod">Period</label>
+            <select id="pmsInputPeriod" class="sel">
+              ${PMS_PERIOD_OPTIONS.map((p) => `<option value="${p.code}" ${p.code === d.period ? "selected" : ""}>${p.label}</option>`).join("")}
+            </select>
+          </div>
+          <div class="pmscms-field">
+            <label for="pmsInputDate">Date Started</label>
+            <input id="pmsInputDate" class="inp" type="date" value="${escapeHtmlForPe(d.date)}" required />
+          </div>
+          <div class="pmscms-field">
+            <label for="pmsInputBy">Prepared By</label>
+            <input id="pmsInputBy" class="inp" type="text" value="${escapeHtmlForPe(d.performedBy)}" placeholder="Inverter Engineer" />
+          </div>
+        </div>
+
+        <div class="pms-chk-panel">
+          <div class="pms-chk-bar">
+            <div class="pms-chk-bar-left">
+              <span class="mdi mdi-format-list-checks" style="color:var(--accent,#3b82f6);font-size:16px;"></span>
+              <span>Official PMS Checklist</span>
+              <span class="pms-chk-badge ${chkStatusCls}">${chkStatusTxt}</span>
+            </div>
+            <div style="display:inline-flex;gap:6px;">
+              ${noCount > 0 || Object.keys(d.itemCodes).length > 0 ? `<button type="button" id="btnPmsChkAllOk" class="btn btn-outline btn-xs">Reset All OK</button>` : ""}
+              <button type="button" id="btnPmsChkToggle" class="btn btn-outline btn-xs">
+                <span class="mdi ${st.checklistOpen ? "mdi-chevron-up" : "mdi-chevron-down"}"></span>
+                <span>${st.checklistOpen ? "Hide Checklist" : "Inspect Checklist"}</span>
+              </button>
+            </div>
+          </div>
+          ${checklistBodyHtml}
+        </div>
+
+        <div class="pmscms-field">
+          <div class="pmscms-field-head">
+            <label for="pmsInputObs">Observations and Recommendations</label>
+            <button type="button" id="btnPmsResetObs" class="pmscms-link-btn">Use standard wording</button>
+          </div>
+          <textarea id="pmsInputObs" class="inp pmscms-textarea" rows="2">${escapeHtmlForPe(d.observations)}</textarea>
+        </div>
+
+        <div class="pmscms-form-footer">
+          <span style="font-size:11.5px;color:var(--text3);">
+            Checklist: <b>${chkStatusTxt}</b> · Stops: <code>${escapeHtmlForPe(d.stop1 || "0x1000")}</code>
+          </span>
+          <div style="display:inline-flex;gap:8px;">
+            ${ed ? `<button type="button" id="btnPmsCancelEdit" class="btn btn-outline btn-xs">Cancel</button>` : ""}
+            <button type="submit" id="btnPmsSubmit" class="btn btn-accent btn-xs">
+              <span class="mdi mdi-check"></span><span>${ed ? "Update PMS" : "Log PMS"}</span>
+            </button>
+          </div>
+        </div>
+      </form>
     </div>
 
     <div class="pmscms-card">
       <div class="pmscms-toolbar">
-        <div class="pmscms-seg" id="pmsCmsViewModeSeg">
-          <button type="button" class="pmscms-seg-btn ${st.viewMode === "log" ? "active" : ""}" data-vmode="log">
-            <span class="mdi mdi-format-list-bulleted"></span><span>History (${st.counts.total})</span>
-          </button>
+        <div class="pmscms-seg" id="pmsViewModeSeg">
           <button type="button" class="pmscms-seg-btn ${st.viewMode === "matrix" ? "active" : ""}" data-vmode="matrix">
             <span class="mdi mdi-grid"></span><span>PMS Matrix</span>
+          </button>
+          <button type="button" class="pmscms-seg-btn ${st.viewMode === "log" ? "active" : ""}" data-vmode="log">
+            <span class="mdi mdi-format-list-bulleted"></span><span>PMS History (${pmsEntries.length})</span>
           </button>
         </div>
         <div class="pmscms-filters">
           ${st.viewMode === "matrix"
             ? `<select id="pmsMatrixYearSel" class="sel">
-                ${sortedYears.map((y) => `<option value="${y}" ${y === Number(st.matrixYear) ? "selected" : ""}>${y}</option>`).join("")}
+                ${sortedYears.map((y) => `<option value="${y}" ${y === Number(st.matrixYear) ? "selected" : ""}>Year ${y}</option>`).join("")}
                </select>`
             : `
-              <select id="pmsCmsFilterType" class="sel">
-                <option value="all" ${st.filterType === "all" ? "selected" : ""}>All Types</option>
-                <option value="pms" ${st.filterType === "pms" ? "selected" : ""}>PMS</option>
-                <option value="cms" ${st.filterType === "cms" ? "selected" : ""}>CMS / Spares</option>
+              <select id="pmsFilterPeriod" class="sel">
+                <option value="all" ${st.filterPeriod === "all" ? "selected" : ""}>All Periods</option>
+                ${periods.map((p) => `<option value="${p}" ${st.filterPeriod === p ? "selected" : ""}>${p}</option>`).join("")}
               </select>
-              <select id="pmsCmsFilterInv" class="sel">
+              <select id="pmsFilterInv" class="sel">
                 <option value="all">All Inverters</option>
-                ${invList.map((n) => `<option value="${n}" ${String(st.filterInv) === String(n) ? "selected" : ""}>Inv. #${n}</option>`).join("")}
+                ${invList.map((n) => `<option value="${n}" ${String(st.filterInv) === String(n) ? "selected" : ""}>INV ${String(n).padStart(2, "0")}</option>`).join("")}
               </select>
-              <input id="pmsCmsSearchInp" class="inp" type="search" value="${escapeHtmlForPe(st.search)}" placeholder="Search..." />
+              <input id="pmsSearchInp" class="inp" type="search" value="${escapeHtmlForPe(st.search)}" placeholder="Search PMS..." />
             `}
         </div>
       </div>
-      ${bottomContentHtml}
+      ${pmsTableHtml}
     </div>
   `;
 
-  // Wire segmented controls
-  host.querySelectorAll("#pmsCmsFormModeSeg .pmscms-seg-btn").forEach((b) => {
+  // Wire view switcher
+  host.querySelectorAll("#pmsViewModeSeg .pmscms-seg-btn").forEach((b) => {
     b.addEventListener("click", () => {
-      st.formMode = b.getAttribute("data-fmode") || "pms";
-      st.editingEntry = null;
-      renderPmsCmsWorkspace();
-    });
-  });
-  host.querySelectorAll("#pmsCmsViewModeSeg .pmscms-seg-btn").forEach((b) => {
-    b.addEventListener("click", () => {
-      st.viewMode = b.getAttribute("data-vmode") || "log";
-      renderPmsCmsWorkspace();
+      _syncPmsDraftFromDom();
+      st.viewMode = b.getAttribute("data-vmode") || "matrix";
+      renderPmsWorkspace();
     });
   });
 
-  const cancelEditBtn = $("btnPmsCmsCancelEdit");
-  if (cancelEditBtn) {
-    cancelEditBtn.addEventListener("click", () => {
-      st.editingEntry = null;
-      st.selectedInvs.clear();
-      renderPmsCmsWorkspace();
-    });
-  }
-
-  // Wire PMS multi-inverter chips & submit
+  // Wire inverter chips
   const pmsChips = $("pmsInvChips");
   if (pmsChips) {
     pmsChips.querySelectorAll(".pmscms-inv-chip").forEach((chip) => {
       chip.addEventListener("click", () => {
+        _syncPmsDraftFromDom();
         const inv = Number(chip.getAttribute("data-inv"));
         if (st.editingEntry) {
           st.selectedInvs.clear();
@@ -30944,7 +31199,7 @@ function renderPmsCmsWorkspace() {
         } else {
           st.selectedInvs.add(inv);
         }
-        renderPmsCmsWorkspace();
+        renderPmsWorkspace();
       });
     });
   }
@@ -30952,22 +31207,82 @@ function renderPmsCmsWorkspace() {
   if (selAllBtn) {
     selAllBtn.addEventListener("click", () => {
       if (st.editingEntry) return;
+      _syncPmsDraftFromDom();
       invList.forEach((n) => st.selectedInvs.add(n));
-      renderPmsCmsWorkspace();
+      renderPmsWorkspace();
     });
   }
   const clrAllBtn = $("btnPmsClearAll");
   if (clrAllBtn) {
     clrAllBtn.addEventListener("click", () => {
+      _syncPmsDraftFromDom();
       st.selectedInvs.clear();
-      renderPmsCmsWorkspace();
+      renderPmsWorkspace();
     });
   }
 
+  // Wire checklist accordion & item toggles
+  const chkToggleBtn = $("btnPmsChkToggle");
+  if (chkToggleBtn) {
+    chkToggleBtn.addEventListener("click", () => {
+      _syncPmsDraftFromDom();
+      st.checklistOpen = !st.checklistOpen;
+      renderPmsWorkspace();
+    });
+  }
+  const chkAllOkBtn = $("btnPmsChkAllOk");
+  if (chkAllOkBtn) {
+    chkAllOkBtn.addEventListener("click", () => {
+      _syncPmsDraftFromDom();
+      d.noItems.clear();
+      d.itemCodes = {};
+      renderPmsWorkspace();
+    });
+  }
+  host.querySelectorAll("[data-chk-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      _syncPmsDraftFromDom();
+      const id = btn.getAttribute("data-chk-toggle");
+      if (!id) return;
+      if (d.noItems.has(id)) d.noItems.delete(id);
+      else d.noItems.add(id);
+      renderPmsWorkspace();
+    });
+  });
+  host.querySelectorAll("[data-chk-code]").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      const id = sel.getAttribute("data-chk-code");
+      if (!id) return;
+      if (sel.value) d.itemCodes[id] = sel.value;
+      else delete d.itemCodes[id];
+    });
+  });
+
+  const resetObsBtn = $("btnPmsResetObs");
+  if (resetObsBtn) {
+    resetObsBtn.addEventListener("click", () => {
+      d.observations = PMS_DEFAULT_OBSERVATIONS;
+      const obsEl = $("pmsInputObs");
+      if (obsEl) obsEl.value = PMS_DEFAULT_OBSERVATIONS;
+    });
+  }
+
+  const cancelBtn = $("btnPmsCancelEdit");
+  if (cancelBtn) {
+    cancelBtn.addEventListener("click", () => {
+      st.editingEntry = null;
+      st.selectedInvs.clear();
+      st.draft = _createDefaultPmsDraft();
+      renderPmsWorkspace();
+    });
+  }
+
+  // Wire PMS submit
   const pmsForm = $("pmsBatchForm");
   if (pmsForm) {
     pmsForm.addEventListener("submit", async (ev) => {
       ev.preventDefault();
+      _syncPmsDraftFromDom();
       const targetInvs = [...st.selectedInvs].sort((a, b) => a - b);
       if (targetInvs.length === 0) {
         showToast("Select at least one inverter", "fault", 2500);
@@ -30976,17 +31291,10 @@ function renderPmsCmsWorkspace() {
       const btn = $("btnPmsSubmit");
       try {
         if (btn) btn.disabled = true;
-        const yr = $("pmsInputYear")?.value || String(curYr);
-        const per = $("pmsInputPeriod")?.value || curQ;
-        const periodKey = `${yr}-${per}`;
-        const perLabel = per === "AS" ? "Annual Shutdown PMS" : (per === "US" ? "Unscheduled Shutdown PMS" : "Quarterly PMS");
-        const dateVal = $("pmsInputDate")?.value || todayStr;
-        const byVal = String($("pmsInputBy")?.value || actorDef).trim() || actorDef;
-        const remVal = String($("pmsInputNotes")?.value || "").trim();
-        const useUniform = Boolean($("pmsUniformChk")?.checked);
-        const finalNotes = remVal
-          ? (useUniform && !/uniform/i.test(remVal) ? `Uniform plant PMS checklist completed. ${remVal}` : remVal)
-          : (useUniform ? "Uniform plant PMS checklist completed." : "");
+        const periodKey = `${d.year}-${d.period}`;
+        const perLabel = d.period === "AS" ? "Annual Shutdown PMS" : (d.period === "US" ? "Unscheduled Shutdown PMS" : "Quarterly PMS");
+        const byVal = String(d.performedBy || _defaultMaintActor()).trim() || _defaultMaintActor();
+        const finalNotes = _buildPmsNotesFromDraft(d);
 
         if (st.editingEntry) {
           const r = await fetch(`/api/inverter-health/maintenance/${st.editingEntry.id}`, {
@@ -30999,7 +31307,7 @@ function renderPmsCmsWorkspace() {
               record_type: "pms",
               part_code: `PMS-${periodKey}`,
               action_type: `${perLabel} (${periodKey})`,
-              performed_date: dateVal,
+              performed_date: d.date,
               performed_by: byVal,
               notes: finalNotes,
               reset_baseline: false,
@@ -31007,9 +31315,10 @@ function renderPmsCmsWorkspace() {
           });
           const jr = await r.json();
           if (!r.ok || !jr.ok) throw new Error(jr.error || `HTTP ${r.status}`);
-          showToast(`PMS updated for Inv. #${targetInvs[0]}`, "success", 2500);
+          showToast(`PMS updated for INV ${String(targetInvs[0]).padStart(2, "0")}`, "success", 2500);
           st.editingEntry = null;
           st.selectedInvs.clear();
+          st.draft = _createDefaultPmsDraft();
         } else {
           const entries = targetInvs.map((inv) => ({
             inverter: inv,
@@ -31018,7 +31327,7 @@ function renderPmsCmsWorkspace() {
             record_type: "pms",
             part_code: `PMS-${periodKey}`,
             action_type: `${perLabel} (${periodKey})`,
-            performed_date: dateVal,
+            performed_date: d.date,
             performed_by: byVal,
             notes: finalNotes,
             reset_baseline: false,
@@ -31032,8 +31341,9 @@ function renderPmsCmsWorkspace() {
           if (!r.ok || !jr.ok) throw new Error(jr.error || `HTTP ${r.status}`);
           showToast(`Logged ${periodKey} PMS for ${jr.count} inverter${jr.count === 1 ? "" : "s"}`, "success", 2800);
           st.selectedInvs.clear();
+          st.draft = _createDefaultPmsDraft();
         }
-        await loadAndRenderPmsCmsWorkspace();
+        await loadAndRenderPmsWorkspace();
       } catch (e) {
         showToast(`PMS save failed: ${e.message}`, "fault", 4000);
       } finally {
@@ -31042,7 +31352,296 @@ function renderPmsCmsWorkspace() {
     });
   }
 
-  // Wire CMS preset & submit
+  // Wire Matrix year & History filters
+  const mYear = $("pmsMatrixYearSel");
+  if (mYear) mYear.addEventListener("change", () => { _syncPmsDraftFromDom(); st.matrixYear = Number(mYear.value); renderPmsWorkspace(); });
+  const fPer = $("pmsFilterPeriod");
+  if (fPer) fPer.addEventListener("change", () => { _syncPmsDraftFromDom(); st.filterPeriod = fPer.value; renderPmsWorkspace(); });
+  const fInv = $("pmsFilterInv");
+  if (fInv) fInv.addEventListener("change", () => { _syncPmsDraftFromDom(); st.filterInv = fInv.value; renderPmsWorkspace(); });
+  const fSearch = $("pmsSearchInp");
+  if (fSearch) {
+    fSearch.addEventListener("input", () => {
+      _syncPmsDraftFromDom();
+      st.search = fSearch.value;
+      renderPmsWorkspace();
+      const el = $("pmsSearchInp");
+      if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    });
+  }
+
+  // Wire Matrix quick-add, Edit & Delete
+  host.querySelectorAll("[data-pms-edit-id]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = Number(el.getAttribute("data-pms-edit-id"));
+      const rec = _maintStore.entries.find((x) => Number(x.id) === id);
+      if (!rec) return;
+      const per = _extractPmsPeriodFromEntry(rec);
+      const parsed = _parsePmsNotes(rec.notes);
+      st.editingEntry = rec;
+      st.selectedInvs = new Set([Number(rec.inverter)]);
+      st.draft = {
+        year: per.year,
+        period: per.period,
+        date: _curManilaDateStr(rec.performed_at_ms),
+        performedBy: rec.performed_by || _defaultMaintActor(),
+        observations: parsed.observations,
+        stop1: parsed.stop1,
+        stop2: parsed.stop2,
+        stop3: parsed.stop3,
+        noItems: parsed.noItems,
+        itemCodes: parsed.itemCodes,
+      };
+      if (parsed.noItems.size > 0 || Object.keys(parsed.itemCodes).length > 0) st.checklistOpen = true;
+      renderPmsWorkspace();
+      host.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
+
+  host.querySelectorAll("[data-pms-add-inv]").forEach((cell) => {
+    cell.addEventListener("click", () => {
+      const inv = Number(cell.getAttribute("data-pms-add-inv"));
+      const per = cell.getAttribute("data-pms-add-period") || _curManilaQuarter();
+      st.editingEntry = null;
+      st.selectedInvs = new Set([inv]);
+      st.draft = _createDefaultPmsDraft();
+      st.draft.year = Number(st.matrixYear);
+      st.draft.period = per;
+      renderPmsWorkspace();
+      const dEl = $("pmsInputDate");
+      if (dEl) dEl.focus();
+    });
+  });
+
+  host.querySelectorAll("[data-pms-del-id]").forEach((el) => {
+    el.addEventListener("click", async () => {
+      const id = Number(el.getAttribute("data-pms-del-id"));
+      if (!id || !window.confirm("Delete this PMS record?")) return;
+      try {
+        const r = await fetch(`/api/inverter-health/maintenance/${id}`, { method: "DELETE" });
+        const jr = await r.json();
+        if (!r.ok || !jr.ok) throw new Error(jr.error || `HTTP ${r.status}`);
+        if (st.editingEntry && Number(st.editingEntry.id) === id) {
+          st.editingEntry = null;
+          st.draft = _createDefaultPmsDraft();
+        }
+        showToast("PMS record deleted", "success", 2500);
+        await loadAndRenderPmsWorkspace();
+      } catch (e) {
+        showToast(`Delete failed: ${e.message}`, "fault", 4000);
+      }
+    });
+  });
+}
+
+function renderCmsWorkspace() {
+  const host = $("cmsWorkspace");
+  if (!host) return;
+
+  const invCount = Math.max(27, Number(State?.settings?.inverterCount || 27) || 27);
+  const invList = Array.from({ length: invCount }, (_, i) => i + 1);
+  const st = _cmsState;
+  const ed = st.editingEntry;
+  const todayStr = _curManilaDateStr();
+  const actorDef = _defaultMaintActor();
+  const edDate = ed ? _curManilaDateStr(ed.performed_at_ms) : todayStr;
+
+  const cmsEntries = _maintStore.entries.filter((e) => e.record_type !== "pms");
+  const q = st.search.trim().toLowerCase();
+  const filteredCms = cmsEntries.filter((e) => {
+    const rType = e.record_type || "maintenance";
+    if (st.filterCat !== "all" && rType !== st.filterCat) return false;
+    if (st.filterInv !== "all" && Number(e.inverter) !== Number(st.filterInv)) return false;
+    if (q) {
+      const hay = `${e.action_type || ""} ${e.part_code || ""} ${e.notes || ""} ${e.performed_by || ""} inv ${e.inverter} n${e.slave || 0} ${_curManilaDateStr(e.performed_at_ms)}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  host.innerHTML = `
+    <div class="pmscms-card">
+      <div class="pmscms-card-head">
+        <div class="pmscms-card-title">
+          <span class="mdi mdi-wrench-outline"></span>
+          <span>Corrective Maintenance &amp; Spare Parts (CMS)</span>
+        </div>
+        <span class="pmscms-count-pill">${cmsEntries.length} CMS Records</span>
+      </div>
+      ${ed ? `<div class="pmscms-edit-banner"><span>Editing CMS #${ed.id} · INV ${String(ed.inverter).padStart(2, "0")} (${edDate})</span></div>` : ""}
+      <form id="cmsEntryForm">
+        <div class="pmscms-form-grid">
+          <div class="pmscms-field">
+            <label for="cmsInputInv">Inverter</label>
+            <select id="cmsInputInv" class="sel">
+              ${invList.map((n) => `<option value="${n}" ${ed && Number(ed.inverter) === n ? "selected" : ""}>INV ${String(n).padStart(2, "0")}</option>`).join("")}
+            </select>
+          </div>
+          <div class="pmscms-field">
+            <label for="cmsInputSlave">Node</label>
+            <select id="cmsInputSlave" class="sel">
+              <option value="0" ${!ed || Number(ed.slave) === 0 ? "selected" : ""}>All Nodes</option>
+              ${[1, 2, 3, 4].map((s) => `<option value="${s}" ${ed && Number(ed.slave) === s ? "selected" : ""}>Node N${s}</option>`).join("")}
+            </select>
+          </div>
+          <div class="pmscms-field">
+            <label for="cmsInputDate">Date</label>
+            <input id="cmsInputDate" class="inp" type="date" value="${edDate}" required />
+          </div>
+          <div class="pmscms-field">
+            <label for="cmsInputPreset">Template Preset</label>
+            <select id="cmsInputPreset" class="sel">
+              ${CMS_ACTIVITY_PRESETS.map((p) => `<option value="${p.key}">${escapeHtmlForPe(p.label)}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <div class="pmscms-form-grid">
+          <div class="pmscms-field span-2">
+            <label for="cmsInputAction">Activity / Part Replaced</label>
+            <input id="cmsInputAction" class="inp" type="text" value="${escapeHtmlForPe(ed ? ed.action_type : "")}" placeholder="e.g. Replaced 2 defective Ventilator Fans" required />
+          </div>
+          <div class="pmscms-field">
+            <label for="cmsInputPartCode">Part Code</label>
+            <input id="cmsInputPartCode" class="inp" type="text" value="${escapeHtmlForPe(ed ? (ed.part_code || "") : "")}" placeholder="e.g. INV-PB" />
+          </div>
+          <div class="pmscms-field">
+            <label for="cmsInputQty">Qty</label>
+            <input id="cmsInputQty" class="inp" type="number" min="0" step="1" value="${ed && ed.qty != null ? ed.qty : 1}" />
+          </div>
+        </div>
+        <div class="pmscms-form-grid">
+          <div class="pmscms-field">
+            <label for="cmsInputType">Category</label>
+            <select id="cmsInputType" class="sel">
+              <option value="spare_part" ${!ed || ed.record_type === "spare_part" ? "selected" : ""}>Spare Part</option>
+              <option value="maintenance" ${ed && ed.record_type === "maintenance" ? "selected" : ""}>CMS Repair</option>
+            </select>
+          </div>
+          <div class="pmscms-field">
+            <label for="cmsInputSub">Subsystem</label>
+            <select id="cmsInputSub" class="sel">
+              ${[
+                ["all", "All Subsystems"],
+                ["igbt", "Power Nodes (IGBT)"],
+                ["ac_switchgear", "AC Switchgear (K1)"],
+                ["cooling", "Cooling / Fans"],
+                ["dc_insulation", "DC Field"],
+                ["control_comms", "Control / Comms"],
+              ].map(([k, lbl]) => `<option value="${k}" ${(ed?.subsystem || "all") === k ? "selected" : ""}>${lbl}</option>`).join("")}
+            </select>
+          </div>
+          <div class="pmscms-field">
+            <label for="cmsInputBy">Performed By</label>
+            <input id="cmsInputBy" class="inp" type="text" value="${escapeHtmlForPe(ed ? ed.performed_by : actorDef)}" placeholder="Technician / Team" />
+          </div>
+          <div class="pmscms-field">
+            <label for="cmsInputNotes">Remarks / Serial No.</label>
+            <input id="cmsInputNotes" class="inp" type="text" value="${escapeHtmlForPe(ed ? (ed.notes || "") : "")}" placeholder="Optional" />
+          </div>
+        </div>
+        <div class="pmscms-form-footer">
+          <label class="chk-inline">
+            <input id="cmsInputReset" type="checkbox" ${ed && Number(ed.reset_baseline) ? "checked" : ""} />
+            <span>Reset health baseline (new Power Block / major replacement)</span>
+          </label>
+          <div style="display:inline-flex;gap:8px;">
+            ${ed ? `<button type="button" id="btnCmsCancelEdit" class="btn btn-outline btn-xs">Cancel</button>` : ""}
+            <button type="submit" id="btnCmsSubmit" class="btn btn-accent btn-xs">
+              <span class="mdi mdi-check"></span><span>${ed ? "Update CMS" : "Log CMS"}</span>
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+
+    <div class="pmscms-card">
+      <div class="pmscms-toolbar">
+        <div class="pmscms-card-title">
+          <span class="mdi mdi-history"></span>
+          <span>CMS &amp; Spare Parts History (${filteredCms.length})</span>
+        </div>
+        <div class="pmscms-filters">
+          <select id="cmsFilterCat" class="sel">
+            <option value="all" ${st.filterCat === "all" ? "selected" : ""}>All Categories</option>
+            <option value="spare_part" ${st.filterCat === "spare_part" ? "selected" : ""}>Spare Parts</option>
+            <option value="maintenance" ${st.filterCat === "maintenance" ? "selected" : ""}>CMS Repairs</option>
+          </select>
+          <select id="cmsFilterInv" class="sel">
+            <option value="all">All Inverters</option>
+            ${invList.map((n) => `<option value="${n}" ${String(st.filterInv) === String(n) ? "selected" : ""}>INV ${String(n).padStart(2, "0")}</option>`).join("")}
+          </select>
+          <input id="cmsSearchInp" class="inp" type="search" value="${escapeHtmlForPe(st.search)}" placeholder="Search CMS / part..." />
+        </div>
+      </div>
+
+      <div class="pmscms-table-wrap">
+        <table class="pmscms-table is-fixed">
+          <colgroup>
+            <col style="width:98px" />
+            <col style="width:74px" />
+            <col style="width:76px" />
+            <col style="width:58px" />
+            <col style="width:122px" />
+            <col style="width:48px" />
+            <col />
+            <col style="width:155px" />
+            <col style="width:74px" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Type</th>
+              <th>Inverter</th>
+              <th style="text-align:center;">Node</th>
+              <th>Part Code</th>
+              <th style="text-align:center;">Qty</th>
+              <th>Activity &amp; Remarks</th>
+              <th>Performed By</th>
+              <th style="text-align:right;">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredCms.length === 0
+              ? `<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:20px;">No CMS records found</td></tr>`
+              : filteredCms.slice(0, 400).map((e) => {
+                  const rType = e.record_type || "maintenance";
+                  const tagCls = rType === "spare_part" ? "type-spare" : "type-maint";
+                  const tagLbl = rType === "spare_part" ? "SPARE" : "REPAIR";
+                  const nodeTxt = e.slave ? `N${e.slave}` : "All";
+                  const partHtml = e.part_code
+                    ? `<span class="pmscms-code-tag">${escapeHtmlForPe(e.part_code)}</span>`
+                    : `<span style="color:var(--text3);">—</span>`;
+                  return `
+                    <tr>
+                      <td style="white-space:nowrap;">${_curManilaDateStr(e.performed_at_ms)}</td>
+                      <td><span class="maint-type-tag ${tagCls}">${tagLbl}</span></td>
+                      <td style="white-space:nowrap;"><b>INV ${String(e.inverter).padStart(2, "0")}</b></td>
+                      <td style="text-align:center;"><span class="pmscms-node-pill">${nodeTxt}</span></td>
+                      <td>${partHtml}</td>
+                      <td style="text-align:center;">${e.qty != null ? e.qty : "—"}</td>
+                      <td>
+                        <div class="pmscms-ellipsis" title="${escapeHtmlForPe(e.action_type || "")}">
+                          <b>${escapeHtmlForPe(e.action_type || "")}</b>${Number(e.reset_baseline) ? ` <span class="pb-new-tag">RESET</span>` : ""}
+                        </div>
+                        ${e.notes ? `<div class="pmscms-ellipsis pmscms-sub-note" title="${escapeHtmlForPe(e.notes)}">${escapeHtmlForPe(e.notes)}</div>` : ""}
+                      </td>
+                      <td><span class="pmscms-ellipsis" style="color:var(--text2);" title="${escapeHtmlForPe(e.performed_by || "")}">${escapeHtmlForPe(_formatActorShort(e.performed_by))}</span></td>
+                      <td style="text-align:right;">
+                        <span class="pmscms-act-btns">
+                          <button type="button" class="pmscms-icon-btn" data-cms-edit-id="${e.id}" title="Edit CMS"><span class="mdi mdi-pencil-outline"></span></button>
+                          <button type="button" class="pmscms-icon-btn del" data-cms-del-id="${e.id}" title="Delete CMS"><span class="mdi mdi-delete-outline"></span></button>
+                        </span>
+                      </td>
+                    </tr>
+                  `;
+                }).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  // Wire CMS preset
   const presetSel = $("cmsInputPreset");
   if (presetSel) {
     presetSel.addEventListener("change", () => {
@@ -31059,6 +31658,15 @@ function renderPmsCmsWorkspace() {
     });
   }
 
+  const cancelBtn = $("btnCmsCancelEdit");
+  if (cancelBtn) {
+    cancelBtn.addEventListener("click", () => {
+      st.editingEntry = null;
+      renderCmsWorkspace();
+    });
+  }
+
+  // Wire CMS submit
   const cmsForm = $("cmsEntryForm");
   if (cmsForm) {
     cmsForm.addEventListener("submit", async (ev) => {
@@ -31091,9 +31699,9 @@ function renderPmsCmsWorkspace() {
         });
         const jr = await r.json();
         if (!r.ok || !jr.ok) throw new Error(jr.error || `HTTP ${r.status}`);
-        showToast(st.editingEntry ? `CMS updated for Inv. #${inv}` : `CMS logged for Inv. #${inv}`, "success", 2800);
+        showToast(st.editingEntry ? `CMS updated for INV ${String(inv).padStart(2, "0")}` : `CMS logged for INV ${String(inv).padStart(2, "0")}`, "success", 2800);
         st.editingEntry = null;
-        await loadAndRenderPmsCmsWorkspace();
+        await loadAndRenderCmsWorkspace();
       } catch (e) {
         showToast(`CMS save failed: ${e.message}`, "fault", 4000);
       } finally {
@@ -31102,68 +31710,47 @@ function renderPmsCmsWorkspace() {
     });
   }
 
-  // Wire filters & matrix year
-  const fType = $("pmsCmsFilterType");
-  if (fType) fType.addEventListener("change", () => { st.filterType = fType.value; renderPmsCmsWorkspace(); });
-  const fInv = $("pmsCmsFilterInv");
-  if (fInv) fInv.addEventListener("change", () => { st.filterInv = fInv.value; renderPmsCmsWorkspace(); });
-  const fSearch = $("pmsCmsSearchInp");
+  // Wire CMS filters
+  const fCat = $("cmsFilterCat");
+  if (fCat) fCat.addEventListener("change", () => { st.filterCat = fCat.value; renderCmsWorkspace(); });
+  const fInv = $("cmsFilterInv");
+  if (fInv) fInv.addEventListener("change", () => { st.filterInv = fInv.value; renderCmsWorkspace(); });
+  const fSearch = $("cmsSearchInp");
   if (fSearch) {
     fSearch.addEventListener("input", () => {
       st.search = fSearch.value;
-      renderPmsCmsWorkspace();
-      const el = $("pmsCmsSearchInp");
+      renderCmsWorkspace();
+      const el = $("cmsSearchInp");
       if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
     });
   }
-  const mYear = $("pmsMatrixYearSel");
-  if (mYear) mYear.addEventListener("change", () => { st.matrixYear = Number(mYear.value); renderPmsCmsWorkspace(); });
 
-  // Wire Edit & Delete buttons + Matrix quick-fill cells
-  host.querySelectorAll("[data-edit-id]").forEach((el) => {
+  // Wire CMS edit & delete
+  host.querySelectorAll("[data-cms-edit-id]").forEach((el) => {
     el.addEventListener("click", () => {
-      const id = Number(el.getAttribute("data-edit-id"));
-      const rec = st.entries.find((x) => Number(x.id) === id);
+      const id = Number(el.getAttribute("data-cms-edit-id"));
+      const rec = _maintStore.entries.find((x) => Number(x.id) === id);
       if (!rec) return;
       st.editingEntry = rec;
-      st.formMode = rec.record_type === "pms" ? "pms" : "cms";
-      st.selectedInvs = new Set([Number(rec.inverter)]);
-      renderPmsCmsWorkspace();
+      renderCmsWorkspace();
       host.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   });
 
-  host.querySelectorAll("[data-del-id]").forEach((el) => {
+  host.querySelectorAll("[data-cms-del-id]").forEach((el) => {
     el.addEventListener("click", async () => {
-      const id = Number(el.getAttribute("data-del-id"));
-      if (!id || !window.confirm("Delete this record?")) return;
+      const id = Number(el.getAttribute("data-cms-del-id"));
+      if (!id || !window.confirm("Delete this CMS record?")) return;
       try {
         const r = await fetch(`/api/inverter-health/maintenance/${id}`, { method: "DELETE" });
         const jr = await r.json();
         if (!r.ok || !jr.ok) throw new Error(jr.error || `HTTP ${r.status}`);
         if (st.editingEntry && Number(st.editingEntry.id) === id) st.editingEntry = null;
-        showToast("Record deleted", "success", 2500);
-        await loadAndRenderPmsCmsWorkspace();
+        showToast("CMS record deleted", "success", 2500);
+        await loadAndRenderCmsWorkspace();
       } catch (e) {
         showToast(`Delete failed: ${e.message}`, "fault", 4000);
       }
-    });
-  });
-
-  host.querySelectorAll(".pmscms-matrix-cell.empty").forEach((cell) => {
-    cell.addEventListener("click", () => {
-      const inv = Number(cell.getAttribute("data-add-inv"));
-      const per = cell.getAttribute("data-add-period");
-      st.editingEntry = null;
-      st.formMode = "pms";
-      st.selectedInvs = new Set([inv]);
-      renderPmsCmsWorkspace();
-      const yEl = $("pmsInputYear");
-      const pEl = $("pmsInputPeriod");
-      const dEl = $("pmsInputDate");
-      if (yEl) yEl.value = String(st.matrixYear);
-      if (pEl && per) pEl.value = per;
-      if (dEl) dEl.focus();
     });
   });
 }

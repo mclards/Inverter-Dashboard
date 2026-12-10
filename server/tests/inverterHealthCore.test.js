@@ -472,7 +472,7 @@ test("Missing stage bays (2/4 active) elevate Capacity pillar and track lost kW 
   assert.ok(res.future_proofing.lost_capacity_kw > 490);
   assert.ok(res.pillars.capacity_redundancy.risk >= 55);
   assert.ok(res.tier !== "healthy", `2/4 inverter with zero redundancy must not be Healthy, got ${res.tier}`);
-  assert.ok(res.future_proofing.spares_suggested.some((s) => s.includes("Power Stage")));
+  assert.ok(res.future_proofing.spares_suggested.some((s) => s.includes("Power Block")));
 });
 
 test("Completely silent or 0-stage inverter reports Offline, never Healthy", () => {

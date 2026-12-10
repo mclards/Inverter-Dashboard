@@ -2152,7 +2152,7 @@ function addMaintenanceLog(db, payload = {}) {
   }
   const slave = Number(payload.slave || 0);
   if (!Number.isFinite(slave) || slave < 0 || slave > 4) {
-    throw new Error("Invalid node/slave (must be 0 for all stages or 1–4)");
+    throw new Error("Invalid node/slave (must be 0 for all nodes or 1–4)");
   }
   const subsystem = VALID_SUBSYSTEMS.has(String(payload.subsystem || "all"))
     ? String(payload.subsystem || "all")

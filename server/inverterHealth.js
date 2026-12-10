@@ -138,7 +138,7 @@ const HEALTH_ALARM_CATALOG = Object.freeze([
     pillars: Object.freeze(["igbt"]),
     weightPerEpisode: 35, singleFloor: 35, recurringFloor: 70,
     action: "High-stress peak current trip — inspect IGBT gate drive, output inductors, and AC bus insulation immediately.",
-    spare: "IGBT power stage module",
+    spare: "IGBT Power Block",
   }),
   Object.freeze({
     bit: 8, mask: 0x0100, hex: "0100", severity: "critical",
@@ -991,7 +991,7 @@ function computeInverterHealth(inputs = {}) {
         cycle_rate_per_day: null,
         critical_alarm_episodes: 0,
         live_critical_mask: 0,
-        top_issue: "Stage disabled / bay empty",
+        top_issue: "Node disabled / empty",
       });
       continue;
     }
@@ -1068,7 +1068,7 @@ function computeInverterHealth(inputs = {}) {
         "urgent", "igbt", slave,
         `N${slave} Power Electronics Fatal Stop (MOTIVO_PARO_ERROR_FATAL ×${fatalStops})`,
         "Inspect electronic power block immediately before re-energizing (TrinPM03/04).",
-        "Electronic power block / IGBT stage",
+        "Electronic Power Block / IGBT",
       ));
     }
     if (bit7 > 0 || Number(stops.iac_inst || 0) > 0) {
@@ -1078,7 +1078,7 @@ function computeInverterHealth(inputs = {}) {
         cnt >= 2 ? "degraded" : "watch", "igbt", slave,
         `N${slave} Instantaneous Overcurrent (0x0080 / peak fault ×${cnt})`,
         "Inspect IGBT gate-drive, output inductors, and AC bus short-circuit margins.",
-        "IGBT power stage module",
+        "IGBT Power Block",
       ));
     }
     if (Number(stops.frama || 0) > 0) {
@@ -1375,7 +1375,7 @@ function computeInverterHealth(inputs = {}) {
   if (hotCabinetNodes >= 2 || (hotHeatsinkNodes >= 2 && hotCabinetNodes >= 1)) {
     findings.push(_finding(
       hotCabinetNodes >= 3 ? "degraded" : "watch", "cooling", 0,
-      `Cabinet-wide thermal elevation (${Math.max(hotCabinetNodes, hotHeatsinkNodes)} stages elevated — TempINT & TempCI)`,
+      `Cabinet-wide thermal elevation (${Math.max(hotCabinetNodes, hotHeatsinkNodes)} nodes elevated — TempINT & TempCI)`,
       "Prioritize full cabinet air-filter replacement and exhaust fan inspection.",
       "Cabinet air filters / Exhaust fans",
     ));
@@ -1410,7 +1410,7 @@ function computeInverterHealth(inputs = {}) {
   if (fwDriftCount > 0 || fwDistinctCount > 1) {
     diagnosticNotes.push(_finding(
       "info", "control_comms", 0,
-      `Firmware version mismatch across stages (${fwDistinctCount} versions / ${fwDriftCount} non-canonical)`,
+      `Firmware version mismatch across nodes (${fwDistinctCount} versions / ${fwDriftCount} non-canonical)`,
       "Audit firmware parity across N1–N4.",
       null,
     ));
@@ -1467,7 +1467,7 @@ function computeInverterHealth(inputs = {}) {
     findings.push(_finding(
       liveOfflineConfigured === configuredCount ? "urgent" : "degraded",
       "capacity_redundancy", 0,
-      `${liveOfflineConfigured}/${configuredCount} configured stage${liveOfflineConfigured > 1 ? "s" : ""} offline during daytime generation`,
+      `${liveOfflineConfigured}/${configuredCount} configured node${liveOfflineConfigured > 1 ? "s" : ""} offline during daytime generation`,
       "Verify inverter breaker/Q2/Q4 status, Modbus reachability, and active fault latches.",
       null,
     ));
@@ -1476,11 +1476,11 @@ function computeInverterHealth(inputs = {}) {
     findings.push(_finding(
       missingBays >= 3 ? "urgent" : missingBays >= 2 ? "degraded" : "watch",
       "capacity_redundancy", 0,
-      `${configuredCount}/${TOTAL_STAGE_BAYS_PER_INVERTER} power stages active (${missingBays} bay${missingBays > 1 ? "s" : ""} lost · -${Math.round(lostCapacityKw)} kW nameplate)`,
+      `${configuredCount}/${TOTAL_STAGE_BAYS_PER_INVERTER} nodes active (${missingBays} node${missingBays > 1 ? "s" : ""} lost · -${Math.round(lostCapacityKw)} kW nameplate)`,
       missingBays >= 2
-        ? "Zero redundancy remaining — prioritize spare power-stage module procurement for this inverter."
-        : "Plan spare power-stage recovery to restore full 1 MW capacity and N+1 redundancy.",
-      "250 kW Power Stage Module",
+        ? "Zero redundancy remaining — prioritize spare Power Block procurement for this inverter."
+        : "Plan spare Power Block recovery to restore full 1 MW capacity and N+1 redundancy.",
+      "250 kW Power Block",
     ));
   }
 
@@ -1599,7 +1599,7 @@ function computeInverterHealth(inputs = {}) {
       prev_health_pct_7d: prevRisk7d != null ? _round1(100 - prevRisk7d) : null,
     },
     pillars: {
-      igbt: mkPillar("igbt", "Power Stages (IGBT)", igbtPillarRisk, {
+      igbt: mkPillar("igbt", "Power Nodes (IGBT)", igbtPillarRisk, {
         worst_node_risk: igbtNodeRisks.length ? _round1(Math.max(...igbtNodeRisks)) : null,
         max_imbalance_pct: _round2(Math.max(0, ...stageSummaries.map((s) => s.iac_imbalance_pct || 0))) || null,
       }),

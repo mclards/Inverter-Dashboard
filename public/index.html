@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="ADSI Dashboard" />
     <link rel="apple-touch-icon" href="/assets/icon-256.png" />
-    <link rel="stylesheet" href="css/style.css?v=2.2.5" />
+    <link rel="stylesheet" href="css/style.css?v=2.2.6" />
     <script>
       // Pre-paint calibrator-mode gate. Runs during <head> parsing — before
       // <body> exists — so the fleet dashboard chrome is hidden on the very
@@ -1253,10 +1253,10 @@
 
       <!-- --- PAGE: ASSET HEALTH (Inverter Health + IGBT + AC Contactor) ---------- -->
       <section id="page-igbt-health" class="page">
-        <!-- Subsystem tabs — Inverter Health (default) + IGBT + AC Contactor + PMS & CMS -->
+        <!-- Subsystem tabs — Inverter Health (default) + IGBT + AC Contactor + PMS + CMS -->
         <div class="pe-tabs" id="peSubsystemTabs" role="tablist" aria-label="Asset health subsystem">
           <button class="pe-tab" data-pe-tab="inverter" data-selected="true" role="tab" aria-selected="true"
-                  title="Overall inverter hardware health across 4 pure hardware pillars: IGBT stages, AC switchgear/K1, clipping-adjusted cooling, and stage capacity.">
+                  title="Overall inverter hardware health across 4 pure hardware pillars: IGBT nodes, AC switchgear/K1, clipping-adjusted cooling, and node capacity.">
             <span class="mdi mdi-shield-check-outline" aria-hidden="true"></span>
             <span>Inverter Health</span>
           </button>
@@ -1270,10 +1270,15 @@
             <span class="mdi mdi-electric-switch" aria-hidden="true"></span>
             <span>AC Contactor (K1)</span>
           </button>
-          <button class="pe-tab" data-pe-tab="maintenance" data-selected="false" role="tab" aria-selected="false"
-                  title="Log and manage Preventive Maintenance Services (PMS) and Corrective Maintenance / Spare Parts (CMS) across all 27 inverters.">
-            <span class="mdi mdi-clipboard-text-clock-outline" aria-hidden="true"></span>
-            <span>PMS &amp; CMS</span>
+          <button class="pe-tab" data-pe-tab="pms" data-selected="false" role="tab" aria-selected="false"
+                  title="Preventive Maintenance Service (PMS) — official quarterly checklist, schedule matrix, and PMS logs across all 27 inverters.">
+            <span class="mdi mdi-clipboard-check-outline" aria-hidden="true"></span>
+            <span>PMS</span>
+          </button>
+          <button class="pe-tab" data-pe-tab="cms" data-selected="false" role="tab" aria-selected="false"
+                  title="Corrective Maintenance &amp; Spare Parts (CMS) — log repairs, spare part replacements, and Power Block swaps across all 27 inverters.">
+            <span class="mdi mdi-wrench-outline" aria-hidden="true"></span>
+            <span>CMS</span>
           </button>
         </div>
 
@@ -1343,9 +1348,14 @@
             <div id="contactorFleetGrid" class="igbt-fleet-grid"></div>
           </div>
 
-          <!-- PMS & CMS Management tab -->
-          <div class="igbt-fleet-grid-wrapper pe-tab-pane" data-pe-pane="maintenance" hidden>
-            <div id="pmsCmsWorkspace" class="pmscms-workspace"></div>
+          <!-- PMS tab (Preventive Maintenance Service) -->
+          <div class="igbt-fleet-grid-wrapper pe-tab-pane" data-pe-pane="pms" hidden>
+            <div id="pmsWorkspace" class="pmscms-workspace"></div>
+          </div>
+
+          <!-- CMS tab (Corrective Maintenance & Spare Parts) -->
+          <div class="igbt-fleet-grid-wrapper pe-tab-pane" data-pe-pane="cms" hidden>
+            <div id="cmsWorkspace" class="pmscms-workspace"></div>
           </div>
 
           <!-- Drilldown side panel (shared — body content swapped per tab) -->
@@ -3756,7 +3766,7 @@ Hover any pill in the column for the row-specific explanation.">Anchor</th>
 
     <script src="js/jsmpeg.min.js"></script>
     <script src="/vendor/hls.min.js"></script>
-    <script src="js/app.js?v=2.1.39"></script>
+    <script src="js/app.js?v=2.1.40"></script>
 
     <!-- Cap Schedule Form Modal -->
     <div id="capScheduleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="capScheduleFormTitle">

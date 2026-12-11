@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "4d"; // v4d: pure 4-pillar hardware health + solar-window alarm gate + full archive utilization
+const HEALTH_MODEL_VERSION = "4e"; // v4e: Ingeteam DIGOS 226.73kW/78C clipping-aware thermal derating + pure 4-pillar hardware health
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000; // inverter_5min_param updates every 5 min
 const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;     // 2-min TTL for live fleet assessments
 

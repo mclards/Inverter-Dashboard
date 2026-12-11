@@ -386,8 +386,43 @@ test("External DC Field & Control/Commboard issues carry 0% scoring weight and s
   assert.ok(res.external_diagnostics.control_comms.notes.some((n) => n.text.includes("Legacy 2014")));
 });
 
-test("Clipping headroom keeps hotter <4-node inverters without Overtemp alarms Healthy on Cooling", () => {
-  const now = Date.now();
+test("Clipping headroom & Ingeteam DIGOS 226.73kW/78C spec keep Pmax-clipping <4-node inverters Healthy on Cooling", () => {
+  const now = Date.UTC(2026, 6, 15, 6, 0, 0);
+  // 2-node inverter clipping at 243 kW (> 226.73 kW nominal) with bits=0x21 and heatsink 75C (< 78C Ambient Temp Reduction)
+  const slots = [126, 132, 138, 144, 150, 156];
+  const rows = [];
+  for (const slot of slots) {
+    const ts = now - (160 - slot) * 5 * 60_000;
+    for (let i = 1; i <= 4; i++) {
+      rows.push({
+        inverter_ip: `192.168.1.10${i}`, slave: 1, date_local: "2026-07-15", slot_index: slot, ts_ms: ts,
+        pac_w: 175_000, pdc_w: 180_000, temp_c: 58.0, tempint_c_avg: 44.0, tempint_c_max: 45.0,
+        iac1_a: 250, iac2_a: 250, iac3_a: 250, vac1_v: 209, vac2_v: 209, vac3_v: 209,
+        power_reduction_bits_last: 0,
+      });
+    }
+    // Normal clipping above 226.73 kW nominal at 75C (< 78C): MUST NOT count as harmful thermal derating
+    rows.push({
+      inverter_ip: "192.168.1.127", slave: 1, date_local: "2026-07-15", slot_index: slot, ts_ms: ts,
+      pac_w: 243_500, pdc_w: 249_000, temp_c: 75.0, tempint_c_avg: 50.0, tempint_c_max: 51.0,
+      iac1_a: 388, iac2_a: 388, iac3_a: 388, vac1_v: 209, vac2_v: 209, vac3_v: 209,
+      power_reduction_bits_last: ih.PWR_RED_BIT_LIMITED | ih.PWR_RED_BIT_HIGH_TEMP,
+    });
+    // Real harmful derating (>= 78C Ambient Temp Reduction OR output forced below nominal 226.73 kW)
+    rows.push({
+      inverter_ip: "192.168.1.128", slave: 1, date_local: "2026-07-15", slot_index: slot, ts_ms: ts,
+      pac_w: 240_000, pdc_w: 246_000, temp_c: 78.5, tempint_c_avg: 56.0, tempint_c_max: 58.0,
+      iac1_a: 382, iac2_a: 382, iac3_a: 382, vac1_v: 209, vac2_v: 209, vac3_v: 209,
+      power_reduction_bits_last: ih.PWR_RED_BIT_LIMITED | ih.PWR_RED_BIT_HIGH_TEMP,
+    });
+  }
+  const peerMap = ih.computeFleetPeerMetrics(rows, { now });
+  const clipPeer = peerMap.get("192.168.1.127|1");
+  const hotPeer  = peerMap.get("192.168.1.128|1");
+  assert.strictEqual(clipPeer.thermal_derate_min, 0, "Clipping above 226.73kW nominal at 75C (<78C) must NOT count as harmful thermal derating");
+  assert.strictEqual(clipPeer.clipping_thermal_min, 30, "Clipping thermal minutes tracked separately without health penalty");
+  assert.strictEqual(hotPeer.thermal_derate_min, 30, "Heatsink >=78C with bit 5 MUST still count as genuine thermal derating");
+
   const clippingNodes = [1, 2, 3].map((s) => {
     const n = makeHealthyNode(s, now);
     n.peer.peer_temp_delta_c = 8.5; // +8.5C hotter due to 3-node clipping, zero alarms/derating

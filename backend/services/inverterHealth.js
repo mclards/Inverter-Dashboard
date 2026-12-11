@@ -194,10 +194,13 @@ const MODERN_LINUX_COMMBOARD_INVERTERS = Object.freeze(
 );
 
 const TOTAL_STAGE_BAYS_PER_INVERTER = 4;
-const DEFAULT_RATED_KW_PER_NODE = 249.41;
+const DEFAULT_RATED_KW_PER_NODE = 249.41; // Ingeteam DIGOS Maximum Power (249,410 W Pmax clipping ceiling)
+const NOMINAL_POWER_W_PER_NODE  = 226730; // Ingeteam DIGOS Nominal Power (226,730 W — AAY 01 IBB 01)
+const AMBIENT_DERATE_TEMP_C     = 78;     // Ingeteam DIGOS Ambient Temperature Reduction setpoint (78 °C)
+const MAX_TRIP_TEMP_C           = 80;     // Ingeteam DIGOS Max Temperature Tripping (80 °C)
 
 // Power-reduction status bits (Modbus input register 30117 / addr 116)
-const PWR_RED_BIT_LIMITED    = 0x01; // bit 0: active power limited
+const PWR_RED_BIT_LIMITED    = 0x01; // bit 0: active power limited / Pmax clipping
 const PWR_RED_BIT_MODBUS_APC = 0x02; // bit 1: Modbus/APC commanded curtailment
 const PWR_RED_BIT_FREQ       = 0x04; // bit 2: over-frequency reduction
 const PWR_RED_BIT_GRID_FAULT = 0x08; // bit 3: grid-fault reduction
@@ -700,6 +703,7 @@ function computeFleetPeerMetrics(paramRows, opts = {}) {
         openNtcSlots: 0,
         poweredDaySlots: 0,
         thermalDerateSlots: 0,
+        clippingThermalSlots: 0,
         highVdcDerateSlots: 0,
         gridFaultDerateSlots: 0,
         zposVals: [],
@@ -739,8 +743,22 @@ function computeFleetPeerMetrics(paramRows, opts = {}) {
     const pwrBits = Number(r.power_reduction_bits_last || 0) | 0;
     const isModbusCurtailed = (pwrBits & PWR_RED_BIT_MODBUS_APC) !== 0;
 
-    // Power-reduction status bits (silent derating)
-    if ((pwrBits & PWR_RED_BIT_HIGH_TEMP) !== 0) a.thermalDerateSlots++;
+    // Power-reduction status bits (silent derating vs normal Pmax clipping).
+    // Per Ingeteam DIGOS spec (Nominal = 226,730 W, Max/Clipping = 249,410 W, Ambient Temp Reduction = 78 °C, Trip = 80 °C):
+    // When bit 5 fires while output is STILL at/above Nominal Power (>= 96% of 226.73 kW) and heatsink < 78 °C,
+    // the node is merely clipping near Pmax (expected on <4-node inverters) — NOT suffering harmful derating!
+    if ((pwrBits & PWR_RED_BIT_HIGH_TEMP) !== 0) {
+      const tcCheck = r.temp_c != null ? Number(r.temp_c) : NaN;
+      const isClippingAboveNominal =
+        Number.isFinite(pac) &&
+        pac >= NOMINAL_POWER_W_PER_NODE * 0.96 &&
+        (!Number.isFinite(tcCheck) || tcCheck < AMBIENT_DERATE_TEMP_C);
+      if (isClippingAboveNominal) {
+        a.clippingThermalSlots++;
+      } else {
+        a.thermalDerateSlots++;
+      }
+    }
     if ((pwrBits & PWR_RED_BIT_HIGH_VDC) !== 0) a.highVdcDerateSlots++;
     if ((pwrBits & PWR_RED_BIT_GRID_FAULT) !== 0) a.gridFaultDerateSlots++;
 
@@ -856,6 +874,8 @@ function computeFleetPeerMetrics(paramRows, opts = {}) {
       open_ntc_fault: openNtcFault,
       thermal_derate_slots: a.thermalDerateSlots,
       thermal_derate_min: a.thermalDerateSlots * 5,
+      clipping_thermal_slots: a.clippingThermalSlots,
+      clipping_thermal_min: a.clippingThermalSlots * 5,
       high_vdc_derate_slots: a.highVdcDerateSlots,
       high_vdc_derate_min: a.highVdcDerateSlots * 5,
       grid_fault_derate_slots: a.gridFaultDerateSlots,
@@ -1692,6 +1712,10 @@ module.exports = {
   PILLAR_WEIGHTS,
   TIER_LABELS,
   TOTAL_STAGE_BAYS_PER_INVERTER,
+  NOMINAL_POWER_W_PER_NODE,
+  AMBIENT_DERATE_TEMP_C,
+  MAX_TRIP_TEMP_C,
+  PWR_RED_BIT_LIMITED,
   PWR_RED_BIT_HIGH_TEMP,
   PWR_RED_BIT_HIGH_VDC,
   PWR_RED_BIT_MODBUS_APC,

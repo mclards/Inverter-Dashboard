@@ -929,10 +929,10 @@ async function run() {
       const val = (c) => (c?.value && typeof c.value === "object" && "result" in c.value ? c.value.result : c?.value);
 
       const wsUi = wb.getWorksheet("Fleet Overview");
-      assert.strictEqual(wsUi.getCell(12, 2).value, "INV 19");
-      assert.strictEqual(wsUi.getCell(12, 5).value, "Out of Service");
-      assert.strictEqual(wsUi.getCell(12, 6).value, "OFF");
-      assert.strictEqual(wsUi.getCell(12, 8).value, "0/4");
+      assert.strictEqual(wsUi.getCell(11, 2).value, "INV 19", "Out-of-service INV 19 must sort to top (#1)");
+      assert.strictEqual(wsUi.getCell(11, 5).value, "Out of Service");
+      assert.strictEqual(wsUi.getCell(11, 6).value, "OFF");
+      assert.strictEqual(wsUi.getCell(11, 8).value, "0/4");
       assert.strictEqual(val(wsUi.getCell(5, 9)), 1, "OFFLINE KPI card must count Out of Service");
       assert.strictEqual(val(wsUi.getCell(5, 11)), 95, "FLEET AVG must exclude OFF");
 

@@ -29944,10 +29944,14 @@ function renderInverterHealthGrid(data) {
     return;
   }
 
-  const tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : t === "offline" ? 4 : 5);
+  const urgencyOrder = (inv) => {
+    if (inv?.future_proofing?.is_out_of_service) return -1;
+    const t = inv?.tier;
+    return t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : t === "offline" ? 4 : 5;
+  };
   const cmpUrgent = (a, b) => {
-    const ta = tierOrder(a.tier);
-    const tb = tierOrder(b.tier);
+    const ta = urgencyOrder(a);
+    const tb = urgencyOrder(b);
     if (ta !== tb) return ta - tb;
     const ra = Number(a.risk_score ?? 0);
     const rb = Number(b.risk_score ?? 0);
@@ -30018,8 +30022,9 @@ function renderInverterHealthGrid(data) {
   list.forEach((inv) => {
     const tier = inv.tier || "offline";
     const isDecomm = tier === "decommissioned" || Boolean(inv.future_proofing?.is_decommissioned);
+    const isOos = Boolean(inv.future_proofing?.is_out_of_service);
     const tr = document.createElement("tr");
-    tr.className = `inv-hl-row tier-${tier}`;
+    tr.className = `inv-hl-row tier-${tier}${isOos ? " is-oos" : ""}`;
     tr.dataset.inverter = inv.inverter;
     tr.dataset.tier = tier;
 

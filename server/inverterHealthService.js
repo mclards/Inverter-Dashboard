@@ -1100,10 +1100,14 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     if (invResult.critical_alarms.live_mask !== 0) liveCritInverters++;
   }
 
-  const _tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : t === "offline" ? 4 : 5);
+  const _urgencyOrder = (inv) => {
+    if (inv?.future_proofing?.is_out_of_service) return -1;
+    const t = inv?.tier;
+    return t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : t === "offline" ? 4 : 5;
+  };
   inverters.sort((a, b) => {
-    const ta = _tierOrder(a.tier);
-    const tb = _tierOrder(b.tier);
+    const ta = _urgencyOrder(a);
+    const tb = _urgencyOrder(b);
     if (ta !== tb) return ta - tb;
     const ra = Number(a.risk_score ?? 0);
     const rb = Number(b.risk_score ?? 0);

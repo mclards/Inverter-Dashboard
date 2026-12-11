@@ -427,10 +427,14 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   wb.calcProperties.fullCalcOnLoad = true;
 
   const plantName = String(opts?.plantName || "ADSI Solar Plant").trim().toUpperCase();
-  const tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : t === "offline" ? 4 : 5);
+  const urgencyOrder = (inv) => {
+    if (inv?.future_proofing?.is_out_of_service) return -1;
+    const t = inv?.tier;
+    return t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : t === "offline" ? 4 : 5;
+  };
   const invertersByUrgency = [...(fleetData?.inverters || [])].sort((a, b) => {
-    const ta = tierOrder(a.tier);
-    const tb = tierOrder(b.tier);
+    const ta = urgencyOrder(a);
+    const tb = urgencyOrder(b);
     if (ta !== tb) return ta - tb;
     const ra = Number(a.risk_score ?? 0);
     const rb = Number(b.risk_score ?? 0);

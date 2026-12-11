@@ -20924,6 +20924,20 @@ body.mode-transition-active {
 .inv-hl-table tbody tr.inv-hl-row.tier-decommissioned {
   opacity: 0.62;
 }
+.inv-hl-table tbody tr.inv-hl-row.is-oos {
+  opacity: 1;
+  background: color-mix(in srgb, var(--red, #ef4444) 6%, transparent);
+}
+.inv-hl-table tbody tr.inv-hl-row.is-oos .inv-status-flat {
+  color: var(--red, #ef4444);
+  font-weight: 700;
+}
+.inv-hl-table tbody tr.inv-hl-row.is-oos .inv-status-flat .s-dot {
+  background: var(--red, #ef4444);
+}
+.inv-hl-table tbody tr.inv-hl-row.is-oos .inv-hpct {
+  color: var(--red, #ef4444);
+}
 .inv-hl-table tbody tr.inv-hl-row.hidden {
   display: none !important;
 }

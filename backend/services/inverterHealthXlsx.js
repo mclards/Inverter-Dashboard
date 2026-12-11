@@ -1063,10 +1063,14 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       if (secondRec) {
         recLines.push(secondRec.action);
       } else if (hwCnt > 0 && Array.isArray(inv.critical_alarms?.breakdown) && inv.critical_alarms.breakdown.length > 0) {
-        const topAl = inv.critical_alarms.breakdown[0];
-        const cleanLbl = String(topAl?.label || "").replace(/[()]/g, "").trim();
-        if (topAl?.action && !recBase.toLowerCase().includes(cleanLbl.toLowerCase().slice(0, 12))) {
-          recLines.push(`Alarm check (${cleanLbl}): ${topAl.action}`);
+        // Only append an Alarm check action for recent/unresolved alarms (<=60d or live);
+        // older resolved alarms (>60d) stay documented in Primary Issue without cluttering Recommended Action.
+        const recentAl = inv.critical_alarms.breakdown.find(
+          (b) => b && (b.live_active || (b.days_since != null && Number(b.days_since) <= 60)),
+        );
+        const cleanLbl = String(recentAl?.label || "").replace(/[()]/g, "").trim();
+        if (recentAl?.action && !recBase.toLowerCase().includes(cleanLbl.toLowerCase().slice(0, 12))) {
+          recLines.push(`Alarm check (${cleanLbl}): ${recentAl.action}`);
         }
       }
     }

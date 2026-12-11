@@ -217,10 +217,10 @@ const HARDWARE_PILLAR_KEYS = Object.freeze([
 ]);
 
 const PILLAR_WEIGHTS = Object.freeze({
-  igbt:                0.35,
-  ac_switchgear:       0.25,
-  capacity_redundancy: 0.28,
-  cooling:             0.12,
+  capacity_redundancy: 0.34,
+  igbt:                0.33,
+  ac_switchgear:       0.23,
+  cooling:             0.10,
   dc_insulation:       0.00,
   control_comms:       0.00,
 });
@@ -1468,18 +1468,18 @@ function computeInverterHealth(inputs = {}) {
     ));
   }
 
-  // ── Pillar 6: Capacity & Stage Redundancy (4 physical bays) ──
+  // ── Pillar 4: Capacity & Node Redundancy (4 physical nodes — weighted heavily when incomplete) ──
   const configuredCount = configuredSlaves.length;
   const missingBays = Math.max(0, TOTAL_STAGE_BAYS_PER_INVERTER - configuredCount);
   const lostCapacityKw = _round1(missingBays * ratedKw);
   let capacityPillarRisk = 0;
   if (configuredCount === 0) capacityPillarRisk = 100;
-  else if (configuredCount === 1) capacityPillarRisk = 80;
-  else if (configuredCount === 2) capacityPillarRisk = 55;
-  else if (configuredCount === 3) capacityPillarRisk = 30;
+  else if (configuredCount === 1) capacityPillarRisk = 85;
+  else if (configuredCount === 2) capacityPillarRisk = 68;
+  else if (configuredCount === 3) capacityPillarRisk = 38;
   else capacityPillarRisk = 0;
 
-  // Live daytime outage of configured stages adds urgency
+  // Live daytime outage of configured nodes adds urgency
   const liveOfflineConfigured = Math.max(0, configuredCount - onlineStageCount);
   if (plantGeneratingNow && configuredCount > 0 && liveOfflineConfigured > 0) {
     const liveDropPenalty = (liveOfflineConfigured / configuredCount) * 45;
@@ -1493,13 +1493,14 @@ function computeInverterHealth(inputs = {}) {
     ));
   }
   if (missingBays > 0) {
+    const missingLabel = `${missingBays} missing Power Block node${missingBays > 1 ? "s" : ""}`;
     findings.push(_finding(
       missingBays >= 3 ? "urgent" : missingBays >= 2 ? "degraded" : "watch",
       "capacity_redundancy", 0,
       `${configuredCount}/${TOTAL_STAGE_BAYS_PER_INVERTER} nodes active (${missingBays} node${missingBays > 1 ? "s" : ""} lost · -${Math.round(lostCapacityKw)} kW nameplate)`,
       missingBays >= 2
-        ? "Zero redundancy remaining — prioritize spare Power Block procurement for this inverter."
-        : "Plan spare Power Block recovery to restore full 1 MW capacity and N+1 redundancy.",
+        ? `Replenish/replace ${missingLabel} to restore full 4-node capacity and redundancy.`
+        : `Replenish/replace ${missingLabel} to restore full 4-node capacity and N+1 redundancy.`,
       "250 kW Power Block",
     ));
   }
@@ -1572,11 +1573,22 @@ function computeInverterHealth(inputs = {}) {
   const sevRank = { urgent: 3, degraded: 2, watch: 1, info: 0 };
   findings.sort((a, b) => (sevRank[b.severity] || 0) - (sevRank[a.severity] || 0));
 
-  // Deduplicated recommended actions + spare parts list
+  // Deduplicated recommended actions + spare parts list.
+  // Always surface missing-node replenishment at the top of recommendations (right after any
+  // live/urgent hardware fault) so incomplete inverters consistently prioritize restoring capacity.
   const actionSeen = new Set();
   const recommendedActions = [];
   const sparesSet = new Set();
-  for (const f of findings) {
+  const actionsSorted = [...findings].sort((a, b) => {
+    const aUrg = a.severity === "urgent" ? 1 : 0;
+    const bUrg = b.severity === "urgent" ? 1 : 0;
+    if (aUrg !== bUrg) return bUrg - aUrg;
+    const aCap = (a.pillar === "capacity_redundancy" && /Replenish\/replace/i.test(a.action || "")) ? 1 : 0;
+    const bCap = (b.pillar === "capacity_redundancy" && /Replenish\/replace/i.test(b.action || "")) ? 1 : 0;
+    if (aCap !== bCap) return bCap - aCap;
+    return (sevRank[b.severity] || 0) - (sevRank[a.severity] || 0);
+  });
+  for (const f of actionsSorted) {
     if (f.action && !actionSeen.has(f.action)) {
       actionSeen.add(f.action);
       recommendedActions.push({ severity: f.severity, pillar: f.pillar, action: f.action });

@@ -530,7 +530,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     wsUi,
     uiCols.length,
     `${plantName} — INVERTER FLEET HEALTH OVERVIEW`,
-    `4-pillar hardware model (IGBT 35%, Capacity 28%, AC/K1 25%, Clipping-Adjusted Cooling 12%) · Live-linked to all history sheets · ${spanStr} · Generated ${generatedPht} PHT`,
+    `4-pillar hardware model (Capacity 34%, IGBT 33%, AC/K1 23%, Clipping-Adjusted Cooling 10%) · Live-linked to all history sheets · ${spanStr} · Generated ${generatedPht} PHT`,
   );
 
   // Rows 4–5: Executive 2-Row KPI Metric Cards (live Excel formulas!)

@@ -30355,9 +30355,29 @@ async function renderInverterHealthPassport(invNum) {
                 </select>
                 <input id="ihpPmsDate" class="inp" type="date" value="${_curManilaDateStr()}" title="Completion Date" />
               </div>
-              <input id="ihpPmsNotes" class="inp" type="text" style="margin-top:6px;" placeholder="Activities / remarks (leave blank if none)" />
+              <div style="margin-top:6px;padding:7px 8px;border:1px solid var(--border);border-radius:6px;background:rgba(255,255,255,0.02);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
+                  <span style="font-size:11px;font-weight:600;color:var(--text2);">PMS Activities Checklist <span id="ihpPmsChkCount" style="color:var(--text3);font-weight:500;">(0/8)</span></span>
+                  <span style="display:inline-flex;gap:4px;">
+                    <button type="button" id="ihpPmsChkAll" class="btn btn-outline btn-xs" style="padding:1px 7px;font-size:10px;">All 8</button>
+                    <button type="button" id="ihpPmsChkClear" class="btn btn-outline btn-xs" style="padding:1px 7px;font-size:10px;">Clear</button>
+                  </span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:3px;">
+                  ${Object.entries(PMS_SECTION_SHORT_ACTIVITIES).map(([secId, label]) => `
+                    <label class="chk-inline" style="font-size:11px;color:var(--text2);cursor:pointer;">
+                      <input type="checkbox" class="ihp-pms-sec-chk" data-ihp-pms-sec="${secId}" />
+                      <span>${escapeHtmlForPe(label)}</span>
+                    </label>
+                  `).join("")}
+                </div>
+              </div>
+              <textarea id="ihpPmsNotes" class="inp" rows="2" style="margin-top:6px;resize:vertical;" placeholder="Check activities above to auto-populate, or leave blank if none"></textarea>
             </div>
             <div id="ihpCmsFields">
+              <select id="ihpMaintSpareSel" class="sel" style="width:100%;margin-bottom:6px;" title="Select official ADSI inverter spare part to auto-fill">
+                ${_renderSparePartSelectOptions("")}
+              </select>
               <div class="ihp-maint-row cols-3">
                 <select id="ihpMaintType" class="sel" title="CMS category">
                   <option value="spare_part">Spare Part</option>
@@ -30381,10 +30401,10 @@ async function renderInverterHealthPassport(invNum) {
                   <option value="dc_insulation">DC Field</option>
                   <option value="control_comms">Control / Diagnostics</option>
                 </select>
-                <input id="ihpMaintPartCode" class="inp" type="text" placeholder="Part code (opt.)" />
-                <input id="ihpMaintQty" class="inp" type="number" min="0" step="1" value="1" placeholder="Qty" title="Quantity" />
+                <input id="ihpMaintPartCode" class="inp" type="text" placeholder="Part code (auto)" />
+                <input id="ihpMaintQty" class="inp" type="number" min="1" step="1" value="1" placeholder="Qty" title="Quantity" />
               </div>
-              <input id="ihpMaintAction" class="inp" type="text" style="margin-top:6px;" placeholder="Action / part replaced (e.g., Replaced 2 Ventilator Fans)" required />
+              <input id="ihpMaintAction" class="inp" type="text" style="margin-top:6px;" placeholder="Action / part replaced (auto-fills from dropdown)" required />
               <input id="ihpMaintNotes" class="inp" type="text" style="margin-top:6px;" placeholder="Remarks / new serial number (optional)" />
               <label class="chk-inline" style="margin-top:4px;">
                 <input id="ihpMaintReset" type="checkbox" />
@@ -30496,6 +30516,69 @@ async function renderInverterHealthPassport(invNum) {
 
       const maintForm = $("ihpMaintForm");
       if (maintForm) {
+        // Wire Passport PMS 8-item checklist -> auto-populates #ihpPmsNotes cleanly
+        let _ihpLastAutoPmsTxt = "";
+        const syncPassportPmsChecklist = () => {
+          const chks = [...maintForm.querySelectorAll(".ihp-pms-sec-chk")];
+          const picked = chks
+            .filter((c) => c.checked)
+            .map((c) => PMS_SECTION_SHORT_ACTIVITIES[c.getAttribute("data-ihp-pms-sec")])
+            .filter(Boolean);
+          const cntEl = $("ihpPmsChkCount");
+          if (cntEl) cntEl.textContent = `(${picked.length}/${chks.length})`;
+          const autoTxt = picked.length > 0 ? `${picked.join("; ")}.` : "";
+          const notesEl = $("ihpPmsNotes");
+          if (notesEl) {
+            const cur = String(notesEl.value || "");
+            let customTail = "";
+            if (_ihpLastAutoPmsTxt && cur.startsWith(_ihpLastAutoPmsTxt)) {
+              customTail = cur.slice(_ihpLastAutoPmsTxt.length).replace(/^\r?\n+/, "");
+            } else if (!_ihpLastAutoPmsTxt && cur.trim()) {
+              customTail = cur.trim();
+            }
+            notesEl.value = autoTxt
+              ? (customTail ? `${autoTxt}\n${customTail}` : autoTxt)
+              : customTail;
+          }
+          _ihpLastAutoPmsTxt = autoTxt;
+        };
+        maintForm.querySelectorAll(".ihp-pms-sec-chk").forEach((c) => {
+          c.addEventListener("change", syncPassportPmsChecklist);
+        });
+        const ihpAllBtn = $("ihpPmsChkAll");
+        if (ihpAllBtn) {
+          ihpAllBtn.addEventListener("click", () => {
+            maintForm.querySelectorAll(".ihp-pms-sec-chk").forEach((c) => { c.checked = true; });
+            syncPassportPmsChecklist();
+          });
+        }
+        const ihpClrBtn = $("ihpPmsChkClear");
+        if (ihpClrBtn) {
+          ihpClrBtn.addEventListener("click", () => {
+            maintForm.querySelectorAll(".ihp-pms-sec-chk").forEach((c) => { c.checked = false; });
+            syncPassportPmsChecklist();
+          });
+        }
+
+        // Wire Passport CMS Spare Part Catalog dropdown -> auto-fills code, subsystem, action & qty
+        const ihpSpareSel = $("ihpMaintSpareSel");
+        const ihpQtyInp = $("ihpMaintQty");
+        const applyIhpSpare = () => _applySparePartSelection({
+          code: ihpSpareSel?.value || "",
+          qtyEl: ihpQtyInp,
+          actionEl: $("ihpMaintAction"),
+          partCodeEl: $("ihpMaintPartCode"),
+          typeEl: $("ihpMaintType"),
+          subEl: $("ihpMaintSub"),
+          resetEl: $("ihpMaintReset"),
+        });
+        if (ihpSpareSel) ihpSpareSel.addEventListener("change", applyIhpSpare);
+        if (ihpQtyInp) {
+          ihpQtyInp.addEventListener("input", () => {
+            if (ihpSpareSel && ihpSpareSel.value && ihpSpareSel.value !== "__REPAIR__") applyIhpSpare();
+          });
+        }
+
         maintForm.addEventListener("submit", async (ev) => {
           ev.preventDefault();
           const submitBtn = $("ihpMaintSubmit");
@@ -31188,18 +31271,99 @@ const PMS_CHECKLIST_SECTIONS = [
 const PMS_ALL_ITEM_IDS = PMS_CHECKLIST_SECTIONS.flatMap((sec) => sec.items.map((it) => it.id));
 const PMS_TOTAL_CHECKLIST_ITEMS = PMS_ALL_ITEM_IDS.length;
 
-const CMS_ACTIVITY_PRESETS = [
-  { key: "custom",     label: "Custom",                        type: "spare_part",  sub: "all",           action: "",                                     reset: false },
-  { key: "new_pb",     label: "New Power Block",               type: "spare_part",  sub: "all",           action: "Power Block Replacement (New PB)",     reset: true  },
-  { key: "igbt",       label: "IGBT Module",                   type: "spare_part",  sub: "igbt",          action: "IGBT Module Replacement",              reset: true  },
-  { key: "contactor",  label: "AC Contactor (K1)",             type: "spare_part",  sub: "ac_switchgear", action: "AC Contactor (K1) Replacement",        reset: true  },
-  { key: "fan",        label: "Cooling / Ventilator Fan",      type: "spare_part",  sub: "cooling",       action: "Ventilator / Cooling Fan Replacement", reset: true  },
-  { key: "spd",        label: "Surge Arrester (RVAC/RVDC)",    type: "spare_part",  sub: "ac_switchgear", action: "Surge Arrester (SPD) Replacement",     reset: false },
-  { key: "fuse",       label: "AC / DC Fuse",                  type: "spare_part",  sub: "ac_switchgear", action: "Fuse Replacement",                     reset: false },
-  { key: "ntc",        label: "NTC Temperature Sensor",        type: "spare_part",  sub: "cooling",       action: "NTC Sensor Replacement",               reset: true  },
-  { key: "control",    label: "Control / Measurement Board",   type: "spare_part",  sub: "control_comms", action: "Control / Measurement Board Replacement", reset: false },
-  { key: "repair",     label: "Corrective Repair (No Part)",   type: "maintenance", sub: "all",           action: "Corrective Inspection & Repair",       reset: false },
+// Official ADSI Inverter Spare Parts Catalog (from Coding sheet of Inverter Spare Parts master workbook)
+const INVERTER_SPARE_PARTS_CATALOG = [
+  // Power Nodes & Major Modules
+  { code: "INV-PB",          name: "Power Block",             group: "Power Nodes & Major Modules",       sub: "igbt",          reset: true  },
+  { code: "INV-CTR-370A",    name: "Contactor (370A ABB)",    group: "Power Nodes & Major Modules",       sub: "ac_switchgear", reset: true  },
+  { code: "INV-BRK-DC1800A", name: "DC Isolator (1800A)",     group: "Power Nodes & Major Modules",       sub: "dc_insulation", reset: false },
+  { code: "INV-BRK-AC1600A", name: "QAC Breaker (1600A)",     group: "Power Nodes & Major Modules",       sub: "ac_switchgear", reset: false },
+  // Cooling & Fans
+  { code: "INV-FAN-VENT",    name: "Ventilator Fan",          group: "Cooling & Fans",                    sub: "cooling",       reset: true  },
+  { code: "INV-FAN-ISO",     name: "Moto-Fan",                group: "Cooling & Fans",                    sub: "cooling",       reset: false },
+  { code: "INV-FAN-HW",      name: "HW Fan Monitor",          group: "Cooling & Fans",                    sub: "cooling",       reset: false },
+  // Fuses & Fuse Bases
+  { code: "INV-FUSE-DC355A", name: "SCB Fuse (355A 1000VDC)", group: "Fuses & Fuse Bases",                sub: "dc_insulation", reset: false },
+  { code: "INV-FUSE-DC550A", name: "DC Fuse 1K (550A)",       group: "Fuses & Fuse Bases",                sub: "dc_insulation", reset: false },
+  { code: "INV-FUSE-AC500A", name: "Contactor Fuse (500A)",   group: "Fuses & Fuse Bases",                sub: "ac_switchgear", reset: false },
+  { code: "INV-FUSE-DC4A",   name: "FSAC (4A 1000VDC)",       group: "Fuses & Fuse Bases",                sub: "dc_insulation", reset: false },
+  { code: "INV-FUSE-DC8A",   name: "Fcmc (8A 1000VDC)",       group: "Fuses & Fuse Bases",                sub: "dc_insulation", reset: false },
+  { code: "INV-FUSE-AC4A",   name: "Fuse PB (4A 500VAC)",     group: "Fuses & Fuse Bases",                sub: "ac_switchgear", reset: false },
+  { code: "INV-FUSE-250mA",  name: "Fuse 250mA (250VAC)",     group: "Fuses & Fuse Bases",                sub: "control_comms", reset: false },
+  { code: "INV-FB-2XL",      name: "SCB Fuse Base (2XL)",     group: "Fuses & Fuse Bases",                sub: "dc_insulation", reset: false },
+  { code: "INV-FB-NH2",      name: "CF Base (1P NH2)",        group: "Fuses & Fuse Bases",                sub: "ac_switchgear", reset: false },
+  { code: "INV-FB-10X38",    name: "Fbase cmc (10x38mm)",     group: "Fuses & Fuse Bases",                sub: "dc_insulation", reset: false },
+  // Relays, Timers & Breakers
+  { code: "INV-GFCI-10A",    name: "GFCI (10A ABB w/ AuxC)",  group: "Relays, Timers & Breakers",         sub: "ac_switchgear", reset: false },
+  { code: "INV-BRK-AC40A",   name: "Q2 Breaker (40A)",        group: "Relays, Timers & Breakers",         sub: "ac_switchgear", reset: false },
+  { code: "INV-BRK-AC20A",   name: "QAUX / Qm Breaker (20A)", group: "Relays, Timers & Breakers",         sub: "ac_switchgear", reset: false },
+  { code: "INV-BRK-AC0.16A", name: "Q4 Breaker (0.1–0.16A)",  group: "Relays, Timers & Breakers",         sub: "ac_switchgear", reset: false },
+  { code: "INV-TMR-5A",      name: "RTM (Time Relay 5A)",     group: "Relays, Timers & Breakers",         sub: "ac_switchgear", reset: false },
+  { code: "INV-TMR-4A",      name: "K. Aux. (Time Relay 4A)", group: "Relays, Timers & Breakers",         sub: "ac_switchgear", reset: false },
+  { code: "INV-RLY-15V10A",  name: "K 2-4 (Relay 15VDC 10A)", group: "Relays, Timers & Breakers",         sub: "ac_switchgear", reset: false },
+  { code: "INV-RLY-15V8A",   name: "KM (Relay 15VDC 8A)",     group: "Relays, Timers & Breakers",         sub: "ac_switchgear", reset: false },
+  { code: "INV-RLY-12V8A",   name: "Board Relays (12VDC 8A)", group: "Relays, Timers & Breakers",         sub: "control_comms", reset: false },
+  // Surge Protection, Filters & Resistors
+  { code: "INV-SRG-1000VDC", name: "Surge DC (1000VDC)",      group: "Surge, Filters & Resistors",        sub: "dc_insulation", reset: false },
+  { code: "INV-SRG-1180VAC", name: "Surge AC (1180VAC 3+1)",  group: "Surge, Filters & Resistors",        sub: "ac_switchgear", reset: false },
+  { code: "INV-VAR-385V",    name: "Varistors AC (385V 3kA)", group: "Surge, Filters & Resistors",        sub: "ac_switchgear", reset: false },
+  { code: "INV-CAP-100uF",   name: "Cap Bank (100uF Filter)", group: "Surge, Filters & Resistors",        sub: "ac_switchgear", reset: false },
+  { code: "INV-RES-CAP",     name: "Cap Resistor",            group: "Surge, Filters & Resistors",        sub: "ac_switchgear", reset: false },
+  { code: "INV-RES-1R",      name: "R 1-3 (0.1R 200W)",       group: "Surge, Filters & Resistors",        sub: "ac_switchgear", reset: false },
+  { code: "INV-CMC-3UF",     name: "CMC (RC Filter 3uF)",     group: "Surge, Filters & Resistors",        sub: "dc_insulation", reset: false },
+  // Power Supplies, Control & Display
+  { code: "INV-PS-12V",      name: "Mhullier (12VDC PS)",     group: "Power Supplies, Control & Display", sub: "control_comms", reset: false },
+  { code: "INV-PS-400V",     name: "E. Power Supply (400V)",  group: "Power Supplies, Control & Display", sub: "control_comms", reset: false },
+  { code: "INV-UPS-50W",     name: "SAC UPS (50W)",           group: "Power Supplies, Control & Display", sub: "control_comms", reset: false },
+  { code: "INV-DISP-RS485",  name: "Display (Matrix RS485)",  group: "Power Supplies, Control & Display", sub: "control_comms", reset: false },
+  { code: "INV-SYNCHRO",     name: "Synchro Card",            group: "Power Supplies, Control & Display", sub: "control_comms", reset: false },
+  { code: "INV-FIBR-3160",   name: "Fiber Optic Cable",       group: "Power Supplies, Control & Display", sub: "control_comms", reset: false },
+  { code: "INV-COM-ETH",     name: "Ethernet Board (N1)",     group: "Power Supplies, Control & Display", sub: "control_comms", reset: false },
+  { code: "INV-COM-RS485",   name: "RS485 Board (N2–N4)",     group: "Power Supplies, Control & Display", sub: "control_comms", reset: false },
+  { code: "INV-COM-TCP",     name: "SCADA Switch (Modbus)",   group: "Power Supplies, Control & Display", sub: "control_comms", reset: false },
+  { code: "INV-ESB",         name: "Em. Stop Button",         group: "Power Supplies, Control & Display", sub: "control_comms", reset: false },
+  { code: "INV-LS",          name: "LS (Safety Limit Switch)",group: "Power Supplies, Control & Display", sub: "control_comms", reset: false },
 ];
+
+function _renderSparePartSelectOptions(selectedCode = "") {
+  const sel = String(selectedCode || "").trim();
+  const groups = new Map();
+  for (const p of INVERTER_SPARE_PARTS_CATALOG) {
+    if (!groups.has(p.group)) groups.set(p.group, []);
+    groups.get(p.group).push(p);
+  }
+  const opts = [
+    `<option value="">— Select Spare Part (Code / Name) —</option>`,
+    `<option value="__REPAIR__" ${sel === "__REPAIR__" ? "selected" : ""}>Corrective Repair (No Spare Part)</option>`,
+  ];
+  for (const [grp, list] of groups.entries()) {
+    opts.push(
+      `<optgroup label="${escapeHtmlForPe(grp)}">${list.map((p) => `<option value="${escapeHtmlForPe(p.code)}" ${sel === p.code ? "selected" : ""}>${escapeHtmlForPe(p.code)} — ${escapeHtmlForPe(p.name)}</option>`).join("")}</optgroup>`,
+    );
+  }
+  return opts.join("");
+}
+
+function _applySparePartSelection({ code, qtyEl, actionEl, partCodeEl, typeEl, subEl, resetEl }) {
+  const c = String(code || "").trim();
+  if (!c) return;
+  if (c === "__REPAIR__") {
+    if (typeEl) typeEl.value = "maintenance";
+    if (partCodeEl) partCodeEl.value = "";
+    if (subEl) subEl.value = "all";
+    if (resetEl) resetEl.checked = false;
+    if (actionEl) actionEl.value = "Corrective Inspection & Repair";
+    return;
+  }
+  const part = INVERTER_SPARE_PARTS_CATALOG.find((p) => p.code === c);
+  if (!part) return;
+  const qtyNum = Math.max(1, Number(qtyEl?.value || 1) || 1);
+  if (typeEl) typeEl.value = "spare_part";
+  if (partCodeEl) partCodeEl.value = part.code;
+  if (subEl) subEl.value = part.sub;
+  if (resetEl) resetEl.checked = Boolean(part.reset);
+  if (actionEl) actionEl.value = `Replaced ${part.name} (${part.code} ×${qtyNum})`;
+}
 
 function _defaultMaintActor() {
   return "Inverter Engineer";
@@ -31739,6 +31903,7 @@ function renderPmsWorkspace() {
             <label for="pmsInputObs">Additional Remarks / Observations (optional)</label>
             <button type="button" id="btnPmsResetObs" class="pmscms-link-btn">Insert standard wording</button>
           </div>
+          ${okCount > 0 ? `<div style="font-size:11px;color:var(--text2);padding:5px 8px;margin-bottom:5px;border-radius:5px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.22);"><b>Activities to log:</b> ${escapeHtmlForPe(_buildPmsNotesFromDraft({ ...d, observations: "" }))}</div>` : ""}
           <textarea id="pmsInputObs" class="inp pmscms-textarea" rows="2" placeholder="Leave blank if no additional remarks or activities">${escapeHtmlForPe(d.observations)}</textarea>
         </div>
 
@@ -32128,24 +32293,24 @@ function renderCmsWorkspace() {
             <input id="cmsInputDate" class="inp" type="date" value="${edDate}" required />
           </div>
           <div class="pmscms-field">
-            <label for="cmsInputPreset">Template Preset</label>
-            <select id="cmsInputPreset" class="sel">
-              ${CMS_ACTIVITY_PRESETS.map((p) => `<option value="${p.key}">${escapeHtmlForPe(p.label)}</option>`).join("")}
+            <label for="cmsInputSpareSel">Spare Part (Code / Name)</label>
+            <select id="cmsInputSpareSel" class="sel">
+              ${_renderSparePartSelectOptions(ed ? (ed.part_code || (ed.record_type === "maintenance" ? "__REPAIR__" : "")) : "")}
             </select>
           </div>
         </div>
         <div class="pmscms-form-grid">
           <div class="pmscms-field span-2">
             <label for="cmsInputAction">Activity / Part Replaced</label>
-            <input id="cmsInputAction" class="inp" type="text" value="${escapeHtmlForPe(ed ? ed.action_type : "")}" placeholder="e.g. Replaced 2 defective Ventilator Fans" required />
+            <input id="cmsInputAction" class="inp" type="text" value="${escapeHtmlForPe(ed ? ed.action_type : "")}" placeholder="Auto-fills from Spare Part dropdown, or type custom" required />
           </div>
           <div class="pmscms-field">
             <label for="cmsInputPartCode">Part Code</label>
-            <input id="cmsInputPartCode" class="inp" type="text" value="${escapeHtmlForPe(ed ? (ed.part_code || "") : "")}" placeholder="e.g. INV-PB" />
+            <input id="cmsInputPartCode" class="inp" type="text" value="${escapeHtmlForPe(ed ? (ed.part_code || "") : "")}" placeholder="Auto-fills from dropdown" />
           </div>
           <div class="pmscms-field">
             <label for="cmsInputQty">Qty</label>
-            <input id="cmsInputQty" class="inp" type="number" min="0" step="1" value="${ed && ed.qty != null ? ed.qty : 1}" />
+            <input id="cmsInputQty" class="inp" type="number" min="1" step="1" value="${ed && ed.qty != null ? ed.qty : 1}" />
           </div>
         </div>
         <div class="pmscms-form-grid">
@@ -32284,20 +32449,22 @@ function renderCmsWorkspace() {
     </div>
   `;
 
-  // Wire CMS preset
-  const presetSel = $("cmsInputPreset");
-  if (presetSel) {
-    presetSel.addEventListener("change", () => {
-      const p = CMS_ACTIVITY_PRESETS.find((x) => x.key === presetSel.value);
-      if (!p || p.key === "custom") return;
-      const actInp = $("cmsInputAction");
-      const typeSel = $("cmsInputType");
-      const subSel = $("cmsInputSub");
-      const rstChk = $("cmsInputReset");
-      if (actInp) actInp.value = p.action;
-      if (typeSel) typeSel.value = p.type;
-      if (subSel) subSel.value = p.sub;
-      if (rstChk) rstChk.checked = Boolean(p.reset);
+  // Wire CMS Spare Part Catalog dropdown -> auto-fills action, code, category, subsystem & reset
+  const spareSel = $("cmsInputSpareSel");
+  const qtyInp = $("cmsInputQty");
+  const applyCmsSpare = () => _applySparePartSelection({
+    code: spareSel?.value || "",
+    qtyEl: qtyInp,
+    actionEl: $("cmsInputAction"),
+    partCodeEl: $("cmsInputPartCode"),
+    typeEl: $("cmsInputType"),
+    subEl: $("cmsInputSub"),
+    resetEl: $("cmsInputReset"),
+  });
+  if (spareSel) spareSel.addEventListener("change", applyCmsSpare);
+  if (qtyInp) {
+    qtyInp.addEventListener("input", () => {
+      if (spareSel && spareSel.value && spareSel.value !== "__REPAIR__") applyCmsSpare();
     });
   }
 

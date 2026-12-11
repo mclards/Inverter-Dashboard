@@ -645,7 +645,12 @@ async function run() {
       assert.ok(chart2Xml.includes('<c:barDir val="bar"/>') && chart2Xml.includes("'Summary'!$C$"), "Chart 2 must be a horizontal BarChart linked to Summary pillars");
       assert.ok(!drawing1Xml.includes(">-"), "Drawing anchor offsets must be non-negative for strict Excel compliance");
       assert.ok(sheet1Xml.includes("<drawing r:id="), "sheet1.xml must reference the embedded drawing");
-      assert.ok(ctXml.includes("/xl/charts/chart1.xml") && ctXml.includes("/xl/charts/chart2.xml") && ctXml.includes("/xl/drawings/drawing1.xml"), "Content_Types must declare drawing & chart parts");
+      assert.ok(
+        ctXml.includes('PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"')
+        && ctXml.includes('PartName="/xl/charts/chart2.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"')
+        && ctXml.includes('PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"'),
+        "Content_Types must declare exact OOXML drawing & drawingml.chart MIME types",
+      );
 
       let foundNeutralized = false;
       wbPass.getWorksheet("PMS & Spare Parts").eachRow((row) => {

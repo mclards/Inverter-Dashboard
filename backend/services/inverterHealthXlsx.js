@@ -2002,6 +2002,7 @@ function _buildTrendLineChartXml({ title, sheetName, startRow, endRow, labels, s
     `<c:auto val="1"/>`,
     `<c:lblAlgn val="ctr"/>`,
     `<c:lblOffset val="100"/>`,
+    labels.length > 10 ? `<c:tickLblSkip val="${Math.max(1, Math.ceil(labels.length / 8))}"/>` : ``,
     `<c:noMultiLvlLbl val="0"/>`,
     `</c:catAx>`,
     `<c:valAx>`,
@@ -2104,7 +2105,7 @@ function _buildSubsystemBarChartXml({ title, sheetName, startRow, endRow, labels
     `<c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr>`,
     `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
     `<c:crossAx val="200002"/>`,
-    `<c:crosses val="max"/>`,
+    `<c:crosses val="autoZero"/>`,
     `<c:auto val="1"/>`,
     `<c:lblAlgn val="ctr"/>`,
     `<c:lblOffset val="100"/>`,
@@ -2112,7 +2113,7 @@ function _buildSubsystemBarChartXml({ title, sheetName, startRow, endRow, labels
     `</c:catAx>`,
     `<c:valAx>`,
     `<c:axId val="200002"/>`,
-    `<c:scaling><c:orientation val="minMax"/><c:max val="112"/><c:min val="0"/></c:scaling>`,
+    `<c:scaling><c:orientation val="minMax"/><c:max val="115"/><c:min val="0"/></c:scaling>`,
     `<c:delete val="0"/>`,
     `<c:axPos val="b"/>`,
     `<c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>`,
@@ -2123,7 +2124,7 @@ function _buildSubsystemBarChartXml({ title, sheetName, startRow, endRow, labels
     `<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>`,
     `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="64748B"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
     `<c:crossAx val="200001"/>`,
-    `<c:crosses val="autoZero"/>`,
+    `<c:crosses val="max"/>`,
     `<c:crossBetween val="between"/>`,
     `<c:majorUnit val="25"/>`,
     `</c:valAx>`,
@@ -2186,7 +2187,7 @@ async function _injectNativeChartsIntoXlsx(xlsxBuffer, chartEntries) {
       `<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${n}.xml"/>`,
     );
     ctOverrides.push(
-      `<Override PartName="/xl/charts/chart${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.chart+xml"/>`,
+      `<Override PartName="/xl/charts/chart${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`,
     );
   });
 
@@ -2343,6 +2344,12 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     : "—";
   const spareCnt = Number(hc.spare_parts_count || 0);
   const alarmCnt = Number(inv.critical_alarms?.total_episodes || 0);
+  const totalBays = Number(fp.total_bays || 4);
+  const activeNodesCnt = Number(fp.configured_stages ?? 0);
+  const missingNodesCnt = Number.isFinite(Number(fp.missing_stages))
+    ? Number(fp.missing_stages)
+    : Math.max(0, totalBays - activeNodesCnt);
+  const hasLostCap = missingNodesCnt > 0 || Number(fp.lost_capacity_kw || 0) > 0;
 
   const heroCards = [
     {
@@ -2372,9 +2379,11 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
       c1: 5, c2: 6,
       label: isPassDecomm ? "RETIRED CAPACITY" : "LOST CAPACITY",
       value: isPassDecomm ? `${fp.decommissioned_capacity_kw || 997.6} kW max` : `${fp.lost_capacity_kw ?? 0} kW max`,
-      sub: isPassDecomm ? `Since ${fp.decommissioned_since || "2026-08-07"}` : ((fp.missing_stages || 0) > 0 ? `${fp.missing_stages} missing node(s)` : "Full 4-node capacity"),
-      bg: (fp.missing_stages || 0) > 0 ? "FFFFF7ED" : "FFF0FDF4",
-      fg: (fp.missing_stages || 0) > 0 ? "FFC2410C" : "FF15803D",
+      sub: isPassDecomm
+        ? `Since ${fp.decommissioned_since || "2026-08-07"}`
+        : (missingNodesCnt > 0 ? `${missingNodesCnt} missing ${missingNodesCnt === 1 ? "node" : "nodes"}` : "Full 4-node capacity"),
+      bg: hasLostCap ? "FFFFF7ED" : "FFF0FDF4",
+      fg: hasLostCap ? "FFC2410C" : "FF15803D",
     },
     {
       c1: 7, c2: 7,
@@ -2995,7 +3004,14 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     curRow++;
   }
 
-  _applyPrintSetup(wsSum);
+  wsSum.pageSetup = {
+    paperSize: 9, // A4
+    orientation: "portrait",
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 1,
+    margins: { left: 0.3, right: 0.3, top: 0.35, bottom: 0.35, header: 0.15, footer: 0.15 },
+  };
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Sheet 2: Trend History (Chronological Ascending — Live Data for Chart 1)

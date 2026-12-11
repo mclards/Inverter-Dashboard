@@ -1924,7 +1924,7 @@ function computeInverterHealth(inputs = {}) {
           return {
             ...item,
             nodes: [...item.nodes].sort((a, b) => a - b),
-            days_since: rec.days_since,
+            days_since: rec.ageDays,
             recency_band: item.live_active ? "active" : rec.band,
           };
         })

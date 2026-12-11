@@ -20512,6 +20512,7 @@ body.mode-transition-active {
   border: 1px solid var(--red);
 }
 
+#page-igbt-health .igbt-detail-value.score-value .tier-badge.offline,
 #page-igbt-health .igbt-detail-value.score-value .tier-badge.decommissioned {
   background: color-mix(in srgb, #64748b 22%, transparent);
   color: #cbd5e1;
@@ -20525,11 +20526,11 @@ body.mode-transition-active {
   margin-top: 8px;
   padding: 8px 10px;
   border-radius: 6px;
-  background: color-mix(in srgb, #475569 24%, transparent);
-  border: 1px solid color-mix(in srgb, #94a3b8 38%, transparent);
+  background: color-mix(in srgb, #7f1d1d 22%, transparent);
+  border: 1px solid color-mix(in srgb, #f87171 42%, transparent);
   color: var(--text2);
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 .ihp-decomm-banner .mdi {
   color: #f87171;
@@ -20713,6 +20714,33 @@ body.mode-transition-active {
 
 #page-igbt-health .event-list {
   display: flex;
+  flex-direction: column;
+  gap: 4px;
+  /* Breathing room from the last .igbt-detail-row inside the same section. */
+  margin-top: 8px;
+}
+
+#page-igbt-health .event-item {
+  padding: 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--surface2) 80%, transparent);
+  border: 1px solid rgba(74, 34, 48, 0.3);
+  font-size: 10px;
+  color: var(--text2);
+}
+
+#page-igbt-health .event-item-time {
+  font-family: var(--font-mono, ui-monospace, Consolas, Menlo, monospace);
+  font-size: 9px;
+  color: var(--text3);
+  margin-bottom: 2px;
+}
+
+#page-igbt-health .event-item-name {
+  color: var(--text);
+  font-weight: var(--fw-semibold, 600);
+}
+
 /* Responsive: hide detail panel on smaller screens */
 @media (max-width: 1400px) {
   #page-igbt-health .igbt-detail-panel {
@@ -21936,10 +21964,11 @@ body.mode-transition-active {
   color: var(--red, #ef4444);
   border-color: color-mix(in srgb, var(--red, #ef4444) 45%, transparent);
 }
+.inv-card-health-pill.tier-offline,
 .inv-card-health-pill.tier-decommissioned {
-  background: color-mix(in srgb, #64748b 22%, transparent);
-  color: #cbd5e1;
-  border-color: color-mix(in srgb, #94a3b8 45%, transparent);
+  background: color-mix(in srgb, #ef4444 14%, transparent);
+  color: #fca5a5;
+  border-color: color-mix(in srgb, #f87171 42%, transparent);
 }
 .inv-card-health-pill:hover { filter: brightness(1.15); }
 .igbt-inverter-group.hidden { display: none !important; }

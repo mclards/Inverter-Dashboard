@@ -869,17 +869,17 @@ async function run() {
       svc.deleteMaintenanceLog(db, entry.id);
     });
 
-    await test("Fleet XLSX marks Decommissioned INV 19 cleanly across Fleet Overview, Health Summary & PMS History (2026-Q4 = 100% active)", async () => {
+    await test("Fleet XLSX marks Out-of-Service INV 19 cleanly across Fleet Overview, Health Summary & PMS History (2026-Q4 = 100% operating)", async () => {
       const postFireNow = Date.UTC(2026, 11, 11, 4, 0, 0);
       const mockFleet = {
         generated_at_ms: postFireNow,
         window_label: "All History",
         history_coverage: { earliest_date: "2025-02-15", archive_shard_count: 1 },
         summary: {
-          total_inverters: 2, active_inverters: 1,
-          urgent_count: 0, degraded_count: 0, watch_count: 0, healthy_count: 1, offline_count: 0, decommissioned_count: 1,
+          total_inverters: 2, active_inverters: 2,
+          urgent_count: 0, degraded_count: 0, watch_count: 0, healthy_count: 1, offline_count: 1, decommissioned_count: 0,
           fleet_avg_health_pct: 95.0,
-          total_active_stages: 4, total_bays: 4, lost_capacity_kw: 0, decommissioned_capacity_kw: 997.6, legacy_commboard_count: 0,
+          total_active_stages: 4, total_bays: 8, lost_capacity_kw: 997.6, decommissioned_capacity_kw: 0, legacy_commboard_count: 0,
         },
         inverters: [
           {
@@ -890,17 +890,17 @@ async function run() {
             critical_alarms: { total_episodes: 0 },
             top_findings: [],
             recommended_actions: [],
-            future_proofing: { is_decommissioned: false, configured_stages: 4, total_bays: 4, lost_capacity_kw: 0, decommissioned_capacity_kw: 0, is_legacy_commboard: false },
+            future_proofing: { is_out_of_service: false, is_decommissioned: false, configured_stages: 4, total_bays: 4, lost_capacity_kw: 0, is_legacy_commboard: false },
           },
           {
-            inverter: 19, ip: "192.168.1.149", tier: "decommissioned", tier_label: "Decommissioned", health_pct: null, risk_score: null,
+            inverter: 19, ip: "192.168.1.149", tier: "offline", tier_label: "Out of Service", health_pct: 0, risk_score: 100,
             trend: { direction: "stable", delta_7d: null },
-            pillars: { igbt: { health_pct: null, tier: "decommissioned" }, ac_switchgear: { health_pct: null, tier: "decommissioned" }, cooling: { health_pct: null, tier: "decommissioned" } },
-            nodes: [1, 2, 3, 4].map((s) => ({ slave: s, configured: false, tier: "decommissioned", health_pct: null })),
+            pillars: { igbt: { health_pct: null, tier: "offline" }, ac_switchgear: { health_pct: null, tier: "offline" }, cooling: { health_pct: null, tier: "offline" } },
+            nodes: [1, 2, 3, 4].map((s) => ({ slave: s, configured: false, tier: "offline", health_pct: null })),
             critical_alarms: { total_episodes: 0 },
-            top_findings: [{ severity: "info", text: "Decommissioned since 2026-08-07 — fire incident (excluded from active fleet & PMS)" }],
-            recommended_actions: [{ severity: "info", action: "Decommissioned (fire incident) — electrically isolated; no restoration or PMS required." }],
-            future_proofing: { is_decommissioned: true, decommissioned_since: "2026-08-07", decommissioned_reason: "Fire incident", configured_stages: 0, total_bays: 0, lost_capacity_kw: 0, decommissioned_capacity_kw: 997.6, is_legacy_commboard: false },
+            top_findings: [{ severity: "urgent", text: "Out of service since 2026-08-07 (fire incident) — not yet decommissioned" }],
+            recommended_actions: [{ severity: "urgent", action: "Replace inverter unit (or complete formal decommissioning) — fire-damaged & non-operating since 2026-08-07; do not re-energize." }],
+            future_proofing: { is_out_of_service: true, out_of_service_since: "2026-08-07", out_of_service_reason: "Fire incident", is_decommissioned: false, configured_stages: 0, total_bays: 4, lost_capacity_kw: 997.6, is_legacy_commboard: false },
           },
         ],
         export_events: {
@@ -908,9 +908,9 @@ async function run() {
             dates: ["2026-08-06", "2026-08-07", "2026-12-11"],
             cells: {
               1: { "2026-08-06": { tier: "healthy", health_pct: 96 }, "2026-08-07": { tier: "healthy", health_pct: 95 }, "2026-12-11": { tier: "healthy", health_pct: 95 } },
-              19: { "2026-08-06": { tier: "healthy", health_pct: 92 }, "2026-08-07": { tier: "decommissioned", health_pct: null }, "2026-12-11": { tier: "decommissioned", health_pct: null } },
+              19: { "2026-08-06": { tier: "healthy", health_pct: 92 }, "2026-08-07": { tier: "offline", health_pct: 0 }, "2026-12-11": { tier: "offline", health_pct: 0 } },
             },
-            rank_by_inv: { 1: 1, 19: null },
+            rank_by_inv: { 1: 1, 19: 2 },
           },
           pms_matrix: {
             rows: [
@@ -918,7 +918,7 @@ async function run() {
               { period: "2026-Q4", datesByInv: { 1: "2026-11-12" } },
             ],
           },
-          cms_matrix: { dates: ["2026-08-07"], cells: { "2026-08-07": { 19: "- Decommissioned — Fire Incident" } } },
+          cms_matrix: { dates: ["2026-08-07"], cells: { "2026-08-07": { 19: "- Fire Incident — Out of Service (Pending Replacement / Decommissioning)" } } },
           alarms_daily: { dates: [], cells: {}, total_by_inv: { 1: 0, 19: 0 }, critical_by_inv: { 1: 0, 19: 0 }, rank_by_inv: { 1: 1, 19: 2 } },
           downtime_daily: { dates: [], cells: {}, total_min_by_inv: { 1: 0, 19: 0 }, rank_by_inv: { 1: 1, 19: 2 } },
         },
@@ -930,24 +930,25 @@ async function run() {
 
       const wsUi = wb.getWorksheet("Fleet Overview");
       assert.strictEqual(wsUi.getCell(12, 2).value, "INV 19");
-      assert.strictEqual(wsUi.getCell(12, 5).value, "Decommissioned");
-      assert.strictEqual(wsUi.getCell(12, 6).value, "DECOMM");
-      assert.strictEqual(wsUi.getCell(12, 8).value, "DECOMM");
-      assert.strictEqual(val(wsUi.getCell(5, 11)), 95, "FLEET AVG must exclude DECOMM");
+      assert.strictEqual(wsUi.getCell(12, 5).value, "Out of Service");
+      assert.strictEqual(wsUi.getCell(12, 6).value, "OFF");
+      assert.strictEqual(wsUi.getCell(12, 8).value, "0/4");
+      assert.strictEqual(val(wsUi.getCell(5, 9)), 1, "OFFLINE KPI card must count Out of Service");
+      assert.strictEqual(val(wsUi.getCell(5, 11)), 95, "FLEET AVG must exclude OFF");
 
       const wsHs = wb.getWorksheet("Health Summary");
-      assert.strictEqual(wsHs.getCell(6, 3).value, "—", "Decommissioned INV 19 must be unranked (—)");
-      assert.strictEqual(val(wsHs.getCell(7, 3)), "DECOMM", "Latest Health for INV 19 must be DECOMM");
-      assert.strictEqual(wsHs.getCell(11, 3).value, "DECOMM", "2026-12-11 must be DECOMM");
-      assert.strictEqual(wsHs.getCell(12, 3).value, "DECOMM", "2026-08-07 must be DECOMM");
+      assert.strictEqual(val(wsHs.getCell(7, 3)), "OFF", "Latest Health for INV 19 must be OFF");
+      assert.strictEqual(val(wsHs.getCell(8, 3)), "Out of Service", "Status Tier for INV 19 must be Out of Service");
+      assert.strictEqual(wsHs.getCell(11, 3).value, "OFF", "2026-12-11 must be OFF");
+      assert.strictEqual(wsHs.getCell(12, 3).value, "OFF", "2026-08-07 must be OFF");
       assert.strictEqual(wsHs.getCell(13, 3).value, 92, "Pre-fire 2026-08-06 health must remain preserved");
 
       const wsPms = wb.getWorksheet("PMS History");
       // Row 9 = 2026-Q4 (newest at top), Row 10 = 2026-Q3
       assert.strictEqual(wsPms.getCell(9, 1).value, "2026-Q4");
-      assert.strictEqual(wsPms.getCell(9, 3).value, "DECOMM", "2026-Q4 cell for INV 19 must be DECOMM");
-      assert.strictEqual(val(wsPms.getCell(9, 4)), 1, "2026-Q4 Fleet % must be 100% (1/1 active)");
-      assert.strictEqual(val(wsPms.getCell(6, 3)), 1, "Total PMS for INV 19 must count only 2026-Q3 (1), NOT DECOMM");
+      assert.strictEqual(wsPms.getCell(9, 3).value, "N/A (OOS)", "2026-Q4 cell for INV 19 must be N/A (OOS)");
+      assert.strictEqual(val(wsPms.getCell(9, 4)), 1, "2026-Q4 Fleet % must be 100% (1/1 operating)");
+      assert.strictEqual(val(wsPms.getCell(6, 3)), 1, "Total PMS for INV 19 must count only 2026-Q3 (1), NOT N/A (OOS)");
       assert.ok(String(wsPms.getCell(6, 3).value?.formula || "").includes('"20*"'), "Total PMS formula must match YYYY-MM-DD dates only");
     });
   } finally {

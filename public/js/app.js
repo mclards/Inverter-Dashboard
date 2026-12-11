@@ -29815,23 +29815,41 @@ async function loadAndRenderInverterHealthPage() {
   }
 }
 
-const _DEFAULT_DECOMMISSIONED_INVERTERS = {
-  19: { since_date: "2026-08-07", reason: "Fire incident", label: "Decommissioned (Fire Incident)" },
+const _DEFAULT_OUT_OF_SERVICE_INVERTERS = {
+  19: {
+    since_date: "2026-08-07",
+    reason: "Fire incident",
+    last_log: "2026-08-07 12:10 PHT: 0x0200/0x1243/0x1103 DC+AC Prot & N1 Blown DC Fuse (motparo 20)",
+    pending_decommission: true,
+  },
 };
 
 function _getDecommissionedInvInfo(invNum) {
   const n = Number(invNum);
   const fromFleet = _invHealthFleetCache?.inverters?.find((x) => Number(x.inverter) === n);
   if (fromFleet) {
+    if (fromFleet.future_proofing?.is_out_of_service) {
+      return {
+        since_date: fromFleet.future_proofing?.out_of_service_since || "2026-08-07",
+        reason: fromFleet.future_proofing?.out_of_service_reason || "Fire incident",
+        last_log: fromFleet.future_proofing?.out_of_service_last_log || "",
+        is_decommissioned: false,
+        tag: "OOS",
+      };
+    }
     if (fromFleet.tier === "decommissioned" || fromFleet.future_proofing?.is_decommissioned) {
       return {
         since_date: fromFleet.future_proofing?.decommissioned_since || "2026-08-07",
         reason: fromFleet.future_proofing?.decommissioned_reason || "Fire incident",
+        is_decommissioned: true,
+        tag: "DECOMM",
       };
     }
     return null;
   }
-  return _invHealthFleetCache?.decommissioned_inverters?.[n] || _DEFAULT_DECOMMISSIONED_INVERTERS[n] || null;
+  const oos = _invHealthFleetCache?.out_of_service_inverters?.[n] || _DEFAULT_OUT_OF_SERVICE_INVERTERS[n];
+  if (oos) return { ...oos, is_decommissioned: false, tag: "OOS" };
+  return null;
 }
 
 function _isPmsPeriodAfterDecomm(year, period, sinceDate) {
@@ -30111,9 +30129,13 @@ async function renderInverterHealthPassport(invNum) {
     }).join("");
 
     const isPassDecomm = inv.tier === "decommissioned" || Boolean(inv.future_proofing?.is_decommissioned);
+    const isPassOos = Boolean(inv.future_proofing?.is_out_of_service);
     const stageRowsHtml = (inv.nodes || []).map((st) => {
       if (isPassDecomm || st.tier === "decommissioned") {
         return `<tr style="opacity:0.55"><td>N${st.slave}</td><td colspan="6" style="text-align:center">Decommissioned (${escapeHtmlForPe(inv.future_proofing?.decommissioned_reason || "Retired")})</td></tr>`;
+      }
+      if (isPassOos) {
+        return `<tr style="opacity:0.55"><td>N${st.slave}</td><td colspan="6" style="text-align:center">Out of Service (${escapeHtmlForPe(inv.future_proofing?.out_of_service_reason || "Incident")} — Pending Replacement)</td></tr>`;
       }
       if (!st.configured) {
         return `<tr style="opacity:0.5"><td>N${st.slave}</td><td colspan="6" style="text-align:center">Disabled / Empty Node</td></tr>`;
@@ -30217,13 +30239,18 @@ async function renderInverterHealthPassport(invNum) {
            <span class="mdi mdi-fire-alert"></span>
            <span><b>Decommissioned since ${escapeHtmlForPe(inv.future_proofing?.decommissioned_since || "2026-08-07")}</b> — ${escapeHtmlForPe(inv.future_proofing?.decommissioned_reason || "Fire incident")}. Electrically isolated and excluded from active fleet capacity &amp; ongoing PMS. Historical records preserved below.</span>
          </div>`
-      : "";
+      : (isPassOos
+          ? `<div class="ihp-decomm-banner">
+               <span class="mdi mdi-fire-alert"></span>
+               <span><b>Out of Service since ${escapeHtmlForPe(inv.future_proofing?.out_of_service_since || "2026-08-07")} (${escapeHtmlForPe(inv.future_proofing?.out_of_service_reason || "Fire incident")}) — Not Yet Decommissioned.</b> Last log: ${escapeHtmlForPe(inv.future_proofing?.out_of_service_last_log || "2026-08-07 12:10 PHT")}. Non-operating &amp; isolated — recommended for <b>full inverter unit replacement</b> or formal decommissioning.</span>
+             </div>`
+          : "");
     if (bodyEl) {
       bodyEl.innerHTML = `
         <div class="igbt-detail-section igbt-detail-score">
           <div class="igbt-detail-row score-row">
             <div class="igbt-detail-value score-value">
-              ${isPassDecomm ? "DECOMM" : (inv.health_pct != null ? inv.health_pct.toFixed(1) + "%" : "—")}
+              ${isPassDecomm ? "DECOMM" : (isPassOos ? "OFF" : (inv.health_pct != null ? inv.health_pct.toFixed(1) + "%" : "—"))}
               <span class="tier-badge ${inv.tier}">${escapeHtmlForPe(inv.tier_label || inv.tier)}</span>
             </div>
           </div>
@@ -31076,8 +31103,14 @@ function renderPmsWorkspace() {
           <tbody>
             ${invList.map((n) => {
               const dec = _getDecommissionedInvInfo(n);
+              const tagLbl = dec?.tag || "OOS";
+              const tagTip = dec
+                ? (dec.is_decommissioned
+                    ? `Decommissioned since ${dec.since_date} (${dec.reason})`
+                    : `Out of service since ${dec.since_date} (${dec.reason}) — non-operating, pending replacement/decommissioning`)
+                : "";
               const invTagHtml = dec
-                ? `<b>INV ${String(n).padStart(2, "0")}</b> <span class="pmscms-decomm-tag" title="Decommissioned since ${escapeHtmlForPe(dec.since_date)} (${escapeHtmlForPe(dec.reason)})">DECOMM</span>`
+                ? `<b>INV ${String(n).padStart(2, "0")}</b> <span class="pmscms-decomm-tag" title="${escapeHtmlForPe(tagTip)}">${tagLbl}</span>`
                 : `<b>INV ${String(n).padStart(2, "0")}</b>`;
               return `
               <tr class="${dec ? "pmscms-row-decomm" : ""}">
@@ -31089,7 +31122,8 @@ function renderPmsWorkspace() {
                     return `<td class="pmscms-matrix-cell done" data-pms-edit-id="${rec.id}" title="Click to view / edit ${st.matrixYear}-${p} PMS"><span class="pmscms-matrix-date-pill">${ds}</span></td>`;
                   }
                   if (dec && _isPmsPeriodAfterDecomm(st.matrixYear, p, dec.since_date)) {
-                    return `<td class="pmscms-matrix-cell decomm" title="INV ${String(n).padStart(2, "0")} decommissioned since ${escapeHtmlForPe(dec.since_date)} (${escapeHtmlForPe(dec.reason)}) — no PMS required">DECOMM</td>`;
+                    const cellTxt = dec.is_decommissioned ? "DECOMM" : "N/A";
+                    return `<td class="pmscms-matrix-cell decomm" title="${escapeHtmlForPe(tagTip)} — no PMS while non-operating">${cellTxt}</td>`;
                   }
                   return `<td class="pmscms-matrix-cell empty" data-pms-add-inv="${n}" data-pms-add-period="${p}" title="Click to log ${st.matrixYear}-${p} PMS for INV ${String(n).padStart(2, "0")}">+</td>`;
                 }).join("")}
@@ -31176,7 +31210,10 @@ function renderPmsWorkspace() {
         <div class="pmscms-inv-chips" id="pmsInvChips">
           ${invList.map((n) => {
             const dec = _getDecommissionedInvInfo(n);
-            return `<button type="button" class="pmscms-inv-chip ${st.selectedInvs.has(n) ? "selected" : ""} ${dec ? "is-decomm" : ""}" data-inv="${n}" title="${dec ? `INV ${String(n).padStart(2, "0")} — Decommissioned (${escapeHtmlForPe(dec.reason)}, ${escapeHtmlForPe(dec.since_date)})` : `INV ${String(n).padStart(2, "0")}`}">#${n}</button>`;
+            const tip = dec
+              ? `INV ${String(n).padStart(2, "0")} — ${dec.is_decommissioned ? "Decommissioned" : "Out of Service"} (${escapeHtmlForPe(dec.reason)}, ${escapeHtmlForPe(dec.since_date)})`
+              : `INV ${String(n).padStart(2, "0")}`;
+            return `<button type="button" class="pmscms-inv-chip ${st.selectedInvs.has(n) ? "selected" : ""} ${dec ? "is-decomm" : ""}" data-inv="${n}" title="${tip}">#${n}</button>`;
           }).join("")}
         </div>
         <div class="pmscms-form-grid">
@@ -31575,7 +31612,8 @@ function renderCmsWorkspace() {
             <select id="cmsInputInv" class="sel">
               ${invList.map((n) => {
                 const dec = _getDecommissionedInvInfo(n);
-                return `<option value="${n}" ${ed && Number(ed.inverter) === n ? "selected" : ""}>INV ${String(n).padStart(2, "0")}${dec ? " (Decomm)" : ""}</option>`;
+                const sfx = dec ? (dec.is_decommissioned ? " (Decomm)" : " (Out of Service)") : "";
+                return `<option value="${n}" ${ed && Number(ed.inverter) === n ? "selected" : ""}>INV ${String(n).padStart(2, "0")}${sfx}</option>`;
               }).join("")}
             </select>
           </div>
@@ -31672,7 +31710,8 @@ function renderCmsWorkspace() {
             <option value="all">All Inverters</option>
             ${invList.map((n) => {
               const dec = _getDecommissionedInvInfo(n);
-              return `<option value="${n}" ${String(st.filterInv) === String(n) ? "selected" : ""}>INV ${String(n).padStart(2, "0")}${dec ? " (Decomm)" : ""}</option>`;
+              const sfx = dec ? (dec.is_decommissioned ? " (Decomm)" : " (Out of Service)") : "";
+              return `<option value="${n}" ${String(st.filterInv) === String(n) ? "selected" : ""}>INV ${String(n).padStart(2, "0")}${sfx}</option>`;
             }).join("")}
           </select>
           <input id="cmsSearchInp" class="inp" type="search" value="${escapeHtmlForPe(st.search)}" placeholder="Search CMS / part..." />
@@ -31886,7 +31925,8 @@ function applyInverterCardHealthBadges(inverters) {
     if (!badgesWrap) continue;
 
     let pill = badgesWrap.querySelector(".inv-card-health-pill");
-    if (tier === "watch" || tier === "aging" || tier === "eol" || tier === "decommissioned") {
+    const isCardOos = Boolean(inv.future_proofing?.is_out_of_service);
+    if (tier === "watch" || tier === "aging" || tier === "eol" || tier === "decommissioned" || isCardOos) {
       if (!pill) {
         pill = document.createElement("span");
         pill.className = "inv-card-health-pill";
@@ -31903,6 +31943,10 @@ function applyInverterCardHealthBadges(inverters) {
       if (tier === "decommissioned") {
         pill.textContent = "Decomm.";
         const topReason = inv.top_findings?.[0]?.text || "Decommissioned — click to open Passport";
+        pill.title = `Inverter ${inv.inverter}: ${topReason}`;
+      } else if (isCardOos) {
+        pill.textContent = "Out of Service";
+        const topReason = inv.top_findings?.[0]?.text || "Out of service — click to open Passport";
         pill.title = `Inverter ${inv.inverter}: ${topReason}`;
       } else {
         const pctStr = inv.health_pct != null ? ` ${Math.round(inv.health_pct)}%` : "";

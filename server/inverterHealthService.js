@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "4h"; // v4h: Decommissioned asset status (INV 19 fire incident 2026-08-07) + active-fleet capacity & PMS denominator
+const HEALTH_MODEL_VERSION = "4i"; // v4i: INV 19 Out of Service (fire incident 2026-08-07, pending replacement/decommissioning) + pre-fire history retention
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000; // inverter_5min_param updates every 5 min
 const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;     // 2-min TTL for live fleet assessments
 
@@ -1124,7 +1124,8 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     plant_generating_now: plantGeneratingNow,
     history_coverage: historyCoverage,
     effective_window_days: effectiveWindowDays,
-    decommissioned_inverters: inverterHealth.DECOMMISSIONED_INVERTERS,
+    out_of_service_inverters: inverterHealth.OUT_OF_SERVICE_INVERTERS,
+    decommissioned_inverters: {},
     inverters,
     summary: {
       total_inverters: inverters.length,
@@ -1591,7 +1592,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     for (const entry of inventory) {
       const inv = entry.inverter;
       const cfgStages = entry.configured_slaves.length;
-      const decommRec = cfgStages === 0 ? inverterHealth.getDecommissionedInfo(inv, entry.configured_slaves) : null;
+      const oosRec = cfgStages === 0 ? inverterHealth.getOutOfServiceInfo(inv, entry.configured_slaves) : null;
       const invCells = {};
       let lastSnap = null;
       for (const dStr of sortedDates) {
@@ -1603,8 +1604,8 @@ function computeFleetInverterHealth(ctx, opts = {}) {
             continue;
           }
         }
-        if (decommRec && dStr >= decommRec.since_date) {
-          invCells[dStr] = { tier: "decommissioned", health_pct: null };
+        if (oosRec && dStr >= oosRec.since_date) {
+          invCells[dStr] = { tier: "offline", health_pct: 0 };
           continue;
         }
         const snap = snapByInvDate.get(key);
@@ -2070,8 +2071,8 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
       // Preserve pre-incident historical health in backfill for decommissioned inverters
       // on dates strictly prior to decommissioning when daily_report confirms active nodes.
       if (configuredSlaves.length === 0) {
-        const decommMeta = inverterHealth.DECOMMISSIONED_INVERTERS[inv];
-        if (decommMeta && dateStr < decommMeta.since_date && reportsByInvDate.has(`${inv}|${dateStr}`)) {
+        const oosMeta = inverterHealth.OUT_OF_SERVICE_INVERTERS[inv];
+        if (oosMeta && dateStr < oosMeta.since_date && reportsByInvDate.has(`${inv}|${dateStr}`)) {
           configuredSlaves = [1, 2, 3, 4];
         }
       }
@@ -2162,7 +2163,10 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
     }
   }
 
-  if (batchRows.length > 0) runTx(batchRows);
+  if (batchRows.length > 0) {
+    runTx(batchRows);
+    invalidateInverterHealthCache(db);
+  }
   return { days_backfilled: datesToCompute.length, rows_inserted: rowsInserted };
 }
 
@@ -2282,6 +2286,19 @@ function seedHistoricalMaintenanceData(db, opts = {}) {
        WHERE source_key IN ('pb-new:inv10:n1', 'pb-new:inv9:n3', 'pb-new:inv14:n3', 'pb-new:inv14:n4')
          AND (reset_baseline = 0 OR subsystem != 'all')
     `).run();
+    // Sync INV 19 fire-incident note if previously seeded as DECOMM-FIRE (not yet formally decommissioned)
+    const inv19Seed = records.find((r) => r.source_key === "decomm:inv19:fire");
+    if (inv19Seed) {
+      db.prepare(`
+        UPDATE inverter_maintenance_log
+           SET part_code = ?, action_type = ?, notes = ?
+         WHERE source_key = 'decomm:inv19:fire' AND part_code = 'DECOMM-FIRE'
+      `).run(
+        String(inv19Seed.part_code || "INCIDENT-FIRE"),
+        String(inv19Seed.action_type || ""),
+        String(inv19Seed.notes || ""),
+      );
+    }
   } catch (_) {}
   return { ok: true, inserted, skipped, total: records.length };
 }

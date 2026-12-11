@@ -193,15 +193,23 @@ const MODERN_LINUX_COMMBOARD_INVERTERS = Object.freeze(
   new Set([2, 8, 9, 10, 11, 13, 14, 16, 17, 18, 24, 25, 26]),
 );
 
-// Permanently decommissioned plant assets (preserved in 27-inverter inventory with
-// empty `units: []` per topology contract, excluded from active fleet capacity & PMS).
-const DECOMMISSIONED_INVERTERS = Object.freeze({
+// Non-operating / incident-isolated plant assets (preserved in 27-inverter inventory
+// with empty `units: []` per topology contract). Inverter 19 is NOT yet formally
+// decommissioned — it suffered a fire incident on 2026-08-07 (last telemetry 12:09 PHT,
+// final alarms 0x0200/0x1203/0x1243/0x1103 + N1 MOTIVO_PARO_FUS_DC at 12:05:35 PHT)
+// and is out of service pending full inverter replacement or formal decommissioning.
+const OUT_OF_SERVICE_INVERTERS = Object.freeze({
   19: Object.freeze({
     since_date: "2026-08-07",
+    last_log_time: "2026-08-07 12:10 PHT",
+    last_log_summary: "0x0200/0x1243/0x1103 DC+AC Prot & N1 Blown DC Fuse (motparo 20)",
     reason: "Fire incident",
-    label: "Decommissioned (Fire Incident)",
+    status_label: "Out of Service",
+    pending_decommission: true,
+    recommended_action: "Replace inverter unit (or complete formal decommissioning) — fire-damaged & non-operating since 2026-08-07; do not re-energize.",
   }),
 });
+const DECOMMISSIONED_INVERTERS = OUT_OF_SERVICE_INVERTERS;
 
 const TOTAL_STAGE_BAYS_PER_INVERTER = 4;
 const DEFAULT_RATED_KW_PER_NODE = 249.41; // Ingeteam DIGOS Maximum Power (249,410 W Pmax clipping ceiling)
@@ -326,11 +334,11 @@ function commboardGenerationForInverter(inv) {
   return { gen: "unknown", label: "Unknown", is_legacy: false };
 }
 
-function getDecommissionedInfo(inv, configuredSlaves = [], asOfMs = null) {
-  const rec = DECOMMISSIONED_INVERTERS[Number(inv)];
+function getOutOfServiceInfo(inv, configuredSlaves = [], asOfMs = null) {
+  const rec = OUT_OF_SERVICE_INVERTERS[Number(inv)];
   if (!rec) return null;
-  // Only classify as decommissioned when zero active nodes are configured
-  // (re-enabling nodes in ipconfig.json or synthetic tests resumes normal scoring).
+  // Only classify as out-of-service when zero active nodes are configured
+  // (re-enabling/replacing nodes in ipconfig.json or synthetic tests resumes normal scoring).
   if (Array.isArray(configuredSlaves) && configuredSlaves.length > 0) return null;
   if (asOfMs != null && Number.isFinite(Number(asOfMs))) {
     const d = new Date(Number(asOfMs) + MANILA_OFFSET_MS);
@@ -341,6 +349,7 @@ function getDecommissionedInfo(inv, configuredSlaves = [], asOfMs = null) {
   }
   return rec;
 }
+const getDecommissionedInfo = getOutOfServiceInfo;
 
 // ─── 1. Comprehensive Critical Alarm Classifier ──────────────────────────────
 
@@ -1060,8 +1069,8 @@ function computeInverterHealth(inputs = {}) {
   const plantGeneratingNow = Boolean(inputs.plant_generating_now);
   const ratedKw = Number(inputs.rated_kw_per_node) > 0 ? Number(inputs.rated_kw_per_node) : DEFAULT_RATED_KW_PER_NODE;
   const now = Number.isFinite(Number(inputs.now)) ? Number(inputs.now) : Date.now();
-  const decommInfo = getDecommissionedInfo(inv, configuredSlaves, now);
-  const isDecommissioned = Boolean(decommInfo);
+  const oosInfo = getOutOfServiceInfo(inv, configuredSlaves, now);
+  const isOutOfService = Boolean(oosInfo);
   // Normalize long-horizon windows (>90d, e.g. 180d/365d/All History) to a
   // 90-day-equivalent fault rate so chronic vs occasional inverters stay cleanly
   // separated instead of saturating all inverters at 100.
@@ -1107,7 +1116,7 @@ function computeInverterHealth(inputs = {}) {
         slave,
         configured: false,
         online: false,
-        tier: isDecommissioned ? "decommissioned" : "offline",
+        tier: "offline",
         health_pct: null,
         risk_score: null,
         igbt_risk: null,
@@ -1127,8 +1136,8 @@ function computeInverterHealth(inputs = {}) {
         cycle_rate_per_day: null,
         critical_alarm_episodes: 0,
         live_critical_mask: 0,
-        top_issue: isDecommissioned
-          ? `Decommissioned (${decommInfo.reason.toLowerCase()})`
+        top_issue: isOutOfService
+          ? `Out of service (${oosInfo.reason.toLowerCase()} — pending replacement)`
           : "Node disabled / empty",
       });
       continue;
@@ -1581,7 +1590,7 @@ function computeInverterHealth(inputs = {}) {
   const cmdFailRatePct = control.command_fail_rate_pct != null ? Number(control.command_fail_rate_pct) : null;
   const cmdTotal = Number(control.command_total_count || 0);
 
-  if (commMeta.is_legacy && !isDecommissioned) {
+  if (commMeta.is_legacy && !isOutOfService) {
     diagnosticNotes.push(_finding(
       "info", "control_comms", 0,
       "Legacy 2014 Boa/RTOS commboard (RS-485/.S flashing only — future-proofing note)",
@@ -1632,14 +1641,11 @@ function computeInverterHealth(inputs = {}) {
 
   // ── Pillar 4: Capacity & Node Redundancy (4 physical nodes — weighted heavily when incomplete) ──
   const configuredCount = configuredSlaves.length;
-  const totalBaysForAsset = isDecommissioned ? 0 : TOTAL_STAGE_BAYS_PER_INVERTER;
-  const decommissionedBays = isDecommissioned ? TOTAL_STAGE_BAYS_PER_INVERTER : 0;
-  const decommissionedCapacityKw = isDecommissioned ? _round1(TOTAL_STAGE_BAYS_PER_INVERTER * ratedKw) : 0;
-  const missingBays = isDecommissioned ? 0 : Math.max(0, TOTAL_STAGE_BAYS_PER_INVERTER - configuredCount);
-  const lostCapacityKw = isDecommissioned ? 0 : _round1(missingBays * ratedKw);
+  const totalBaysForAsset = TOTAL_STAGE_BAYS_PER_INVERTER;
+  const missingBays = Math.max(0, TOTAL_STAGE_BAYS_PER_INVERTER - configuredCount);
+  const lostCapacityKw = _round1(missingBays * ratedKw);
   let capacityPillarRisk = 0;
-  if (isDecommissioned) capacityPillarRisk = null;
-  else if (configuredCount === 0) capacityPillarRisk = 100;
+  if (configuredCount === 0) capacityPillarRisk = 100;
   else if (configuredCount === 1) capacityPillarRisk = 85;
   else if (configuredCount === 2) capacityPillarRisk = 68;
   else if (configuredCount === 3) capacityPillarRisk = 38;
@@ -1647,7 +1653,7 @@ function computeInverterHealth(inputs = {}) {
 
   // Live daytime outage of configured nodes adds urgency
   const liveOfflineConfigured = Math.max(0, configuredCount - onlineStageCount);
-  if (!isDecommissioned && plantGeneratingNow && configuredCount > 0 && liveOfflineConfigured > 0) {
+  if (!isOutOfService && plantGeneratingNow && configuredCount > 0 && liveOfflineConfigured > 0) {
     const liveDropPenalty = (liveOfflineConfigured / configuredCount) * 45;
     capacityPillarRisk = _clamp(Math.max(capacityPillarRisk, capacityPillarRisk + liveDropPenalty * 0.6));
     findings.push(_finding(
@@ -1658,13 +1664,13 @@ function computeInverterHealth(inputs = {}) {
       null,
     ));
   }
-  if (isDecommissioned) {
+  if (isOutOfService) {
     findings.push(_finding(
-      "info",
+      "urgent",
       "capacity_redundancy", 0,
-      `Decommissioned since ${decommInfo.since_date} — ${decommInfo.reason.toLowerCase()} (excluded from active fleet & PMS)`,
-      `Decommissioned (${decommInfo.reason.toLowerCase()}) — electrically isolated; no restoration or PMS required.`,
-      null,
+      `Out of service since ${oosInfo.since_date} (${oosInfo.reason.toLowerCase()} · last log ${oosInfo.last_log_time}: ${oosInfo.last_log_summary}) — not yet decommissioned`,
+      oosInfo.recommended_action,
+      "Complete Inverter Unit (Replacement)",
     ));
   } else if (missingBays > 0) {
     const missingLabel = `${missingBays} missing Power Block node${missingBays > 1 ? "s" : ""}`;
@@ -1680,7 +1686,7 @@ function computeInverterHealth(inputs = {}) {
   }
 
   // ── Live Hardware Critical Alarm Immediate Promotion ──
-  if (!isDecommissioned && liveCriticalMask !== 0) {
+  if (!isOutOfService && liveCriticalMask !== 0) {
     const hasSevereLive = (liveCriticalMask & (0x0100 | 0x0080 | 0x0020 | 0x0800)) !== 0;
     hardVetoFloor = Math.max(hardVetoFloor, hasSevereLive ? 65 : 35);
     findings.push(_finding(
@@ -1693,22 +1699,19 @@ function computeInverterHealth(inputs = {}) {
 
   // ── Pure 4-Pillar Inverter Hardware Composite Score (Worst-Pillar-Dominant + Breadth) ──
   const pillarValues = {
-    igbt: isDecommissioned ? null : _round1(igbtPillarRisk),
-    ac_switchgear: isDecommissioned ? null : _round1(acPillarRisk),
-    cooling: isDecommissioned ? null : _round1(coolPillarRisk),
-    capacity_redundancy: isDecommissioned ? null : _round1(capacityPillarRisk),
+    igbt: isOutOfService ? null : _round1(igbtPillarRisk),
+    ac_switchgear: isOutOfService ? null : _round1(acPillarRisk),
+    cooling: isOutOfService ? null : _round1(coolPillarRisk),
+    capacity_redundancy: _round1(capacityPillarRisk),
   };
 
   // Detect completely silent/unconfigured inverter (don't falsely mark Healthy!)
-  const isSilent = isDecommissioned || configuredCount === 0 || (!anyOnlineStage && totalCriticalAlarms === 0 && lastParamTsMax == null);
+  const isSilent = isOutOfService || configuredCount === 0 || (!anyOnlineStage && totalCriticalAlarms === 0 && lastParamTsMax == null);
 
   let compositeRisk;
   let overallTier;
 
-  if (isDecommissioned) {
-    compositeRisk = null;
-    overallTier = "decommissioned";
-  } else if (configuredCount === 0) {
+  if (configuredCount === 0) {
     compositeRisk = 100;
     overallTier = "offline";
   } else {
@@ -1731,15 +1734,15 @@ function computeInverterHealth(inputs = {}) {
     overallTier = isSilent && compositeRisk < 25 ? "offline" : tierForRisk(compositeRisk);
   }
 
-  const healthPct = isDecommissioned
-    ? null
-    : (overallTier === "offline" && configuredCount === 0 ? 0 : _round1(100 - compositeRisk));
+  const healthPct = overallTier === "offline" && configuredCount === 0
+    ? 0
+    : _round1(100 - compositeRisk);
 
   // Trend velocity vs 7 days ago
   let delta7d = null;
-  let trendDir = isDecommissioned ? "stable" : "new";
-  const prevRisk7d = (!isDecommissioned && trendIn.prev_risk_7d != null) ? Number(trendIn.prev_risk_7d) : null;
-  if (!isDecommissioned && prevRisk7d != null && Number.isFinite(prevRisk7d)) {
+  let trendDir = isOutOfService ? "stable" : "new";
+  const prevRisk7d = (!isOutOfService && trendIn.prev_risk_7d != null) ? Number(trendIn.prev_risk_7d) : null;
+  if (!isOutOfService && prevRisk7d != null && Number.isFinite(prevRisk7d)) {
     delta7d = _round1(compositeRisk - prevRisk7d); // positive = worsening risk
     if (delta7d >= 5) trendDir = "worsening";
     else if (delta7d <= -5) trendDir = "improving";
@@ -1756,12 +1759,13 @@ function computeInverterHealth(inputs = {}) {
   const actionSeen = new Set();
   const recommendedActions = [];
   const sparesSet = new Set();
-  if (isDecommissioned) {
+  if (isOutOfService) {
     recommendedActions.push({
-      severity: "info",
+      severity: "urgent",
       pillar: "capacity_redundancy",
-      action: `Decommissioned (${decommInfo.reason.toLowerCase()}) — electrically isolated; no restoration or PMS required.`,
+      action: oosInfo.recommended_action,
     });
+    sparesSet.add("Complete Inverter Unit (Replacement)");
   } else {
     const actionsSorted = [...findings].sort((a, b) => {
       const aUrg = a.severity === "urgent" ? 1 : 0;
@@ -1786,23 +1790,21 @@ function computeInverterHealth(inputs = {}) {
 
   // Priority rank score strictly tracks compositeRisk (with tiny live-alarm tie-breaker
   // so tiers and Health % order are NEVER scrambled by 7d trend noise).
-  const priorityScore = isDecommissioned
-    ? -1
-    : _round1(compositeRisk + (liveCriticalMask !== 0 ? 0.4 : 0));
+  const priorityScore = _round1(compositeRisk + (liveCriticalMask !== 0 ? 0.4 : 0));
 
   const staleMin = lastParamTsMax != null && now >= lastParamTsMax
     ? Math.floor((now - lastParamTsMax) / 60000)
     : null;
 
   const mkPillar = (key, label, risk, metrics) => {
-    if (isDecommissioned || risk == null) {
+    if (risk == null) {
       return {
         key,
         label,
         risk: null,
         health_pct: null,
-        tier: isDecommissioned ? "decommissioned" : "offline",
-        tier_label: tierLabel(isDecommissioned ? "decommissioned" : "offline"),
+        tier: "offline",
+        tier_label: "Offline",
         findings: findings.filter((f) => f.pillar === key).slice(0, 6),
         metrics,
       };
@@ -1823,9 +1825,9 @@ function computeInverterHealth(inputs = {}) {
     inverter: inv,
     ip,
     health_pct: healthPct,
-    risk_score: isDecommissioned ? null : _round1(compositeRisk),
+    risk_score: _round1(compositeRisk),
     tier: overallTier,
-    tier_label: tierLabel(overallTier),
+    tier_label: isOutOfService ? oosInfo.status_label : tierLabel(overallTier),
     priority_score: priorityScore,
     trend: {
       delta_7d: delta7d,
@@ -1833,15 +1835,15 @@ function computeInverterHealth(inputs = {}) {
       prev_health_pct_7d: prevRisk7d != null ? _round1(100 - prevRisk7d) : null,
     },
     pillars: {
-      igbt: mkPillar("igbt", "Power Nodes (IGBT)", isDecommissioned ? null : igbtPillarRisk, {
+      igbt: mkPillar("igbt", "Power Nodes (IGBT)", isOutOfService ? null : igbtPillarRisk, {
         worst_node_risk: igbtNodeRisks.length ? _round1(Math.max(...igbtNodeRisks)) : null,
         max_imbalance_pct: _round2(Math.max(0, ...stageSummaries.map((s) => s.iac_imbalance_pct || 0))) || null,
       }),
-      ac_switchgear: mkPillar("ac_switchgear", "AC Switchgear (K1/Q4)", isDecommissioned ? null : acPillarRisk, {
+      ac_switchgear: mkPillar("ac_switchgear", "AC Switchgear (K1/Q4)", isOutOfService ? null : acPillarRisk, {
         worst_node_risk: acNodeRisks.length ? _round1(Math.max(...acNodeRisks)) : null,
         max_vac_spread_pct: _round2(Math.max(0, ...stageSummaries.map((s) => s.vac_imbalance_pct || 0))) || null,
       }),
-      cooling: mkPillar("cooling", "Cooling & Thermal", isDecommissioned ? null : coolPillarRisk, {
+      cooling: mkPillar("cooling", "Cooling & Thermal", isOutOfService ? null : coolPillarRisk, {
         worst_peer_temp_delta_c: worstPeerTempDelta,
         thermal_derate_min_14d: totalThermalDerateMin,
         hot_cabinet_nodes: hotCabinetNodes,
@@ -1853,8 +1855,6 @@ function computeInverterHealth(inputs = {}) {
         online_stages: onlineStageCount,
         missing_bays: missingBays,
         lost_capacity_kw: lostCapacityKw,
-        decommissioned_bays: decommissionedBays,
-        decommissioned_capacity_kw: decommissionedCapacityKw,
       }),
     },
     external_diagnostics: {
@@ -1866,7 +1866,7 @@ function computeInverterHealth(inputs = {}) {
       control_comms: {
         commboard_gen: commMeta.gen,
         commboard_label: commMeta.label,
-        is_legacy_commboard: isDecommissioned ? false : commMeta.is_legacy,
+        is_legacy_commboard: isOutOfService ? false : commMeta.is_legacy,
         availability_14d_pct: availPct != null ? _round1(availPct) : null,
         rtc_invalid_nodes: rtcInvalidNodes,
         frozen_counter_nodes: frozenCounterNodes,
@@ -1886,19 +1886,20 @@ function computeInverterHealth(inputs = {}) {
     top_findings: findings.slice(0, 8),
     recommended_actions: recommendedActions.slice(0, 8),
     future_proofing: {
-      is_decommissioned: isDecommissioned,
-      decommissioned_since: decommInfo?.since_date || null,
-      decommissioned_reason: decommInfo?.reason || null,
-      decommissioned_bays: decommissionedBays,
-      decommissioned_capacity_kw: decommissionedCapacityKw,
+      is_out_of_service: isOutOfService,
+      out_of_service_since: oosInfo?.since_date || null,
+      out_of_service_reason: oosInfo?.reason || null,
+      out_of_service_last_log: oosInfo ? `${oosInfo.last_log_time}: ${oosInfo.last_log_summary}` : null,
+      pending_decommission: Boolean(oosInfo?.pending_decommission),
+      is_decommissioned: false,
       commboard_gen: commMeta.gen,
       commboard_label: commMeta.label,
-      is_legacy_commboard: isDecommissioned ? false : commMeta.is_legacy,
+      is_legacy_commboard: isOutOfService ? false : commMeta.is_legacy,
       configured_stages: configuredCount,
       total_bays: totalBaysForAsset,
       online_stages: onlineStageCount,
       lost_capacity_kw: lostCapacityKw,
-      at_risk_capacity_kw: isDecommissioned ? 0 : _round1(atRiskCapacityKw),
+      at_risk_capacity_kw: isOutOfService ? 0 : _round1(atRiskCapacityKw),
       spares_suggested: [...sparesSet],
     },
     data_quality: {
@@ -1929,6 +1930,7 @@ module.exports = {
   ALL_CRITICAL_STOP_MOTIVES,
   LEGACY_BOA_COMMBOARD_INVERTERS,
   MODERN_LINUX_COMMBOARD_INVERTERS,
+  OUT_OF_SERVICE_INVERTERS,
   DECOMMISSIONED_INVERTERS,
   HARDWARE_PILLAR_KEYS,
   PILLAR_WEIGHTS,
@@ -1952,6 +1954,7 @@ module.exports = {
   computeFleetPeerMetrics,
   computeInverterHealth,
   commboardGenerationForInverter,
+  getOutOfServiceInfo,
   getDecommissionedInfo,
   tierForRisk,
   tierLabel,

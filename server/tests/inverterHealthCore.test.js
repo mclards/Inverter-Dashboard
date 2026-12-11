@@ -594,35 +594,35 @@ test("Completely silent or 0-stage inverter reports Offline, never Healthy", () 
   assert.strictEqual(silent.data_quality.is_silent, true);
 });
 
-test("Decommissioned Inverter 19 (fire incident since 2026-08-07) classifies cleanly and excludes active capacity/replenishment", () => {
+test("Out-of-service Inverter 19 (fire incident since 2026-08-07, not yet decommissioned) recommends inverter unit replacement", () => {
   const postFireMs = Date.UTC(2026, 11, 11, 4, 0, 0); // 2026-12-11
-  const decomm = ih.computeInverterHealth({
+  const oos = ih.computeInverterHealth({
     inverter: 19,
     ip: "192.168.1.149",
     configured_slaves: [],
     nodes: [],
     now: postFireMs,
   });
-  assert.strictEqual(decomm.tier, "decommissioned");
-  assert.strictEqual(decomm.tier_label, "Decommissioned");
-  assert.strictEqual(decomm.health_pct, null);
-  assert.strictEqual(decomm.risk_score, null);
-  assert.strictEqual(decomm.future_proofing.is_decommissioned, true);
-  assert.strictEqual(decomm.future_proofing.decommissioned_since, "2026-08-07");
-  assert.strictEqual(decomm.future_proofing.total_bays, 0);
-  assert.strictEqual(decomm.future_proofing.lost_capacity_kw, 0);
-  assert.ok(decomm.future_proofing.decommissioned_capacity_kw > 990);
-  assert.deepStrictEqual(decomm.future_proofing.spares_suggested, []);
-  assert.ok(/Decommissioned since 2026-08-07.*fire incident/i.test(decomm.top_findings[0]?.text || ""));
-  assert.ok(!/Replenish\/replace/i.test(decomm.recommended_actions[0]?.action || ""));
+  assert.strictEqual(oos.tier, "offline");
+  assert.strictEqual(oos.tier_label, "Out of Service");
+  assert.strictEqual(oos.health_pct, 0);
+  assert.strictEqual(oos.future_proofing.is_out_of_service, true);
+  assert.strictEqual(oos.future_proofing.is_decommissioned, false);
+  assert.strictEqual(oos.future_proofing.pending_decommission, true);
+  assert.strictEqual(oos.future_proofing.out_of_service_since, "2026-08-07");
+  assert.strictEqual(oos.future_proofing.total_bays, 4);
+  assert.ok(oos.future_proofing.lost_capacity_kw > 990);
+  assert.ok(oos.future_proofing.spares_suggested.some((s) => /Complete Inverter Unit/i.test(s)));
+  assert.ok(/Out of service since 2026-08-07.*fire incident/i.test(oos.top_findings[0]?.text || ""));
+  assert.ok(/Replace inverter unit/i.test(oos.recommended_actions[0]?.action || ""));
 
-  // Pre-fire date (< 2026-08-07) is NOT decommissioned yet
+  // Pre-fire date (< 2026-08-07) is NOT marked out-of-service by incident registry
   const preFireMs = Date.UTC(2026, 6, 1, 4, 0, 0); // 2026-07-01
   const preRes = ih.computeInverterHealth({
     inverter: 19, ip: "192.168.1.149", configured_slaves: [], nodes: [], now: preFireMs,
   });
   assert.strictEqual(preRes.tier, "offline");
-  assert.strictEqual(preRes.future_proofing.is_decommissioned, false);
+  assert.strictEqual(preRes.future_proofing.is_out_of_service, false);
 
   // If nodes are configured/restored on INV 19, normal scoring resumes automatically
   const restored = ih.computeInverterHealth({
@@ -633,7 +633,7 @@ test("Decommissioned Inverter 19 (fire incident since 2026-08-07) classifies cle
     now: postFireMs,
   });
   assert.strictEqual(restored.tier, "healthy");
-  assert.strictEqual(restored.future_proofing.is_decommissioned, false);
+  assert.strictEqual(restored.future_proofing.is_out_of_service, false);
 });
 
 test("7-day trend velocity classifies worsening, improving, and stable correctly", () => {

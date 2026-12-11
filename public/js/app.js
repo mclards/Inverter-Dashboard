@@ -29819,7 +29819,7 @@ const _DEFAULT_OUT_OF_SERVICE_INVERTERS = {
   19: {
     since_date: "2026-08-07",
     reason: "Fire incident",
-    last_log: "2026-08-07 12:10 PHT: 0x0200/0x1243/0x1103 DC+AC Prot & N1 Blown DC Fuse (motparo 20)",
+    last_log: "2026-08-07 12:10 PHT: DC & AC Protection faults, N1 Blown DC Fuse",
     pending_decommission: true,
   },
 };
@@ -29904,12 +29904,9 @@ function renderInverterHealthKpiStrip(data) {
     <div class="inv-hstat" title="Average health across active inverters">
       <span class="inv-hstat-lbl">Avg Health</span><b class="inv-hstat-val">${avgHealth}</b>
     </div>
-    <div class="inv-hstat" title="Active nodes out of ${s.total_bays || 108} active bays${decommCount > 0 ? ` (${decommCount} decommissioned excluded)` : ""} — lost recoverable nameplate capacity">
+    <div class="inv-hstat" title="Active nodes out of ${s.total_bays || 108} total (${lostMw} MW max capacity unavailable)">
       <span class="inv-hstat-lbl">Nodes</span><b class="inv-hstat-val">${s.total_active_stages || 0}/${s.total_bays || 108}</b>
-      <span class="inv-hstat-note">(-${lostMw} MW)</span>
-    </div>
-    <div class="inv-hstat" title="Legacy 2014 Boa/RTOS commboard upgrade candidates">
-      <span class="inv-hstat-lbl">Legacy</span><b class="inv-hstat-val">${s.legacy_commboard_count || 0}</b>
+      <span class="inv-hstat-note">(-${lostMw} MW max)</span>
     </div>
     <div class="inv-hstat-right" title="Archive-aware plant history span">${escapeHtmlForPe(spanSub)}</div>
   `;
@@ -30040,10 +30037,6 @@ function renderInverterHealthGrid(data) {
       deltaTag = `<span class="inv-row-delta improving" title="Risk improved by ${d7.toFixed(1)} vs 7d ago">▼</span>`;
     }
 
-    const legacyNote = inv.future_proofing?.is_legacy_commboard
-      ? `<span class="inv-row-legacy" title="Legacy 2014 Boa/RTOS commboard">2014</span>`
-      : "";
-
     const stageDots = (inv.nodes || []).map((st) => {
       if (isDecomm || st.tier === "decommissioned") {
         return `<span class="st-dot st-decomm" title="N${st.slave}: Decommissioned (${escapeHtmlForPe(inv.future_proofing?.decommissioned_reason || "retired")})"></span>`;
@@ -30057,14 +30050,13 @@ function renderInverterHealthGrid(data) {
     const stagesCount = isDecomm ? "DECOMM" : `${inv.future_proofing?.configured_stages ?? 0}/4`;
 
     const critCount = inv.critical_alarms?.total_episodes || 0;
-    const primaryFinding = inv.top_findings?.[0]?.text || "Nominal across all 4 hardware pillars";
+    const primaryFinding = inv.top_findings?.[0]?.text || "Healthy — no active hardware faults";
     const primarySev = inv.top_findings?.[0]?.severity || "ok";
 
     tr.innerHTML = `
       <td class="col-rank">${rankMap.get(inv.inverter)}</td>
       <td class="col-inv">
         <span class="inv-row-name">INV ${String(inv.inverter).padStart(2, "0")}</span>
-        ${legacyNote}
         <span class="inv-row-ip">${escapeHtmlForPe(inv.ip || "")}</span>
       </td>
       <td class="col-status">
@@ -30261,8 +30253,8 @@ async function renderInverterHealthPassport(invNum) {
           </div>
           <div style="font-size:11px;color:var(--text2);margin-top:4px;">
             ${isPassDecomm
-              ? `Status: <b>Permanently Retired</b> · Retired Capacity: <b>${inv.future_proofing?.decommissioned_capacity_kw || 997.6} kW (4 nodes)</b> · Since: <b>${escapeHtmlForPe(inv.future_proofing?.decommissioned_since || "2026-08-07")}</b>`
-              : `Risk Score: <b>${inv.risk_score ?? "—"}</b> · Nodes: <b>${inv.future_proofing.configured_stages}/4</b> · Lost: <b>${inv.future_proofing.lost_capacity_kw} kW</b> · Commboard: <b>${escapeHtmlForPe(inv.future_proofing.commboard_label)}</b>`}
+              ? `Status: <b>Permanently Retired</b> · Retired Capacity: <b>${inv.future_proofing?.decommissioned_capacity_kw || 997.6} kW max (4 nodes)</b> · Since: <b>${escapeHtmlForPe(inv.future_proofing?.decommissioned_since || "2026-08-07")}</b>`
+              : `Risk Score: <b>${inv.risk_score ?? "—"}</b> · Active Nodes: <b>${inv.future_proofing.configured_stages}/4</b> · Lost Capacity: <b>${inv.future_proofing.lost_capacity_kw} kW max</b>`}
           </div>
           ${decommBannerHtml}
           <div class="ihp-header-actions">
@@ -30280,7 +30272,7 @@ async function renderInverterHealthPassport(invNum) {
         </div>
 
         <div class="igbt-detail-section">
-          <div class="igbt-detail-section-title">4-Pillar Inverter Hardware Breakdown</div>
+          <div class="igbt-detail-section-title">Hardware Subsystem Breakdown</div>
           ${pillarsHtml}
         </div>
 
@@ -30315,12 +30307,11 @@ async function renderInverterHealthPassport(invNum) {
         </div>
 
         <div class="igbt-detail-section">
-          <div class="igbt-detail-section-title">External DC Field &amp; Comms Info <small style="color:var(--text3);font-weight:400">(Not Scored · 0% Weight)</small></div>
-          <div class="igbt-detail-row"><div class="igbt-detail-label">DC Ground Zmin (14d)</div><div class="igbt-detail-value">${inv.external_diagnostics?.dc_field?.zmin_kohm != null ? inv.external_diagnostics.dc_field.zmin_kohm + " kΩ" : "—"}</div></div>
+          <div class="igbt-detail-section-title">External DC Field &amp; Diagnostics <small style="color:var(--text3);font-weight:400">(Not Scored · 0% Weight)</small></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">DC Ground Impedance (14d Min)</div><div class="igbt-detail-value">${inv.external_diagnostics?.dc_field?.zmin_kohm != null ? inv.external_diagnostics.dc_field.zmin_kohm + " kΩ" : "—"}</div></div>
           <div class="igbt-detail-row"><div class="igbt-detail-label">Array Peer Yield (14d)</div><div class="igbt-detail-value">${inv.external_diagnostics?.dc_field?.worst_peer_yield_pct != null ? inv.external_diagnostics.dc_field.worst_peer_yield_pct + "%" : "—"}</div></div>
-          <div class="igbt-detail-row"><div class="igbt-detail-label">Commboard</div><div class="igbt-detail-value">${escapeHtmlForPe(inv.future_proofing.commboard_label)}</div></div>
           <div class="igbt-detail-row"><div class="igbt-detail-label">Firmware</div><div class="igbt-detail-value">${escapeHtmlForPe((hc.firmware_versions || []).join(", ") || "Not scanned")}</div></div>
-          <div class="igbt-detail-row"><div class="igbt-detail-label">Availability (14d / Window)</div><div class="igbt-detail-value">${inv.external_diagnostics?.control_comms?.availability_14d_pct ?? "—"}% / ${hc.availability_window_pct ?? "—"}%</div></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">Data Availability (14d / Window)</div><div class="igbt-detail-value">${inv.external_diagnostics?.control_comms?.availability_14d_pct ?? "—"}% / ${hc.availability_window_pct ?? "—"}%</div></div>
           ${(() => {
             const extNotes = [
               ...(inv.external_diagnostics?.dc_field?.notes || []),
@@ -30378,7 +30369,7 @@ async function renderInverterHealthPassport(invNum) {
                   <option value="ac_switchgear">AC Switchgear (K1)</option>
                   <option value="cooling">Cooling &amp; Fans</option>
                   <option value="dc_insulation">DC Field</option>
-                  <option value="control_comms">Control / Comms</option>
+                  <option value="control_comms">Control / Diagnostics</option>
                 </select>
                 <input id="ihpMaintPartCode" class="inp" type="text" placeholder="Part code (opt.)" />
                 <input id="ihpMaintQty" class="inp" type="number" min="0" step="1" value="1" placeholder="Qty" title="Quantity" />
@@ -30774,7 +30765,7 @@ const CMS_ACTIVITY_PRESETS = [
   { key: "spd",        label: "Surge Arrester (RVAC/RVDC)",    type: "spare_part",  sub: "ac_switchgear", action: "Surge Arrester (SPD) Replacement",     reset: false },
   { key: "fuse",       label: "AC / DC Fuse",                  type: "spare_part",  sub: "ac_switchgear", action: "Fuse Replacement",                     reset: false },
   { key: "ntc",        label: "NTC Temperature Sensor",        type: "spare_part",  sub: "cooling",       action: "NTC Sensor Replacement",               reset: true  },
-  { key: "commboard",  label: "Commboard / Control Card",      type: "spare_part",  sub: "control_comms", action: "Commboard Replacement",                reset: false },
+  { key: "control",    label: "Control / Measurement Board",   type: "spare_part",  sub: "control_comms", action: "Control / Measurement Board Replacement", reset: false },
   { key: "repair",     label: "Corrective Repair (No Part)",   type: "maintenance", sub: "all",           action: "Corrective Inspection & Repair",       reset: false },
 ];
 
@@ -31671,7 +31662,7 @@ function renderCmsWorkspace() {
                 ["ac_switchgear", "AC Switchgear (K1)"],
                 ["cooling", "Cooling / Fans"],
                 ["dc_insulation", "DC Field"],
-                ["control_comms", "Control / Comms"],
+                ["control_comms", "Control / Diagnostics"],
               ].map(([k, lbl]) => `<option value="${k}" ${(ed?.subsystem || "all") === k ? "selected" : ""}>${lbl}</option>`).join("")}
             </select>
           </div>

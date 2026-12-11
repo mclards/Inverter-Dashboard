@@ -113,8 +113,8 @@ const HEALTH_ALARM_CATALOG = Object.freeze([
     label: "Current Control Fault",
     pillars: Object.freeze(["igbt"]),
     weightPerEpisode: 18, singleFloor: 20, recurringFloor: 45,
-    action: "Check current-control loop (DebugDesc via SCOPE); inspect J4/J5/J21 connectors & back inductors (TrinPM18/20).",
-    spare: "Measuring board / Electronic block",
+    action: "Inspect current-control loop, internal J4/J5/J21 connectors, and output inductors.",
+    spare: "Measuring Board / Electronic Block",
   }),
   Object.freeze({
     bit: 4, mask: 0x0010, hex: "0010", severity: "fault",
@@ -145,8 +145,8 @@ const HEALTH_ALARM_CATALOG = Object.freeze([
     label: "AC Protection Fault",
     pillars: Object.freeze(["ac_switchgear"]),
     weightPerEpisode: 35, singleFloor: 35, recurringFloor: 65,
-    action: "Inspect RVAC surge arresters (red flag), FAC phase fuses, and Q2/Q4/Qac breakers (TrinPM10).",
-    spare: "RVAC SPD / FAC fuses / Q4 breaker",
+    action: "Inspect AC surge arresters (RVAC), phase fuses (FAC), and Q2/Q4/Qac breakers.",
+    spare: "AC Surge Arrester (RVAC) / Phase Fuses / Q4 Breaker",
   }),
   Object.freeze({
     bit: 11, mask: 0x0800, hex: "0800", severity: "critical",
@@ -196,17 +196,17 @@ const MODERN_LINUX_COMMBOARD_INVERTERS = Object.freeze(
 // Non-operating / incident-isolated plant assets (preserved in 27-inverter inventory
 // with empty `units: []` per topology contract). Inverter 19 is NOT yet formally
 // decommissioned — it suffered a fire incident on 2026-08-07 (last telemetry 12:09 PHT,
-// final alarms 0x0200/0x1203/0x1243/0x1103 + N1 MOTIVO_PARO_FUS_DC at 12:05:35 PHT)
+// final alarms DC & AC Protection faults + N1 Blown DC Fuse at 12:05–12:10 PHT)
 // and is out of service pending full inverter replacement or formal decommissioning.
 const OUT_OF_SERVICE_INVERTERS = Object.freeze({
   19: Object.freeze({
     since_date: "2026-08-07",
     last_log_time: "2026-08-07 12:10 PHT",
-    last_log_summary: "0x0200/0x1243/0x1103 DC+AC Prot & N1 Blown DC Fuse (motparo 20)",
+    last_log_summary: "DC & AC Protection faults, N1 Blown DC Fuse",
     reason: "Fire incident",
     status_label: "Out of Service",
     pending_decommission: true,
-    recommended_action: "Replace inverter unit (or complete formal decommissioning) — fire-damaged & non-operating since 2026-08-07; do not re-energize.",
+    recommended_action: "Replace inverter unit (or complete formal decommissioning) — fire-damaged and non-operating since 2026-08-07; do not re-energize.",
   }),
 });
 const DECOMMISSIONED_INVERTERS = OUT_OF_SERVICE_INVERTERS;
@@ -1002,14 +1002,14 @@ function computeFaultRecencyFactor(lastEventTsMs, nowMs = Date.now()) {
       factor: 0.35,
       band: "stabilizing",
       ageDays,
-      label: `quiet ${ageDays}d · likely resolved`,
+      label: `${ageDays}d fault-free — stabilizing`,
     };
   }
   return {
     factor: 0.18,
     band: "historical",
     ageDays,
-    label: `resolved · ${ageDays}d clean`,
+    label: `${ageDays}d fault-free — resolved`,
   };
 }
 
@@ -1037,8 +1037,11 @@ function _decaySeverity(baseSev, band) {
 
 function _formatRecencyText(baseText, rec) {
   if (!rec || !rec.label) return baseText;
-  if (rec.band === "stabilizing" || rec.band === "historical") {
-    return `Historical: ${baseText} (${rec.label})`;
+  if (rec.band === "historical") {
+    return `Resolved: ${baseText} (${rec.ageDays}d fault-free)`;
+  }
+  if (rec.band === "stabilizing") {
+    return `Stabilizing: ${baseText} (${rec.ageDays}d fault-free)`;
   }
   return `${baseText} (${rec.label})`;
 }
@@ -1219,9 +1222,9 @@ function computeInverterHealth(inputs = {}) {
       igbtRisk = Math.max(igbtRisk, imbalPct >= 10.0 ? 52 : 28);
       findings.push(_finding(
         imbalPct >= 10 ? "degraded" : "watch", "igbt", slave,
-        `N${slave} phase-current imbalance ${imbalPct.toFixed(1)}% (7d median)`,
-        "Inspect IGBT phase legs, AC current transducers, and K1 pole resistance.",
-        "IGBT module / Current sensor",
+        `N${slave} Phase-Current Imbalance ${imbalPct.toFixed(1)}% (7d median)`,
+        "Inspect IGBT phase legs, AC current sensors, and K1 contact resistance.",
+        "IGBT Module / Current Sensor",
       ));
     }
     if (fatalStops > 0) {
@@ -1232,9 +1235,9 @@ function computeInverterHealth(inputs = {}) {
       if (recFatal.band === "active") hardVetoFloor = Math.max(hardVetoFloor, 78);
       findings.push(_finding(
         _decaySeverity("urgent", recFatal.band), "igbt", slave,
-        _formatRecencyText(`N${slave} Power Electronics Fatal Stop (MOTIVO_PARO_ERROR_FATAL ×${fatalStops})`, recFatal),
-        "Inspect electronic power block immediately before re-energizing (TrinPM03/04).",
-        "Electronic Power Block / IGBT",
+        _formatRecencyText(`N${slave} Fatal Hardware Trip (×${fatalStops})`, recFatal),
+        "Inspect Power Block electronics immediately before re-energizing.",
+        "Power Block / IGBT Module",
       ));
     }
     if (bit7 > 0 || Number(stops.iac_inst || 0) > 0) {
@@ -1246,26 +1249,26 @@ function computeInverterHealth(inputs = {}) {
       igbtRisk = Math.max(igbtRisk, iacFloor);
       findings.push(_finding(
         _decaySeverity(cnt >= 2 ? "degraded" : "watch", recIacInst.band), "igbt", slave,
-        _formatRecencyText(`N${slave} Instantaneous Overcurrent (0x0080 / peak fault ×${cnt})`, recIacInst),
-        "Inspect IGBT gate-drive, output inductors, and AC bus short-circuit margins.",
-        "IGBT Power Block",
+        _formatRecencyText(`N${slave} Instantaneous Overcurrent (0x0080 ×${cnt})`, recIacInst),
+        "Inspect IGBT gate drive, output inductors, and AC bus insulation.",
+        "Power Block (IGBT)",
       ));
     }
     if (Number(stops.frama || 0) > 0) {
       const fc = Number(stops.frama);
       findings.push(_finding(
         _decaySeverity(fc >= 3 ? "urgent" : fc >= 2 ? "degraded" : "watch", recFrama.band), "igbt", slave,
-        _formatRecencyText(`N${slave} FRAMA branch fault ×${fc}`, recFrama),
-        "Check IGBT branch driver & freewheel diodes; correlate with K1 chatter.",
-        "IGBT module",
+        _formatRecencyText(`N${slave} IGBT Branch Fault / FRAMA (×${fc})`, recFrama),
+        "Inspect IGBT branch driver, freewheel diodes, and AC Contactor (K1).",
+        "IGBT Module",
       ));
     }
     if (extraOvercurrentStops > 0 && Number(stops.iac_rms || 0) > 0) {
       findings.push(_finding(
         _decaySeverity("watch", recIacRms.band), "igbt", slave,
-        _formatRecencyText(`N${slave} RMS Overcurrent stop ×${stops.iac_rms}`, recIacRms),
-        "Verify AC phase load balance and check for paired DC disturbances (0x0210).",
-        "IGBT module / Current sensor",
+        _formatRecencyText(`N${slave} RMS Overcurrent Trip (×${stops.iac_rms})`, recIacRms),
+        "Verify AC phase balance and inspect DC bus stability.",
+        "IGBT Module / Current Sensor",
       ));
     }
 
@@ -1321,8 +1324,8 @@ function computeInverterHealth(inputs = {}) {
         _decaySeverity(normRate(bit8) >= 5 ? "urgent" : normRate(bit8) >= 2 ? "degraded" : "watch", recBit8.band),
         "ac_switchgear", slave,
         _formatRecencyText(`N${slave} AC Protection Fault (0x0100 ×${bit8})`, recBit8),
-        "Inspect RVAC surge arresters (check red flag), FAC phase fuses, and Q2/Q4 breakers (TrinPM10).",
-        "RVAC SPD / FAC fuses",
+        "Inspect AC surge arresters (RVAC), phase fuses (FAC), and Q2/Q4 breakers.",
+        "AC Surge Arrester (RVAC) / Phase Fuses",
       ));
     }
     if (varistorStops > 0) {
@@ -1332,8 +1335,8 @@ function computeInverterHealth(inputs = {}) {
       acRisk = Math.max(acRisk, varFloor);
       findings.push(_finding(
         _decaySeverity(varistorStops >= 2 ? "urgent" : "degraded", recVar.band), "ac_switchgear", slave,
-        _formatRecencyText(`N${slave} Protection Varistor Failure (MOTIVO_PARO_VARISTORES ×${varistorStops})`, recVar),
-        "Replace triggered AC/DC surge protection varistors before re-energizing (TrinPM10).",
+        _formatRecencyText(`N${slave} Surge Varistor Failure (×${varistorStops})`, recVar),
+        "Replace tripped AC/DC surge protection varistors before re-energizing.",
         "AC/DC Surge Varistors (RVAC/RVDC)",
       ));
     }
@@ -1344,35 +1347,35 @@ function computeInverterHealth(inputs = {}) {
       acRisk = Math.max(acRisk, chFloor);
       findings.push(_finding(
         _decaySeverity(rawChatter >= 2 ? "degraded" : "watch", recChatter.band), "ac_switchgear", slave,
-        _formatRecencyText(`N${slave} K1 contactor chatter ×${rawChatter} (<60 s short cycles)`, recChatter),
-        "Inspect K1 main contacts & coil +15 V supply; chatter triggers IGBT FRAMA spikes.",
-        "AC Contactor K1",
+        _formatRecencyText(`N${slave} AC Contactor (K1) Chatter (×${rawChatter} short cycles <60 s)`, recChatter),
+        "Inspect K1 main contacts and coil +15 V supply to prevent IGBT stress.",
+        "AC Contactor (K1)",
       ));
     }
     if (Number(stops.contactor || 0) > 0 && rawChatter === 0) {
       const k1c = Number(stops.contactor);
       findings.push(_finding(
         _decaySeverity(k1c >= 3 ? "degraded" : "watch", recK1Stop.band), "ac_switchgear", slave,
-        _formatRecencyText(`N${slave} AC Contactor / K1 stop ×${k1c}`, recK1Stop),
-        "Inspect K1 contactor contacts, auxiliary feedback, and Q4 breaker mechanism.",
-        "AC Contactor K1",
+        _formatRecencyText(`N${slave} AC Contactor (K1) Trip (×${k1c})`, recK1Stop),
+        "Inspect K1 main contacts, auxiliary feedback contact, and Q4 breaker mechanism.",
+        "AC Contactor (K1)",
       ));
     }
     if (typeof vacImbalPct === "number" && vacImbalPct >= 3.0) {
       acRisk = Math.max(acRisk, vacImbalPct >= 5.0 ? 52 : 28);
       findings.push(_finding(
         vacImbalPct >= 5 ? "degraded" : "watch", "ac_switchgear", slave,
-        `N${slave} AC voltage spread under load ${vacImbalPct.toFixed(1)}%`,
+        `N${slave} Phase-Voltage Imbalance ${vacImbalPct.toFixed(1)}% (under load)`,
         "Measure contact drop across K1 poles and tighten AC output busbar lugs.",
-        "AC Contactor K1 / Busbar lugs",
+        "AC Contactor (K1) / Busbar Lugs",
       ));
     }
     if (typeof n.cycle_rate_per_day === "number" && n.cycle_rate_per_day >= 5.0) {
       findings.push(_finding(
         n.cycle_rate_per_day >= 12 ? "degraded" : "watch", "ac_switchgear", slave,
-        `N${slave} high K1 cycling (${n.cycle_rate_per_day.toFixed(1)} cycles/day)`,
-        "Investigate repeated connect/disconnect cycling (weak grid, curtailment ping-pong, or K1 coil).",
-        "AC Contactor K1",
+        `N${slave} High AC Contactor (K1) Cycling (${n.cycle_rate_per_day.toFixed(1)} cycles/day)`,
+        "Investigate repeated connect/disconnect cycling (grid instability, curtailment, or K1 coil).",
+        "AC Contactor (K1)",
       ));
     }
     acNodeRisks.push(acRisk);
@@ -1446,18 +1449,18 @@ function computeInverterHealth(inputs = {}) {
       coolRisk = Math.max(coolRisk, derateMin >= 180 ? 55 : 30);
       findings.push(_finding(
         derateMin >= 180 ? "degraded" : "watch", "cooling", slave,
-        `N${slave} thermal power derating (${derateMin} min in last 14d, reg 30117 bit 5)`,
-        "Clean cabinet filters & verify fan airflow.",
-        "Air filter mat / Cabinet fan",
+        `N${slave} Thermal Power Derating (${derateMin} min in last 14d)`,
+        "Clean cabinet air filters and verify cooling fan airflow.",
+        "Cabinet Air Filter / Cooling Fan",
       ));
     }
     if (peer.open_ntc_fault) {
       coolRisk = Math.max(coolRisk, 35);
       findings.push(_finding(
         "watch", "cooling", slave,
-        `N${slave} heatsink temperature sensor fault (open NTC / -14 °C sentinel)`,
-        "Check NTC probe wiring on N" + slave + " heatsink — overtemp protection visibility is impaired.",
-        "NTC temperature sensor",
+        `N${slave} Heatsink Temperature Sensor Fault (open NTC)`,
+        `Inspect N${slave} heatsink NTC sensor wiring to restore thermal protection.`,
+        "NTC Temperature Sensor",
       ));
     }
     coolNodeRisks.push(coolRisk);
@@ -1489,32 +1492,32 @@ function computeInverterHealth(inputs = {}) {
     if (Number(stops.fus_dc || 0) > 0) {
       diagnosticNotes.push(_finding(
         "info", "dc_field", slave,
-        `N${slave} Blown DC Fuse stop (MOTIVO_PARO_FUS_DC ×${stops.fus_dc})`,
-        "Inspect XFDC / SCB string fuses before replacement.",
+        `N${slave} Blown DC Fuse (×${stops.fus_dc})`,
+        "Inspect DC string fuses and combiner boxes before replacement.",
         null,
       ));
     }
     if (Number(stops.vin || 0) > 0) {
       diagnosticNotes.push(_finding(
         "info", "dc_field", slave,
-        `N${slave} DC Overvoltage stop (MOTIVO_PARO_VIN ×${stops.vin}) — string Voc / cold morning`,
-        "Check PV string Voc sizing.",
+        `N${slave} DC Overvoltage (×${stops.vin}) — PV string open-circuit voltage`,
+        "Verify PV string Voc sizing.",
         null,
       ));
     }
     if (yieldPct != null && yieldPct < 88) {
       diagnosticNotes.push(_finding(
         "info", "dc_field", slave,
-        `N${slave} Array yield ${yieldPct.toFixed(0)}% vs peers (non-curtailed) — check shading/soiling/SCB fuses`,
-        "Inspect PV strings, SCB fuses, and shading/soiling.",
+        `N${slave} Array Yield ${yieldPct.toFixed(0)}% vs peers (non-curtailed) — check shading, soiling, or string fuses`,
+        "Inspect PV strings, combiner fuses, and array shading/soiling.",
         null,
       ));
     }
     if (effDelta != null && effDelta <= -3.0) {
       diagnosticNotes.push(_finding(
         "info", "dc_field", slave,
-        `N${slave} Conversion efficiency ${peer.efficiency_pct?.toFixed(1)}% (${effDelta.toFixed(1)}% vs peers)`,
-        "Check DC/AC sensor calibration (TrinPM20).",
+        `N${slave} Conversion Efficiency ${peer.efficiency_pct?.toFixed(1)}% (${effDelta.toFixed(1)}% vs peers)`,
+        "Inspect DC/AC measurement sensor calibration.",
         null,
       ));
     }
@@ -1578,8 +1581,7 @@ function computeInverterHealth(inputs = {}) {
   let coolPillarRisk = _aggregateNodeRisks(coolNodeRisks);
   if (hotCabinetNodes >= 2) coolPillarRisk = _clamp(Math.max(coolPillarRisk, coolPillarRisk + 10));
 
-  // ── Control & Commboard Diagnostic Info (0% scoring weight — Passport info only) ──
-  const commMeta = commboardGenerationForInverter(inv);
+  // ── Control & Diagnostics Info (0% scoring weight — Passport info only) ──
   const dspStopCount = Number(control.dsp_stop_count || 0);
   const availPct = control.availability_14d_pct != null ? Number(control.availability_14d_pct) : null;
   const rtcInvalidNodes = Number(control.rtc_invalid_nodes || 0);
@@ -1590,18 +1592,10 @@ function computeInverterHealth(inputs = {}) {
   const cmdFailRatePct = control.command_fail_rate_pct != null ? Number(control.command_fail_rate_pct) : null;
   const cmdTotal = Number(control.command_total_count || 0);
 
-  if (commMeta.is_legacy && !isOutOfService) {
-    diagnosticNotes.push(_finding(
-      "info", "control_comms", 0,
-      "Legacy 2014 Boa/RTOS commboard (RS-485/.S flashing only — future-proofing note)",
-      "Include in upgrade roadmap to modern Linux commboard (AAX1031CN/AAX0057).",
-      null,
-    ));
-  }
   if (fwDriftCount > 0 || fwDistinctCount > 1) {
     diagnosticNotes.push(_finding(
       "info", "control_comms", 0,
-      `Firmware version mismatch across nodes (${fwDistinctCount} versions / ${fwDriftCount} non-canonical)`,
+      `Firmware version mismatch across nodes (${fwDistinctCount} versions / ${fwDriftCount} non-standard)`,
       "Audit firmware parity across N1–N4.",
       null,
     ));
@@ -1609,16 +1603,16 @@ function computeInverterHealth(inputs = {}) {
   if (dspStopCount > 0) {
     diagnosticNotes.push(_finding(
       "info", "control_comms", 0,
-      `DSP / SPI / ADC stop events (×${dspStopCount})`,
-      "Check measuring board ribbon cables and commboard poll rate (<=1 Hz).",
+      `Control / DSP fault events (×${dspStopCount})`,
+      "Inspect measuring-board ribbon cables and control connections.",
       null,
     ));
   }
   if (availPct != null && availPct < 92 && configuredSlaves.length > 0) {
     diagnosticNotes.push(_finding(
       "info", "control_comms", 0,
-      `14-day daytime comms/report availability: ${availPct.toFixed(1)}%`,
-      "Check Ethernet/RS-485 link stability or unscheduled outage log.",
+      `14-day daytime data availability: ${availPct.toFixed(1)}%`,
+      "Check network link stability or unscheduled outage log.",
       null,
     ));
   }
@@ -1668,20 +1662,20 @@ function computeInverterHealth(inputs = {}) {
     findings.push(_finding(
       "urgent",
       "capacity_redundancy", 0,
-      `Out of service since ${oosInfo.since_date} (${oosInfo.reason.toLowerCase()} · last log ${oosInfo.last_log_time}: ${oosInfo.last_log_summary}) — not yet decommissioned`,
+      `Out of service since ${oosInfo.since_date} — ${oosInfo.reason.toLowerCase()} (last log ${oosInfo.last_log_time}: ${oosInfo.last_log_summary}); pending replacement or decommissioning`,
       oosInfo.recommended_action,
       "Complete Inverter Unit (Replacement)",
     ));
   } else if (missingBays > 0) {
-    const missingLabel = `${missingBays} missing Power Block node${missingBays > 1 ? "s" : ""}`;
+    const pbLabel = `${missingBays} replacement Power Block${missingBays > 1 ? "s" : ""}`;
     findings.push(_finding(
       missingBays >= 3 ? "urgent" : missingBays >= 2 ? "degraded" : "watch",
       "capacity_redundancy", 0,
-      `${configuredCount}/${TOTAL_STAGE_BAYS_PER_INVERTER} nodes active (${missingBays} node${missingBays > 1 ? "s" : ""} lost · -${Math.round(lostCapacityKw)} kW nameplate)`,
+      `${configuredCount}/${TOTAL_STAGE_BAYS_PER_INVERTER} active nodes (${missingBays} Power Block${missingBays > 1 ? "s" : ""} missing · -${Math.round(lostCapacityKw)} kW max)`,
       missingBays >= 2
-        ? `Replenish/replace ${missingLabel} to restore full 4-node capacity and redundancy.`
-        : `Replenish/replace ${missingLabel} to restore full 4-node capacity and N+1 redundancy.`,
-      "250 kW Power Block",
+        ? `Install ${pbLabel} to restore full 4-node capacity and redundancy.`
+        : `Install ${pbLabel} to restore full 4-node capacity and N+1 redundancy.`,
+      "Power Block (249 kW max)",
     ));
   }
 
@@ -1771,8 +1765,8 @@ function computeInverterHealth(inputs = {}) {
       const aUrg = a.severity === "urgent" ? 1 : 0;
       const bUrg = b.severity === "urgent" ? 1 : 0;
       if (aUrg !== bUrg) return bUrg - aUrg;
-      const aCap = (a.pillar === "capacity_redundancy" && /Replenish\/replace/i.test(a.action || "")) ? 1 : 0;
-      const bCap = (b.pillar === "capacity_redundancy" && /Replenish\/replace/i.test(b.action || "")) ? 1 : 0;
+      const aCap = (a.pillar === "capacity_redundancy" && /Install .*Power Block|Replenish\/replace/i.test(a.action || "")) ? 1 : 0;
+      const bCap = (b.pillar === "capacity_redundancy" && /Install .*Power Block|Replenish\/replace/i.test(b.action || "")) ? 1 : 0;
       if (aCap !== bCap) return bCap - aCap;
       return (sevRank[b.severity] || 0) - (sevRank[a.severity] || 0);
     });
@@ -1864,9 +1858,6 @@ function computeInverterHealth(inputs = {}) {
         notes: diagnosticNotes.filter((n) => n.pillar === "dc_field").slice(0, 6),
       },
       control_comms: {
-        commboard_gen: commMeta.gen,
-        commboard_label: commMeta.label,
-        is_legacy_commboard: isOutOfService ? false : commMeta.is_legacy,
         availability_14d_pct: availPct != null ? _round1(availPct) : null,
         rtc_invalid_nodes: rtcInvalidNodes,
         frozen_counter_nodes: frozenCounterNodes,
@@ -1892,9 +1883,6 @@ function computeInverterHealth(inputs = {}) {
       out_of_service_last_log: oosInfo ? `${oosInfo.last_log_time}: ${oosInfo.last_log_summary}` : null,
       pending_decommission: Boolean(oosInfo?.pending_decommission),
       is_decommissioned: false,
-      commboard_gen: commMeta.gen,
-      commboard_label: commMeta.label,
-      is_legacy_commboard: isOutOfService ? false : commMeta.is_legacy,
       configured_stages: configuredCount,
       total_bays: totalBaysForAsset,
       online_stages: onlineStageCount,

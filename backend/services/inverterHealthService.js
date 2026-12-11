@@ -1147,7 +1147,6 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       lost_capacity_kw: Math.round(totalLostKw * 10) / 10,
       decommissioned_capacity_kw: Math.round(totalDecommKw * 10) / 10,
       at_risk_capacity_kw: Math.round(totalAtRiskKw * 10) / 10,
-      legacy_commboard_count: legacyCommCount,
       total_critical_alarms: totalCritAlarmsFleet,
       live_critical_inverters: liveCritInverters,
     },
@@ -1158,8 +1157,8 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       excluded_non_critical_bits: [
         { bit: 0, hex: "0x0001", label: "Frequency Alarm (External Grid)" },
         { bit: 1, hex: "0x0002", label: "Voltage Alarm (External Grid)" },
-        { bit: 3, hex: "0x0008", label: "DSP Watchdog Reset (Control/Comms Info)" },
-        { bit: 6, hex: "0x0040", label: "ADC / Sync Error (Control/Comms Info; 0x0240 precursor still scored)" },
+        { bit: 3, hex: "0x0008", label: "DSP Watchdog Reset (Control Info)" },
+        { bit: 6, hex: "0x0040", label: "ADC / Sync Error (Control Info; 0x0240 precursor still scored)" },
         { bit: 9, hex: "0x0200", label: "DC Protection Fault (External DC Field Info)" },
         { bit: 10, hex: "0x0400", label: "Insulation / Ground Fault (External DC Field Info)" },
         { bit: 12, hex: "0x1000", label: "Manual Shutdown (Info)" },

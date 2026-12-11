@@ -352,11 +352,10 @@ test("Healthy 4-stage modern inverter scores Healthy (>=90% health)", () => {
   });
   assert.strictEqual(res.tier, "healthy");
   assert.ok(res.health_pct >= 95, `Expected >=95% health, got ${res.health_pct}`);
-  assert.strictEqual(res.future_proofing.is_legacy_commboard, false);
   assert.strictEqual(res.future_proofing.lost_capacity_kw, 0);
 });
 
-test("External DC Field & Control/Commboard issues carry 0% scoring weight and surface only in external_diagnostics", () => {
+test("External DC Field & Control diagnostics carry 0% scoring weight and omit commboard notices", () => {
   const now = Date.now();
   const dirtyExternalNode = makeHealthyNode(1, now);
   dirtyExternalNode.peer.zmin_kohm = 80;
@@ -371,19 +370,18 @@ test("External DC Field & Control/Commboard issues carry 0% scoring weight and s
   ]);
 
   const res = ih.computeInverterHealth({
-    inverter: 1, // Legacy 2014 Boa/RTOS commboard
+    inverter: 1,
     ip: "192.168.1.101",
     configured_slaves: [1, 2, 3, 4],
     nodes: [dirtyExternalNode, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
     control: { availability_14d_pct: 68.0, dsp_stop_count: 5, rtc_invalid_nodes: 2 },
     now,
   });
-  assert.strictEqual(res.tier, "healthy", `External DC/comms noise must keep inverter Healthy, got ${res.tier} (risk ${res.risk_score})`);
+  assert.strictEqual(res.tier, "healthy", `External DC/control noise must keep inverter Healthy, got ${res.tier} (risk ${res.risk_score})`);
   assert.ok(res.health_pct >= 95, `Expected >=95% pure hardware health, got ${res.health_pct}`);
   assert.deepStrictEqual(Object.keys(res.pillars), ["igbt", "ac_switchgear", "cooling", "capacity_redundancy"]);
-  assert.strictEqual(res.future_proofing.is_legacy_commboard, true);
   assert.ok(res.external_diagnostics.dc_field.notes.length >= 2, "DC field notes must populate external_diagnostics");
-  assert.ok(res.external_diagnostics.control_comms.notes.some((n) => n.text.includes("Legacy 2014")));
+  assert.strictEqual(res.external_diagnostics.control_comms.notes.some((n) => /commboard|Legacy 2014/i.test(n.text)), false, "Commboard notes must not be emitted");
 });
 
 test("Clipping headroom & Ingeteam DIGOS 226.73kW/78C spec keep Pmax-clipping <4-node inverters Healthy on Cooling", () => {
@@ -476,7 +474,7 @@ test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved
   assert.ok(staleRes.pillars.igbt.risk < 25, `80d-clean resolved fault must decay below Watch (<25), got ${staleRes.pillars.igbt.risk}`);
   assert.strictEqual(staleRes.tier, "healthy", `4-node inverter clean for 80d must be Healthy, got ${staleRes.tier}`);
   assert.strictEqual(staleRes.top_findings[0].severity, "info");
-  assert.ok(/resolved · 80d clean/i.test(staleRes.top_findings[0].text), `Expected resolved recency tag, got: ${staleRes.top_findings[0].text}`);
+  assert.ok(/Resolved:.*80d fault-free/i.test(staleRes.top_findings[0].text), `Expected resolved recency tag, got: ${staleRes.top_findings[0].text}`);
 
   // Incomplete 2/4 inverter with 90d-old fault: missing Power Block capacity MUST stay Primary Issue & never decay!
   const capN3 = makeHealthyNode(3, now);
@@ -488,8 +486,8 @@ test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved
     now,
   });
   assert.strictEqual(capRes.pillars.capacity_redundancy.risk, 68, "Missing nodes capacity risk must NEVER decay");
-  assert.ok(/2\/4 nodes active/i.test(capRes.top_findings[0].text), `Missing nodes must outrank 90d-old resolved fault, got: ${capRes.top_findings[0].text}`);
-  assert.ok(/Replenish\/replace/i.test(capRes.recommended_actions[0].action), "Missing nodes replenishment must be top action");
+  assert.ok(/2\/4 active nodes/i.test(capRes.top_findings[0].text), `Missing nodes must outrank 90d-old resolved fault, got: ${capRes.top_findings[0].text}`);
+  assert.ok(/Install 2 replacement Power Blocks/i.test(capRes.recommended_actions[0].action), "Missing Power Block installation must be top action");
 });
 
 test("Worst-pillar dominance prevents 3 healthy stages from masking 1 dying IGBT stage", () => {
@@ -561,7 +559,7 @@ test("Missing stage bays (2/4 active) elevate Capacity pillar and track lost kW 
   assert.ok(res.pillars.capacity_redundancy.risk >= 65);
   assert.ok(res.tier !== "healthy", `2/4 inverter with zero redundancy must not be Healthy, got ${res.tier}`);
   assert.ok(res.future_proofing.spares_suggested.some((s) => s.includes("Power Block")));
-  assert.ok(res.recommended_actions[0]?.action.includes("Replenish/replace 2 missing Power Block nodes"), "Missing-node replenishment must be top recommendation");
+  assert.ok(res.recommended_actions[0]?.action.includes("Install 2 replacement Power Blocks"), "Missing Power Block installation must be top recommendation");
 });
 
 test("Completely silent or 0-stage inverter reports Offline, never Healthy", () => {

@@ -586,6 +586,7 @@ async function run() {
           if (cell.value && typeof cell.value === "object" && Array.isArray(cell.value.richText)) {
             rowHasAlarm = true;
             for (const run of cell.value.richText) {
+              assert.ok(!/1000H/.test(run.text), `Manual Stop (1000H) must not appear in Alarms History (got ${run.text})`);
               if (run.font?.bold && run.font?.color?.argb === "FFB91C1C" && /0080H|0020H|0800H/.test(run.text)) {
                 foundRedDegrading = true;
               }

@@ -1365,10 +1365,12 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       const isLive = r.cleared_ts == null;
       const durSec = isLive ? Infinity : Math.max(0, (Number(r.cleared_ts) - ts) / 1000);
       if (!isLive && durSec < 5) continue; // >= 5 seconds duration rule
-      // Solar-window critical alarms only: alarms outside solar generation hours (06:00-17:30 PHT)
-      // cause zero generation loss; also exclude normal non-fault low irradiance (8000H) & config/wake-up init (2000H/2240H).
+      // Solar-window fault alarms only: exclude alarms outside solar generation hours (06:00-17:30 PHT),
+      // normal non-fault low irradiance (8000H), config/wake-up init (2000H/2240H), and
+      // operator Manual Stop (1000H) / manual-isolation sequences (e.g. 1200H, 1003H, 1103H) unless paired with an always-field hardware fault.
       if (!isLive && !inverterHealth.overlapsSolarWindow(ts, r.cleared_ts)) continue;
-      if ((low16 & ~0xA000) === 0) continue; // pure 8000H / 2000H
+      if ((low16 & ~0xB000) === 0) continue; // pure 8000H / 2000H / 1000H (Manual Stop)
+      if (!isLive && (low16 & 0x1000) !== 0 && (low16 & 0x08A0) === 0) continue; // manual-stop breaker isolation (1200H/1003H/1103H)
       if ((low16 & 0x2000) !== 0 && (low16 & ~0x2248) === 0) continue; // sunrise wake-up init (2240H)
 
       const dStr = _manilaDateDaysAgo(ts, 0);

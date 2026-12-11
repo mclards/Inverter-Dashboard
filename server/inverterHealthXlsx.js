@@ -347,6 +347,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const wb = new ExcelJS.Workbook();
   wb.creator = "ADSI Inverter Dashboard";
   wb.created = new Date();
+  wb.calcProperties.fullCalcOnLoad = true;
 
   const plantName = String(opts?.plantName || "ADSI Solar Plant").trim().toUpperCase();
   const tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : 4);

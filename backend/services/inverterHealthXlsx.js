@@ -93,21 +93,32 @@ function _safeCell(v) {
   return s;
 }
 
-// Sanitize a bulleted multiline CMS block safely without prefixing ugly leading quotes
+// Sanitize a bulleted multiline block safely without prefixing ugly leading quotes
 function _safeBulletBlock(text) {
   return String(text || "")
     .split(/\r?\n/)
     .map((line) => {
-      const trimmed = line.replace(/^[\t\r]+/, "");
+      const trimmed = line.replace(/^[\t\r]+/, "").trim();
       if (!trimmed) return "";
-      if (/^-\s+/.test(trimmed)) {
-        const body = trimmed.slice(2).replace(/^[=+@\t\r]+/, "");
+      if (/^[-•]\s+/.test(trimmed)) {
+        const body = trimmed.replace(/^[-•]\s+/, "").replace(/^[=+@\t\r]+/, "");
         return `- ${body}`;
       }
       return `- ${trimmed.replace(/^[=+\-@\t\r]+/, "")}`;
     })
     .filter(Boolean)
     .join("\n");
+}
+
+// Format an array of cell lines: plain single line, or '- ' bulleted when multiple lines
+function _formatCellLines(lines) {
+  const clean = (Array.isArray(lines) ? lines : [lines])
+    .flatMap((v) => String(v == null ? "" : v).split(/\r?\n/))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (clean.length === 0) return "";
+  if (clean.length === 1) return _safeCell(clean[0]);
+  return _safeBulletBlock(clean.join("\n"));
 }
 
 function _colLetter(colIdx) {
@@ -451,7 +462,9 @@ function _addCleanTableSheet(wb, { name, title, subtitle, tabColor, columns, row
     columns.forEach((col, cIdx) => {
       const cell = r.getCell(cIdx + 1);
       const raw = rowObj[col.key];
-      const safeVal = _safeCell(raw);
+      const safeVal = (typeof raw === "string" && raw.includes("\n"))
+        ? _formatCellLines([raw])
+        : _safeCell(raw);
       cell.value = safeVal;
       cell.font = BODY_FONT;
       cell.border = SOFT_BORDER;
@@ -1030,7 +1043,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         issueLines.push(`HW Alarms (${hwCnt}): ${parts.join("; ")}${recNote}`);
       }
     }
-    const primaryText = _safeCell(issueLines.join("\n"));
+    const primaryText = _formatCellLines(issueLines);
     const issueClr = primarySev === "urgent" ? "FFB91C1C" : (primarySev === "degraded" ? "FFC2410C" : (primarySev === "watch" ? "FF92400E" : "FF475569"));
     setC(19, primaryText, {
       wrapText: true,
@@ -1056,7 +1069,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         }
       }
     }
-    const recAction = _safeCell(recLines.join("\n"));
+    const recAction = _formatCellLines(recLines);
     setC(20, recAction, {
       wrapText: true,
       font: { name: "Calibri", size: 9.5, color: { argb: "FF334155" } },
@@ -3131,9 +3144,9 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   if (extNotes.length > 0) {
     wsSum.mergeCells(curRow, 1, curRow, totalCols);
     const r = wsSum.getRow(curRow);
-    const noteStr = extNotes.map((n) => `• ${n.text}`).join("\n");
+    const noteStr = _formatCellLines(extNotes.map((n) => n.text));
     const c = r.getCell(1);
-    c.value = _safeCell(noteStr);
+    c.value = noteStr;
     c.font = { name: "Calibri", size: 9, color: { argb: "FF475569" } };
     c.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
     for (let col = 1; col <= totalCols; col++) {

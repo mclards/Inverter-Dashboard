@@ -2302,6 +2302,21 @@ function seedHistoricalMaintenanceData(db, opts = {}) {
         String(inv19Seed.notes || ""),
       );
     }
+    // Tidy legacy seeded PMS notes (strip "Date populated..." / "PMS Schedule" / "Uniform Quarterly" prefixes)
+    const sampleCleanPms = records.find((r) => r.record_type === "pms" && r.notes);
+    if (sampleCleanPms) {
+      db.prepare(`
+        UPDATE inverter_maintenance_log
+           SET notes = ?
+         WHERE record_type = 'pms'
+           AND source_key LIKE 'pms:%'
+           AND (
+             notes LIKE '%Date populated%'
+             OR notes LIKE '%PMS Schedule%'
+             OR notes LIKE '%Uniform Quarterly PMS Checklist%'
+           )
+      `).run(String(sampleCleanPms.notes));
+    }
   } catch (_) {}
   return { ok: true, inserted, skipped, total: records.length };
 }

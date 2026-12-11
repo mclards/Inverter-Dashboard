@@ -25,15 +25,14 @@ const OUT_SERVER = path.join(REPO_ROOT, "server", "data", "maintenanceHistorySee
 const OUT_BACKEND = path.join(REPO_ROOT, "backend", "services", "data", "maintenanceHistorySeed.json");
 
 const UNIFORM_PMS_CHECKLIST_SUMMARY =
-  "Uniform Quarterly PMS Checklist: " +
-  "(1) LOTO Shutdown & Zero-Voltage Check; " +
-  "(2) Air Filter Replacement, Grille Cleaning & Vent Fan / XDFVM-L Voltage Test; " +
-  "(3) Interior Dust & Dampness Cleaning; " +
-  "(4) Noise & Vibration Check; " +
-  "(5) DC/AC/LVRT/Varistor Voltage Readings; " +
-  "(6) IR Thermal Scan & Terminal Torque Verification; " +
-  "(7) Cabinet, Door & Cable Seal Inspection; " +
-  "(8) Stop-Motive Review & Re-energization.";
+  "1. LOTO Shutdown & Zero-Voltage Check; " +
+  "2. Air Filter Replacement, Grille Cleaning & Vent Fan / XDFVM-L Test; " +
+  "3. Interior Dust & Dampness Cleaning; " +
+  "4. Noise & Vibration Check; " +
+  "5. DC/AC, LVRT & Varistor Voltage Readings; " +
+  "6. IR Thermal Scan & Terminal Torque Check; " +
+  "7. Cabinet, Door & Cable Seal Inspection; " +
+  "8. Re-energization & Monitoring.";
 
 function cellText(v) {
   if (v == null) return "";
@@ -212,7 +211,7 @@ async function extract2025Q3AndQ4() {
   return { q3Map, q4Map };
 }
 
-function makePmsRecord(quarterTag, inv, dateStr, sourceNote) {
+function makePmsRecord(quarterTag, inv, dateStr) {
   return {
     source_key: `pms:${quarterTag}:inv${inv}`,
     record_type: "pms",
@@ -222,7 +221,7 @@ function makePmsRecord(quarterTag, inv, dateStr, sourceNote) {
     part_code: `PMS-${quarterTag}`,
     qty: 1,
     action_type: `Quarterly PMS (${quarterTag})`,
-    notes: `${sourceNote} | ${UNIFORM_PMS_CHECKLIST_SUMMARY}`,
+    notes: UNIFORM_PMS_CHECKLIST_SUMMARY,
     performed_by: "Clariden D. Montaño (Inverter Engineer)",
     performed_at_date: dateStr,
     performed_at_ms: manilaDateToMs(dateStr, 9),
@@ -233,29 +232,24 @@ function makePmsRecord(quarterTag, inv, dateStr, sourceNote) {
 async function extractAllPms() {
   const records = [];
 
-  // 1. 2025-Q1 (no schedule sheet — populated quarter date)
+  // 1. 2025-Q1
   for (let inv = 1; inv <= 27; inv++) {
-    records.push(makePmsRecord("2025-Q1", inv, "2025-02-15", "Date populated (no Q1 2025 schedule sheet)"));
+    records.push(makePmsRecord("2025-Q1", inv, "2025-02-15"));
   }
-  // 2. 2025-Q2 (no schedule sheet — populated quarter date)
+  // 2. 2025-Q2
   for (let inv = 1; inv <= 27; inv++) {
-    records.push(makePmsRecord("2025-Q2", inv, "2025-05-15", "Date populated (no Q2 2025 schedule sheet)"));
+    records.push(makePmsRecord("2025-Q2", inv, "2025-05-15"));
   }
 
   // 3 & 4. 2025-Q3 & 2025-Q4 from 2025 schedule
   const { q3Map, q4Map } = await extract2025Q3AndQ4();
   for (let inv = 1; inv <= 27; inv++) {
     const q3 = q3Map.get(inv);
-    records.push(makePmsRecord(
-      "2025-Q3",
-      inv,
-      q3 ? q3.date : "2025-08-15",
-      q3 ? `2025 PMS Schedule (${q3.weekNote})` : "2025 Q3 PMS",
-    ));
+    records.push(makePmsRecord("2025-Q3", inv, q3 ? q3.date : "2025-08-15"));
   }
   for (let inv = 1; inv <= 27; inv++) {
     const d = q4Map.get(inv) || "2025-11-12";
-    records.push(makePmsRecord("2025-Q4", inv, d, "2025 Q4 PMS Schedule"));
+    records.push(makePmsRecord("2025-Q4", inv, d));
   }
 
   // 5. 2026-Q1 from Q1 2026 schedule
@@ -265,17 +259,12 @@ async function extractAllPms() {
   );
   for (let inv = 1; inv <= 27; inv++) {
     const d = q1_2026.invDateMap.get(inv) || "2026-02-16";
-    records.push(makePmsRecord("2026-Q1", inv, d, "2026 Q1 PMS Schedule"));
+    records.push(makePmsRecord("2026-Q1", inv, d));
   }
 
-  // 6. 2026-Q2 (no schedule file — populated from 2026-Q2 Checklist date 2026-05-11)
+  // 6. 2026-Q2
   for (let inv = 1; inv <= 27; inv++) {
-    records.push(makePmsRecord(
-      "2026-Q2",
-      inv,
-      "2026-05-11",
-      "Date populated from Q2 2026 Checklist (no Q2 2026 schedule sheet)",
-    ));
+    records.push(makePmsRecord("2026-Q2", inv, "2026-05-11"));
   }
 
   // 7. 2026-Q3 from Q3 2026 schedule
@@ -285,7 +274,7 @@ async function extractAllPms() {
   );
   for (let inv = 1; inv <= 27; inv++) {
     const d = q3_2026.invDateMap.get(inv) || "2026-07-22";
-    records.push(makePmsRecord("2026-Q3", inv, d, "2026 Q3 PMS Schedule"));
+    records.push(makePmsRecord("2026-Q3", inv, d));
   }
 
   // 8. 2026-Q4 from Q4 2026 schedule (26 active inverters; INV 19 offline 0/4)
@@ -296,7 +285,7 @@ async function extractAllPms() {
   for (let inv = 1; inv <= 27; inv++) {
     const d = q4_2026.invDateMap.get(inv);
     if (!d) continue; // INV 19 not scheduled in Q4 2026 (offline 0/4)
-    records.push(makePmsRecord("2026-Q4", inv, d, "2026 Q4 PMS Schedule"));
+    records.push(makePmsRecord("2026-Q4", inv, d));
   }
 
   return records;

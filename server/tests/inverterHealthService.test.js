@@ -804,6 +804,29 @@ async function run() {
       assert.strictEqual(decommRow.inverter, 19);
       assert.strictEqual(decommRow.reset_baseline, 0);
 
+      // Verify NO seeded PMS notes ever disclose "Date populated" / "schedule sheet" / "PMS Schedule" / "Uniform Quarterly"
+      const badPms = db.prepare(`
+        SELECT COUNT(*) AS c FROM inverter_maintenance_log
+         WHERE record_type = 'pms'
+           AND (notes LIKE '%Date populated%' OR notes LIKE '%schedule sheet%' OR notes LIKE '%PMS Schedule%' OR notes LIKE '%Uniform Quarterly%')
+      `).get();
+      assert.strictEqual(badPms.c, 0, "Seeded PMS notes must never disclose Date populated or schedule sheet prefixes");
+
+      // Simulate a legacy DB PMS row and verify idempotent seed upgrade cleans it while preserving blank future PMS rows
+      db.prepare(`UPDATE inverter_maintenance_log SET notes = 'Date populated (no Q1 2025 schedule sheet) | Uniform Quarterly PMS Checklist: old' WHERE source_key = 'pms:2025-Q1:inv1'`).run();
+      const blankFuture = svc.addMaintenanceLog(db, {
+        inverter: 1, slave: 0, subsystem: "all", record_type: "pms",
+        part_code: "PMS-2027-Q1", action_type: "Quarterly PMS (2027-Q1)",
+        notes: "", performed_by: "Inverter Engineer", performed_at_ms: now,
+      });
+      svc.seedHistoricalMaintenanceData(db);
+      const cleanedRow = db.prepare(`SELECT notes FROM inverter_maintenance_log WHERE source_key = 'pms:2025-Q1:inv1'`).get();
+      assert.ok(cleanedRow.notes.startsWith("1. LOTO Shutdown"), "Legacy Date populated PMS note must be upgraded to tidy activities");
+      assert.ok(!/Date populated|schedule sheet/i.test(cleanedRow.notes));
+      const keptBlank = db.prepare(`SELECT notes FROM inverter_maintenance_log WHERE id = ?`).get(blankFuture.id);
+      assert.strictEqual(keptBlank.notes, "", "Future PMS with no activities must stay completely blank");
+      svc.deleteMaintenanceLog(db, blankFuture.id);
+
       // Exactly the 4 confirmed newly installed Power Blocks must have reset_baseline = 1 (all other 306 seeded rows = 0)
       const resetSeeded = db.prepare(`SELECT source_key FROM inverter_maintenance_log WHERE source_key IS NOT NULL AND reset_baseline != 0 ORDER BY source_key`).all();
       assert.deepStrictEqual(

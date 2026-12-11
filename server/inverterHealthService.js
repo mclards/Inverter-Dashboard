@@ -2291,15 +2291,39 @@ function seedHistoricalMaintenanceData(db, opts = {}) {
   });
 
   runTx(records);
-  // Upgrade confirmed newly-installed Power Block rows (if previously seeded with reset_baseline=0)
-  // so their pre-replacement alarms/stops are excluded and they score fresh from install date.
+  // Upgrade confirmed newly-installed Power Block & simultaneous AC Contactor rows
+  // (and retire legacy mistaken pb-new:inv10:n1 seed, since INV 10 N2 is the verified new unit)
+  // so their pre-replacement alarms/stops are excluded and install dates/notes stay synchronized.
   try {
-    db.prepare(`
+    db.prepare(`DELETE FROM inverter_maintenance_log WHERE source_key = 'pb-new:inv10:n1'`).run();
+    const syncKeys = [
+      "pb-new:inv14:n3", "ctr-new:inv14:n3",
+      "pb-new:inv14:n4", "ctr-new:inv14:n4",
+      "pb-new:inv9:n3",  "ctr-new:inv9:n3",
+      "pb-new:inv10:n2", "ctr-new:inv10:n2",
+    ];
+    const updSeed = db.prepare(`
       UPDATE inverter_maintenance_log
-         SET subsystem = 'all', reset_baseline = 1
-       WHERE source_key IN ('pb-new:inv10:n1', 'pb-new:inv9:n3', 'pb-new:inv14:n3', 'pb-new:inv14:n4')
-         AND (reset_baseline = 0 OR subsystem != 'all')
-    `).run();
+         SET inverter = ?, slave = ?, subsystem = ?, part_code = ?, qty = ?,
+             action_type = ?, notes = ?, performed_at_ms = ?, reset_baseline = ?
+       WHERE source_key = ?
+    `);
+    for (const sk of syncKeys) {
+      const rec = records.find((r) => r.source_key === sk);
+      if (!rec) continue;
+      updSeed.run(
+        Number(rec.inverter),
+        Number(rec.slave || 0),
+        String(rec.subsystem || "all"),
+        String(rec.part_code || ""),
+        rec.qty != null ? Number(rec.qty) : null,
+        String(rec.action_type || ""),
+        String(rec.notes || ""),
+        Number(rec.performed_at_ms),
+        Number(rec.reset_baseline) ? 1 : 0,
+        sk,
+      );
+    }
     // Sync INV 19 fire-incident note if previously seeded as DECOMM-FIRE or containing raw MOTIVO_PARO code
     const inv19Seed = records.find((r) => r.source_key === "decomm:inv19:fire");
     if (inv19Seed) {

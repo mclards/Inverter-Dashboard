@@ -849,7 +849,7 @@ function _eApplyPrint(ws, repeatRows = null, fitHeight = 0) {
 function _eBuildIssueAndAction(inv) {
   const isDecomm = inv.tier === "decommissioned";
   const isOff = isDecomm || inv.tier === "offline" || (inv.future_proofing?.configured_stages ?? 0) === 0;
-  const primaryBase = String(inv.top_findings?.[0]?.text || "Healthy — no active hardware faults");
+  const primaryBase = String(inv.top_findings?.[0]?.text || "Healthy — no active critical inverter faults");
   const primarySev = inv.top_findings?.[0]?.severity || "ok";
   const issueLines = [primaryBase];
 
@@ -877,7 +877,7 @@ function _eBuildIssueAndAction(inv) {
         : minDays != null && minDays <= 15 ? `active ${minDays}d ago`
         : minDays != null && minDays <= 30 ? `monitoring (${minDays}d ago)`
         : minDays != null ? `last ${minDays}d ago` : "";
-      issueLines.push(`HW Faults (${totalEp}): ${topAl.join("; ")}${recTag ? ` — ${recTag}` : ""}`);
+      issueLines.push(`Critical Faults (${totalEp}): ${topAl.join("; ")}${recTag ? ` — ${recTag}` : ""}`);
     }
   }
 
@@ -1039,7 +1039,7 @@ function _buildExecSubsystemBarChartXml({ title, sheetName, startRow, endRow, ca
  *    - Sheet 3: Health Trend Matrix  (Newest-first daily health heatmap + Fleet Avg)
  *    - Sheet 4: PMS Compliance       (Newest-first Period × Inverter compliance matrix + Fleet %)
  *    - Sheet 5: CMS & Spare Parts    (Newest-first spare parts, Power Blocks, & incident ledger)
- *    - Sheet 6: Alarms History       (Newest-first daytime alarms >= 5s, 1000H subtracted, red bold HW faults)
+ *    - Sheet 6: Alarms History       (Newest-first daytime alarms >= 5s, 1000H subtracted, red bold critical faults)
  *    - Sheet 7: Downtime Analysis    (Newest-first full-inverter daytime outage minutes + Fleet Totals)
  */
 async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
@@ -1354,10 +1354,10 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     },
     {
       c1: 15, c2: 16, accent: EC.redBadge,
-      label: "HARDWARE FAULTS",
+      label: "CRITICAL INVERTER FAULTS",
       val: { formula: `SUM('Alarms History'!B9:${lastInvColL}9)`, result: totalHwFleet },
       numFmt: "#,##0", valColor: EC.redDeep,
-      sub: "Confirmed Hardware Fault Events",
+      sub: "Confirmed Critical Inverter Faults",
     },
     {
       c1: 17, c2: 18, accent: EC.inkSecond,
@@ -1431,7 +1431,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
   // Row 26: Priority Table Column Headers
   const pHdr = wsExec.getRow(26);
-  pHdr.height = 25;
+  pHdr.height = 28;
   wsExec.mergeCells("J26:M26"); // Width = 78.0
   wsExec.mergeCells("N26:R26"); // Width = 80.0
   const pHeaders = [
@@ -1441,7 +1441,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     { c: 5,  lbl: "Health %",                      align: "center" },
     { c: 6,  lbl: "Nodes",                         align: "center" },
     { c: 7,  lbl: "Capacity Gap",                  align: "center" },
-    { c: 8,  lbl: "HW Faults",                     align: "center" },
+    { c: 8,  lbl: "Critical Faults",               align: "center" },
     { c: 9,  lbl: "Downtime",                      align: "center" },
     { c: 10, lbl: "Key Engineering Finding",       align: "left" },
     { c: 14, lbl: "Recommended Management Action", align: "left" },
@@ -1454,7 +1454,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     const cell = pHdr.getCell(h.c);
     cell.value = h.lbl;
     cell.font = _eFont(9.5, { bold: true, color: EC.white });
-    cell.alignment = { vertical: "middle", horizontal: h.align };
+    cell.alignment = { vertical: "middle", horizontal: h.align, wrapText: true };
   }
 
   const priorityUnits = invertersByUrgency.filter((i) => i.tier !== "healthy").slice(0, 10);
@@ -1694,7 +1694,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     { key: "igbt",   label: "IGBTs",              width: 8.5,  align: "center" },
     { key: "ac",     label: "AC (K1)",            width: 9.0,  align: "center" },
     { key: "cool",   label: "Cooling",            width: 9.0,  align: "center" },
-    { key: "hw",     label: "HW Faults",          width: 10.5, align: "center" },
+    { key: "hw",     label: "Critical Faults",    width: 11.5, align: "center" },
     { key: "dt",     label: "Downtime",           width: 12.0, align: "center" },
     { key: "pms",    label: "Last PMS",           width: 12.0, align: "center" },
     { key: "cms",    label: "CMS",                width: 7.5,  align: "center" },
@@ -1893,14 +1893,14 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   scTot.getCell(1).value = "Total";
   scTot.getCell(2).value = `Fleet (${invCount})`;
   scTot.getCell(4).value = "Average";
-  scTot.getCell(5).value = { formula: `AVERAGE(E${SC_DATA_START}:E${SC_DATA_END})`, result: avgHealth };
+  scTot.getCell(5).value = { formula: `IFERROR(AVERAGE(E${SC_DATA_START}:E${SC_DATA_END}),0)`, result: avgHealth };
   scTot.getCell(5).numFmt = '0.0"%"';
   scTot.getCell(7).value = `${activeStages}/${totalBays}`;
-  scTot.getCell(12).value = { formula: `AVERAGE(L${SC_DATA_START}:L${SC_DATA_END})`, result: avgIgbt };
+  scTot.getCell(12).value = { formula: `IFERROR(AVERAGE(L${SC_DATA_START}:L${SC_DATA_END}),0)`, result: avgIgbt };
   scTot.getCell(12).numFmt = '0"%"';
-  scTot.getCell(13).value = { formula: `AVERAGE(M${SC_DATA_START}:M${SC_DATA_END})`, result: avgAc };
+  scTot.getCell(13).value = { formula: `IFERROR(AVERAGE(M${SC_DATA_START}:M${SC_DATA_END}),0)`, result: avgAc };
   scTot.getCell(13).numFmt = '0"%"';
-  scTot.getCell(14).value = { formula: `AVERAGE(N${SC_DATA_START}:N${SC_DATA_END})`, result: avgCool };
+  scTot.getCell(14).value = { formula: `IFERROR(AVERAGE(N${SC_DATA_START}:N${SC_DATA_END}),0)`, result: avgCool };
   scTot.getCell(14).numFmt = '0"%"';
   scTot.getCell(15).value = { formula: `SUM(O${SC_DATA_START}:O${SC_DATA_END})`, result: totalHwFleet };
   scTot.getCell(15).numFmt = "#,##0";
@@ -2358,7 +2358,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   // ═══════════════════════════════════════════════════════════════════════════
   const alCols = 1 + invCount;
   const wsAl = wb.addWorksheet("Alarms History", { properties: { tabColor: { argb: EC.redBadge } } });
-  wsAl.getColumn(1).width = 25;
+  wsAl.getColumn(1).width = 27;
 
   _eWriteSheetBanner(
     wsAl, alCols,
@@ -2366,13 +2366,15 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     "Newest date at top  |  Daytime (06:00–17:30 PHT) alarms >= 5s (Manual Stop 1000H subtracted)  |  Ranking: 1 = most alarms",
   );
   const alLegSpan = Math.max(1, Math.min(2, Math.floor((alCols - 1) / 8) || 1));
+  const alRedSpan = Math.max(1, Math.min(5, alCols - 1 - alLegSpan * 4));
+  const alStdSpan = Math.max(1, Math.min(4, alCols - 1 - alLegSpan * 4 - alRedSpan));
   _eWriteLegendBar(wsAl, 4, [
-    { label: "0 Alarms (—)",                   span: alLegSpan, fill: _eFill(EC.greenTint),  font: _eFont(9, { bold: true, color: EC.greenDeep }), borderColor: EC.greenBdr },
-    { label: "1–3 Alarms",                     span: alLegSpan, fill: _eFill(EC.amberRich),  font: _eFont(9, { bold: true, color: EC.amberDeep }), borderColor: EC.amberBdr },
-    { label: "4–5 Alarms",                     span: alLegSpan, fill: _eFill(EC.orangeRich), font: _eFont(9, { bold: true, color: EC.orangeDeep }), borderColor: EC.orangeBdr },
-    { label: "6+ Alarms",                      span: alLegSpan, fill: _eFill(EC.redRich),    font: _eFont(9, { bold: true, color: EC.redDeep }), borderColor: EC.redBdr },
-    { label: "Red Bold = Hardware Fault",      span: Math.max(1, Math.min(4, alCols - 1 - alLegSpan * 4)), fill: _eFill(EC.white), font: _eFont(9, { bold: true, color: EC.redDeep }), borderColor: EC.redBdr },
-    { label: "Charcoal = Operational / Grid",  span: Math.max(1, Math.min(3, alCols - 1 - alLegSpan * 4 - 4)), fill: _eFill(EC.white), font: _eFont(9, { bold: true, color: EC.inkPrimary }), borderColor: EC.borderDark },
+    { label: "0 Alarms (—)",                      span: alLegSpan, fill: _eFill(EC.greenTint),  font: _eFont(9, { bold: true, color: EC.greenDeep }), borderColor: EC.greenBdr },
+    { label: "1–3 Alarms",                        span: alLegSpan, fill: _eFill(EC.amberRich),  font: _eFont(9, { bold: true, color: EC.amberDeep }), borderColor: EC.amberBdr },
+    { label: "4–5 Alarms",                        span: alLegSpan, fill: _eFill(EC.orangeRich), font: _eFont(9, { bold: true, color: EC.orangeDeep }), borderColor: EC.orangeBdr },
+    { label: "6+ Alarms",                         span: alLegSpan, fill: _eFill(EC.redRich),    font: _eFont(9, { bold: true, color: EC.redDeep }), borderColor: EC.redBdr },
+    { label: "Red Bold = Critical Inverter Fault", span: alRedSpan, fill: _eFill(EC.white),     font: _eFont(9, { bold: true, color: EC.redDeep }), borderColor: EC.redBdr },
+    { label: "Charcoal = Operational / Grid",     span: alStdSpan, fill: _eFill(EC.white),     font: _eFont(9, { bold: true, color: EC.inkPrimary }), borderColor: EC.borderDark },
   ], alCols);
   wsAl.getRow(5).height = 7;
 
@@ -2407,14 +2409,14 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     c.numFmt = "#,##0";
     c.font = _eFont(9.5, { bold: true, color: v >= 200 ? EC.orangeDeep : EC.inkPrimary });
   });
-  _writeAlSummary(8, "Hardware Faults (Raw)", EC.canvasSoft, EC.redDeep, (c, n) => {
+  _writeAlSummary(8, "Critical Faults (Raw)", EC.canvasSoft, EC.redDeep, (c, n) => {
     const v = alarmCriticalRawByInv[n] || 0;
     c.value = v;
     c.numFmt = "#,##0";
     c.fill = v > 0 ? _eFill(EC.redSoft) : _eFill(EC.greenSoft);
     c.font = _eFont(9.5, { bold: v > 0, color: v > 0 ? EC.redDeep : EC.greenDeep });
   });
-  _writeAlSummary(9, "Hardware Faults (Confirmed)", EC.redTint, EC.redDeep, (c, n) => {
+  _writeAlSummary(9, "Critical Faults (Confirmed)", EC.redTint, EC.redDeep, (c, n) => {
     const v = hwScoredByInv[n] || 0;
     c.value = v;
     c.numFmt = "#,##0";
@@ -3406,7 +3408,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     ["CMS / Spare Parts", `${cmsCnt} logged (${hc.spare_parts_count || 0} spare parts)`],
     ["New Power Blocks", newPbSummary],
     ["Report History Used", `${hc.report_days || 0} days (${hc.report_first_date || "—"} → ${hc.report_last_date || "—"})`],
-    ["Critical Alarm Policy", "Solar-window hardware faults (>= 5s)"],
+    ["Critical Alarm Policy", "Solar-window critical inverter faults (>= 5s)"],
   ];
 
   // Header bar for Maintenance Context (Cols A-D)
@@ -3512,7 +3514,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
       ? `Decommissioned (${fp.decommissioned_reason || "Retired"})`
       : (isPassOos
           ? `Out of Service (${fp.out_of_service_reason || "Incident"} — Pending Replacement)`
-          : (!st.configured ? "Disabled / Empty Node" : (st.top_issue || "Healthy — no active hardware faults")));
+          : (!st.configured ? "Disabled / Empty Node" : (st.top_issue || "Healthy — no active critical inverter faults")));
 
     for (let c = 1; c <= totalCols; c++) {
       r.getCell(c).fill = fill;
@@ -3880,7 +3882,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   const wsAl = _addCleanTableSheet(wb, {
     name: "Critical Alarms",
     title: `${plantName} - ${invTag} Critical Alarms`,
-    subtitle: "Daytime hardware fault episodes (>= 5s), newest first",
+    subtitle: "Daytime critical inverter fault episodes (>= 5s), newest first",
     tabColor: "FFDC2626",
     tierColKey: "status",
     columns: [

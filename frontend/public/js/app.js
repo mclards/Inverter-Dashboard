@@ -30054,9 +30054,9 @@ function renderInverterHealthGrid(data) {
     const critCount = inv.critical_alarms?.total_episodes || 0;
     const alarmBd = Array.isArray(inv.critical_alarms?.breakdown) ? inv.critical_alarms.breakdown : [];
     const alarmSummaryShort = (!isDecomm && !isOos && critCount > 0 && alarmBd.length > 0)
-      ? `HW Alarms (${critCount}): ${alarmBd.slice(0, 3).map((b) => `${b.label} ×${b.episodes}${Array.isArray(b.nodes) && b.nodes.length ? ` (${b.nodes.map((n) => `N${n}`).join(",")})` : ""}`).join("; ")}${alarmBd.length > 3 ? ` +${alarmBd.length - 3} more` : ""}`
+      ? `Critical Faults (${critCount}): ${alarmBd.slice(0, 3).map((b) => `${b.label} ×${b.episodes}${Array.isArray(b.nodes) && b.nodes.length ? ` (${b.nodes.map((n) => `N${n}`).join(",")})` : ""}`).join("; ")}${alarmBd.length > 3 ? ` +${alarmBd.length - 3} more` : ""}`
       : "";
-    const primaryBase = inv.top_findings?.[0]?.text || "Healthy — no active hardware faults";
+    const primaryBase = inv.top_findings?.[0]?.text || "Healthy — no active critical inverter faults";
     const primaryFinding = alarmSummaryShort ? `${primaryBase} · ${alarmSummaryShort}` : primaryBase;
     const primaryTooltip = alarmSummaryShort ? `${primaryBase}\n${alarmSummaryShort}` : primaryBase;
     const primarySev = inv.top_findings?.[0]?.severity || "ok";
@@ -30322,7 +30322,7 @@ async function renderInverterHealthPassport(invNum) {
           <div class="igbt-detail-row"><div class="igbt-detail-label">CMS / Spare Parts</div><div class="igbt-detail-value">${cmsLogsTotal} logged (${hc.spare_parts_count || 0} spare parts)</div></div>
           ${newPbSummary ? `<div class="igbt-detail-row"><div class="igbt-detail-label">New Power Blocks</div><div class="igbt-detail-value" style="color:var(--green,#10b981);font-weight:600">${escapeHtmlForPe(newPbSummary)}</div></div>` : ""}
           <div class="igbt-detail-row"><div class="igbt-detail-label">Report History Used</div><div class="igbt-detail-value">${hc.report_days || 0} days (${hc.report_first_date || "—"} → ${hc.report_last_date || "—"})</div></div>
-          <div class="igbt-detail-row"><div class="igbt-detail-label">Critical Alarm Policy</div><div class="igbt-detail-value">Solar-window hardware faults (≥5s)</div></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">Critical Alarm Policy</div><div class="igbt-detail-value">Solar-window critical inverter faults (≥5s)</div></div>
         </div>
 
         <div class="igbt-detail-section">
@@ -30821,7 +30821,7 @@ function printInverterHealthPassport(data) {
         <td>${st.thermal_derate_min ? st.thermal_derate_min + "m" : "0"}</td>
         <td>${f1(st.iac_imbalance_pct, "%")}</td>
         <td>${f1(st.vac_imbalance_pct, "%")}</td>
-        <td class="col-left">${esc(st.top_issue || "Healthy — no active hardware faults")}</td>
+        <td class="col-left">${esc(st.top_issue || "Healthy — no active critical inverter faults")}</td>
       </tr>`;
   }).join("");
 
@@ -30864,7 +30864,7 @@ function printInverterHealthPassport(data) {
           <td class="col-left">${esc((a.critical_labels || []).join(" + "))}</td>
           <td>${a.live ? '<b style="color:#ef4444">LIVE</b>' : `${a.duration_s ?? 0}s`}</td>
         </tr>`).join("")}</tbody></table>`
-    : `<div class="muted">No critical hardware-fault alarms in this window.</div>`;
+    : `<div class="muted">No critical inverter fault alarms in this window.</div>`;
 
   const maintLogs = (data.maintenance_log || []).slice(0, 14);
   const maintSectionHtml = maintLogs.length > 0
@@ -31068,7 +31068,7 @@ function printInverterHealthPassport(data) {
         <div class="kv-row"><span class="kv-k">CMS / Spare Parts</span><span class="kv-v">${cmsLogsPrintCnt} logged (${hc.spare_parts_count || 0} spares)</span></div>
         <div class="kv-row"><span class="kv-k">New Power Blocks</span><span class="kv-v">${esc(newPbTxt)}</span></div>
         <div class="kv-row"><span class="kv-k">Report History Used</span><span class="kv-v">${hc.report_days || 0}d (${esc(hc.report_first_date || "—")} → ${esc(hc.report_last_date || "—")})</span></div>
-        <div class="kv-row"><span class="kv-k">Critical Alarm Policy</span><span class="kv-v">Solar-window hardware faults (≥5s)</span></div>
+        <div class="kv-row"><span class="kv-k">Critical Alarm Policy</span><span class="kv-v">Solar-window critical inverter faults (≥5s)</span></div>
       </div>
       <div class="card">
         <div class="sec-title">External DC Field &amp; Diagnostics (Not Scored · 0%)</div>

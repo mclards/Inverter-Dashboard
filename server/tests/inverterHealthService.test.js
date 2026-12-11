@@ -495,7 +495,7 @@ async function run() {
       assert.ok(String(execWs.getCell(6, 11).value).includes("MWac"), "Pnominal KPI must show MWac");
       assert.ok(String(execWs.getCell(7, 11).value).includes("0.917 MWac / 4 Nodes"));
       assert.strictEqual(execWs.getCell(5, 13).value, "UNITS NEEDING ACTION");
-      assert.strictEqual(execWs.getCell(5, 15).value, "HARDWARE FAULTS");
+      assert.strictEqual(execWs.getCell(5, 15).value, "CRITICAL INVERTER FAULTS");
       assert.strictEqual(execWs.getCell(5, 17).value, "TOTAL DOWNTIME");
       // Last row of Executive Summary must be Cooling & Thermal basis row (NO confidential footer below)
       assert.strictEqual(String(execWs.getRow(execWs.rowCount).getCell(2).value).trim(), "Cooling & Thermal");
@@ -528,7 +528,7 @@ async function run() {
       assert.strictEqual(uiWs.getCell(8, 8).value, "N1");
       assert.strictEqual(uiWs.getCell(8, 12).value, "IGBTs");
       assert.strictEqual(uiWs.getCell(8, 13).value, "AC (K1)");
-      assert.strictEqual(uiWs.getCell(8, 15).value, "HW Faults");
+      assert.strictEqual(uiWs.getCell(8, 15).value, "Critical Faults");
       assert.strictEqual(uiWs.getCell(8, 16).value, "Downtime");
       assert.strictEqual(uiWs.getCell(8, 17).value, "Last PMS");
       assert.strictEqual(uiWs.getCell(8, 18).value, "CMS");
@@ -545,7 +545,7 @@ async function run() {
       assert.strictEqual(uiWs.getCell(scSubStart + 3, 6).value, "20%");
 
       // Cross-sheet formula links, uniform '- ' bullets (even single-line!), & zero-clip text wrapping
-      assert.ok(String(uiWs.getCell(9, 15).value?.formula || "").startsWith("'Alarms History'!"), "HW Faults must link to Alarms History");
+      assert.ok(String(uiWs.getCell(9, 15).value?.formula || "").startsWith("'Alarms History'!"), "Critical Faults must link to Alarms History");
       assert.ok(String(uiWs.getCell(9, 16).value?.formula || "").startsWith("'Downtime Analysis'!"), "Downtime must link to Downtime Analysis");
       assert.ok(String(uiWs.getCell(9, 17).value?.formula || "").startsWith("'PMS Compliance'!"), "Last PMS must link to PMS Compliance");
       assert.ok(String(uiWs.getCell(9, 18).value?.formula || "").startsWith("'CMS & Spare Parts'!"), "CMS must link to CMS & Spare Parts");
@@ -615,13 +615,13 @@ async function run() {
       });
       assert.strictEqual(foundCms, true, "Expected logged CMS entry in CMS & Spare Parts sheet");
 
-      // Sheet 6: Alarms History — newest date at top, >=5s solar-window richText codes, red bold hardware fault font, ZERO empty rows
+      // Sheet 6: Alarms History — newest date at top, >=5s solar-window richText codes, red bold critical fault font, ZERO empty rows
       const alWs = wbFleet.getWorksheet("Alarms History");
       assert.strictEqual(alWs.getCell(4, 1).value, "LEGEND");
       assert.strictEqual(alWs.getCell(6, 1).value, "Ranking");
       assert.strictEqual(alWs.getCell(7, 1).value, "Total Daytime Alarms");
-      assert.strictEqual(alWs.getCell(8, 1).value, "Hardware Faults (Raw)");
-      assert.strictEqual(alWs.getCell(9, 1).value, "Hardware Faults (Confirmed)");
+      assert.strictEqual(alWs.getCell(8, 1).value, "Critical Faults (Raw)");
+      assert.strictEqual(alWs.getCell(9, 1).value, "Critical Faults (Confirmed)");
       assert.strictEqual(alWs.getCell(10, 1).value, "Date");
       let prevAlDate = null;
       let foundRedDegrading = false;
@@ -646,10 +646,10 @@ async function run() {
         assert.strictEqual(rowHasAlarm, true, `Alarms History row ${rNum} (${dStr}) must not be an empty row`);
       });
       assert.strictEqual(foundRedDegrading, true, "Expected red bold hardware degrading alarm code in Alarms History");
-      // Cross-sheet coincidence: sum of Alarms History Row 9 === Executive Summary HARDWARE FAULTS KPI
+      // Cross-sheet coincidence: sum of Alarms History Row 9 === Executive Summary CRITICAL INVERTER FAULTS KPI
       let alScoredSum = 0;
       for (let c = 2; c <= 6; c++) alScoredSum += Number(alWs.getCell(9, c).value || 0);
-      assert.strictEqual(cellVal(execWs.getCell(6, 15)), alScoredSum, "Executive Summary Hardware Faults KPI must equal sum of Alarms History Row 9");
+      assert.strictEqual(cellVal(execWs.getCell(6, 15)), alScoredSum, "Executive Summary Critical Inverter Faults KPI must equal sum of Alarms History Row 9");
 
       // Sheet 7: Downtime Analysis — newest date at top, INV 4 15-min simultaneous downtime, live SUM/Hrs formulas, ZERO empty rows
       const dtWs = wbFleet.getWorksheet("Downtime Analysis");
@@ -848,7 +848,7 @@ async function run() {
       svc.deleteMaintenanceLog(db, batch[1].id);
     });
 
-    await test("seedHistoricalMaintenanceData imports all 310 spare-part, PMS & decommissioning records idempotently with fresh baseline on 4 new PBs", () => {
+    await test("seedHistoricalMaintenanceData imports all 314 spare-part, PMS, PB+Contactor & incident records idempotently", () => {
       // Preserve an existing operator row across seeding
       svc.addMaintenanceLog(db, {
         inverter: 27,
@@ -866,20 +866,20 @@ async function run() {
 
       const first = svc.seedHistoricalMaintenanceData(db);
       assert.strictEqual(first.ok, true);
-      assert.strictEqual(first.total, 310);
-      assert.strictEqual(first.inserted, 310);
+      assert.strictEqual(first.total, 314);
+      assert.strictEqual(first.inserted, 314);
       assert.strictEqual(first.skipped, 0);
 
       // Re-run must be 100% idempotent
       const second = svc.seedHistoricalMaintenanceData(db);
       assert.strictEqual(second.ok, true);
       assert.strictEqual(second.inserted, 0);
-      assert.strictEqual(second.skipped, 310);
+      assert.strictEqual(second.skipped, 314);
 
-      // Total rows = 310 seeded + 1 operator row
+      // Total rows = 314 seeded + 1 operator row
       const counts = db.prepare(`SELECT record_type, COUNT(*) AS c FROM inverter_maintenance_log GROUP BY record_type`).all();
       const byType = Object.fromEntries(counts.map((r) => [r.record_type, r.c]));
-      assert.strictEqual(byType.spare_part, 94);
+      assert.strictEqual(byType.spare_part, 98);
       assert.strictEqual(byType.pms, 215);
       assert.strictEqual(byType.maintenance, 2);
 
@@ -912,22 +912,33 @@ async function run() {
       assert.strictEqual(keptBlank.notes, "", "Future PMS with no activities must stay completely blank");
       svc.deleteMaintenanceLog(db, blankFuture.id);
 
-      // Exactly the 4 confirmed newly installed Power Blocks must have reset_baseline = 1 (all other 306 seeded rows = 0)
+      // Exactly the 4 confirmed newly installed Power Blocks + 4 simultaneous AC Contactor replacements must have reset_baseline = 1
       const resetSeeded = db.prepare(`SELECT source_key FROM inverter_maintenance_log WHERE source_key IS NOT NULL AND reset_baseline != 0 ORDER BY source_key`).all();
       assert.deepStrictEqual(
         resetSeeded.map((r) => r.source_key),
-        ["pb-new:inv10:n1", "pb-new:inv14:n3", "pb-new:inv14:n4", "pb-new:inv9:n3"],
+        [
+          "ctr-new:inv10:n2", "ctr-new:inv14:n3", "ctr-new:inv14:n4", "ctr-new:inv9:n3",
+          "pb-new:inv10:n2",  "pb-new:inv14:n3",  "pb-new:inv14:n4",  "pb-new:inv9:n3",
+        ],
       );
+      // Verify legacy mistaken pb-new:inv10:n1 does not exist and is automatically retired if present
+      assert.strictEqual(db.prepare(`SELECT COUNT(*) AS c FROM inverter_maintenance_log WHERE source_key = 'pb-new:inv10:n1'`).get().c, 0);
+
       const afterScore = svc.computeFleetInverterHealth(ctx, { windowDays: 90, now })
         .inverters.find((i) => i.inverter === 1).critical_alarms.total_episodes;
       assert.strictEqual(afterScore, beforeScore);
 
-      // Check INV 10 N1, INV 9 N3, INV 14 N3 & N4 confirmed new Power Blocks exist in DB with fresh baseline
-      for (const [invId, sl] of [[10, 1], [9, 3], [14, 3], [14, 4]]) {
+      // Check INV 14 N3/N4 (2026-11-10) and INV 9 N3 / INV 10 N2 (2026-11-11) new Power Blocks + simultaneous AC Contactors
+      for (const [invId, sl] of [[14, 3], [14, 4], [9, 3], [10, 2]]) {
         const pb = db.prepare(`SELECT * FROM inverter_maintenance_log WHERE inverter = ? AND slave = ? AND part_code = 'INV-PB'`).get(invId, sl);
         assert.ok(pb, `Expected INV-PB record for INV ${invId} N${sl}`);
         assert.strictEqual(pb.reset_baseline, 1, `Expected reset_baseline=1 for new PB INV ${invId} N${sl}`);
         assert.strictEqual(pb.subsystem, "all", `Expected subsystem='all' for new PB INV ${invId} N${sl}`);
+        const ctr = db.prepare(`SELECT * FROM inverter_maintenance_log WHERE inverter = ? AND slave = ? AND part_code = 'INV-CTR-370A'`).get(invId, sl);
+        assert.ok(ctr, `Expected simultaneous INV-CTR-370A record for INV ${invId} N${sl}`);
+        assert.strictEqual(ctr.reset_baseline, 1, `Expected reset_baseline=1 for new AC Contactor INV ${invId} N${sl}`);
+        assert.strictEqual(ctr.subsystem, "ac_switchgear", `Expected subsystem='ac_switchgear' for INV ${invId} N${sl}`);
+        assert.strictEqual(ctr.performed_at_ms, pb.performed_at_ms, `AC Contactor replacement must share exact install date with Power Block on INV ${invId} N${sl}`);
       }
 
       // Check historical_context exposes PMS & spare counts on INV 1
@@ -943,7 +954,7 @@ async function run() {
       assert.ok(q1Row, "Expected 2025-Q1 row in pms_matrix");
       assert.strictEqual(q1Row.datesByInv[1], "2025-02-15");
       assert.ok(allFleet.export_events.cms_matrix.dates.length > 0, "Expected CMS dates in cms_matrix");
-      assert.strictEqual(allFleet.export_events.maintenance_log.length, 311);
+      assert.strictEqual(allFleet.export_events.maintenance_log.length, 315);
     });
 
     await test("parseIngeconSerialYear & classifyNodePowerBlock verify old->newer serial replacements", () => {

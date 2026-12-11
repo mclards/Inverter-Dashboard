@@ -41,29 +41,36 @@ const acContactor = require("./acContactorHealth");
 const NON_CRITICAL_ALARM_BITS = Object.freeze([0, 1, 12, 13, 15]);
 const NON_CRITICAL_ALARM_MASK = 0xB003; // (1<<0)|(1<<1)|(1<<12)|(1<<13)|(1<<15)
 
-// All 6 pure inverter hardware-fault alarm bits scored in Inverter Health:
+// All 6 pure inverter hardware-fault alarm bits scored in Inverter Health
+// (per official Inverter Manual AAV2013IQE01_ §19.2–§19.4):
 //   0x09B4 = bits {2, 4, 5, 7, 8, 11}
-//   - bit 2  (0x0004) Current Control Fault      (>=5 min or live)
-//   - bit 4  (0x0010) RMS Overcurrent            (>=5 min or live)
-//   - bit 5  (0x0020) Overtemperature (>80 °C)   (>=5 min or live)
-//   - bit 7  (0x0080) Instantaneous Overcurrent  (>=5 min or live)
-//   - bit 8  (0x0100) AC Protection Fault        (>=5 min or live)
-//   - bit 11 (0x0800) Contactor Fault (K1)       (always field-inspection critical)
+//   - bit 2  (0x0004) Control Current Saturation (>=5s or live)
+//   - bit 4  (0x0010) RMS Overcurrent            (>=5s or live)
+//   - bit 5  (0x0020) Overtemperature (>80 °C)   (always field-inspection critical)
+//   - bit 7  (0x0080) Instantaneous Overcurrent  (always field-inspection critical)
+//   - bit 8  (0x0100) AC Protection Fault        (>=5s or live — covers QAC/QAUX/QM/Q4/Q2n, RVAC, FACn1-3, K1n)
+//   - bit 11 (0x0800) Branch Fault               (always field-inspection critical — Power Block phase branch 1–3)
+// Plus the dedicated Fatal Error lockout code (Manual §19.2 & §19.4.12):
+//   - 0x7FFF (bit 16 synthetic) Fatal Error      (always field-inspection critical; NOT a comm glitch)
 //
 // Excluded from Inverter Health score (external DC field / comms / control noise):
 //   - External DC field: bit 9 (0x0200 DC Protection), bit 10 (0x0400 Insulation/Ground),
-//     bit 14 (0x4000 DC Overvoltage >1000 Vdc) — note: multi-bit IGBT precursors
+//     bit 14 (0x4000 High DC Input Voltage >1000 Vdc) — note: multi-bit IGBT precursors
 //     0x0240 and 0x0210 are still evaluated separately in criticalAlarmPatterns under IGBT.
-//   - Control/comms noise: bit 3 (0x0008 DSP Watchdog), bit 6 (0x0040 ADC/Sync).
-//   - Non-critical grid/ops: bit 0 (0x0001), bit 1 (0x0002), bit 12 (0x1000),
-//     bit 13 (0x2000), bit 15 (0x8000).
+//   - Control/comms noise: bit 3 (0x0008 Reset), bit 6 (0x0040 Hardware/ADC/Sync).
+//   - Non-critical grid/ops: bit 0 (0x0001), bit 1 (0x0002), bit 12 (0x1000 Manual Shutdown),
+//     bit 13 (0x2000 Configuration), bit 15 (0x8000 Panel Voltage / Low Power).
 const EXTERNAL_DIAGNOSTIC_ALARM_BITS = Object.freeze([3, 6, 9, 10, 14]);
 const EXTERNAL_DIAGNOSTIC_ALARM_MASK = 0x4648;
 const CRITICAL_HEALTH_ALARM_MASK = 0x09B4;
+const FATAL_ERROR_ALARM_VALUE = 0x7FFF;
+const FATAL_ERROR_SYNTHETIC_BIT = 16;
+const FATAL_ERROR_SYNTHETIC_MASK = 1 << FATAL_ERROR_SYNTHETIC_BIT; // 0x10000
 // Always-counted inverter hardware trip bits (regardless of duration — INGECON fast
 // hardware trips latch a stop motive and often clear the live alarm bit in <5s):
-//   bit 11 (0x0800 Contactor K1), bit 7 (0x0080 Instantaneous Overcurrent), bit 5 (0x0020 Overtemperature)
-const FIELD_INSPECTION_ALWAYS_MASK = 0x08A0;
+//   bit 11 (0x0800 Branch Fault), bit 7 (0x0080 Instantaneous Overcurrent),
+//   bit 5 (0x0020 Overtemperature), plus 0x7FFF (Fatal Error lockout)
+const FIELD_INSPECTION_ALWAYS_MASK = 0x08A0 | FATAL_ERROR_SYNTHETIC_MASK;
 const HARD_FAULT_ALARM_MASK = FIELD_INSPECTION_ALWAYS_MASK;
 // Sustained inverter hardware faults — require >= 5s duration (or still live un-cleared),
 // excluding brief <5s control-loop blips (e.g. 1-2s 0x0004 glitches):
@@ -110,7 +117,7 @@ function overlapsSolarWindow(startMs, clearedMs, opts = {}) {
 const HEALTH_ALARM_CATALOG = Object.freeze([
   Object.freeze({
     bit: 2, mask: 0x0004, hex: "0004", severity: "fault",
-    label: "Current Control Fault",
+    label: "Control Current Saturation",
     pillars: Object.freeze(["igbt"]),
     weightPerEpisode: 18, singleFloor: 20, recurringFloor: 45,
     action: "Check AC current sensor wiring, inspect back inductors, and check measuring-board connectors.",
@@ -129,7 +136,7 @@ const HEALTH_ALARM_CATALOG = Object.freeze([
     label: "Overtemperature (>80 °C)",
     pillars: Object.freeze(["cooling", "igbt"]),
     weightPerEpisode: 25, singleFloor: 28, recurringFloor: 60,
-    action: "Clean cabinet air filters and heatsinks, check cooling fans, and verify temperature sensors.",
+    action: "Check cooling fans, clean air inlets/filters and heatsinks, and verify the radiator thermal switches and NTC temperature sensor.",
     spare: "Cooling Fan / Air Filter",
   }),
   Object.freeze({
@@ -145,22 +152,59 @@ const HEALTH_ALARM_CATALOG = Object.freeze([
     label: "AC Protection Fault",
     pillars: Object.freeze(["ac_switchgear"]),
     weightPerEpisode: 35, singleFloor: 35, recurringFloor: 65,
-    action: "Check AC breakers (Qac/Qaux/Q2/Q4), AC surge arresters, AC phase fuses, and AC Contactor (K1).",
+    action: "Check AC breakers (QAC/QAUX/QM/Q4/Q2n), AC surge arresters (RVAC), AC fuses (FACn1-3), and AC Contactor (K1n).",
     spare: "AC Surge Arrester / AC Phase Fuses / AC Breaker",
   }),
   Object.freeze({
     bit: 11, mask: 0x0800, hex: "0800", severity: "critical",
-    label: "Contactor Fault (K1)",
-    pillars: Object.freeze(["ac_switchgear"]),
-    weightPerEpisode: 25, singleFloor: 28, recurringFloor: 58,
-    action: "Isolate AC and check AC Contactor (K1) contacts, coil resistance, and auxiliary feedback switch.",
-    spare: "AC Contactor (K1)",
+    label: "Branch Fault",
+    pillars: Object.freeze(["igbt"]),
+    weightPerEpisode: 35, singleFloor: 35, recurringFloor: 70,
+    action: "Inspect the Power Block phase branches (1–3) and gate-drive connections; replace the Power Block if recurring.",
+    spare: "Power Block",
   }),
 ]);
 
+// Dedicated Fatal Error lockout sentinel (Manual AAV2013IQE01_ §19.2 & §19.4.12).
+// 0x7FFF is a single combined lockout code (NOT a 15-bit sum of individual alarms).
+const FATAL_ERROR_ALARM_SPEC = Object.freeze({
+  bit: FATAL_ERROR_SYNTHETIC_BIT,
+  mask: FATAL_ERROR_SYNTHETIC_MASK,
+  hex: "7FFF",
+  alarm_value: FATAL_ERROR_ALARM_VALUE,
+  severity: "critical",
+  label: "Fatal Error",
+  pillars: Object.freeze(["igbt", "ac_switchgear", "cooling"]),
+  weightPerEpisode: 40,
+  singleFloor: 45,
+  recurringFloor: 75,
+  action: "Inspect Power Block phase branches, AC Contactor (K1n), cooling fans, and radiator thermal switches/NTC — Fatal Error (7FFFH) locks out until reset.",
+  spare: "Power Block / AC Contactor (K1) / Cooling Fan",
+});
+
+const SCORED_ALARM_SPECS = Object.freeze([
+  ...HEALTH_ALARM_CATALOG,
+  FATAL_ERROR_ALARM_SPEC,
+]);
+
 const HEALTH_ALARM_BY_BIT = Object.freeze(
-  Object.fromEntries(HEALTH_ALARM_CATALOG.map((a) => [a.bit, a])),
+  Object.fromEntries(SCORED_ALARM_SPECS.map((a) => [a.bit, a])),
 );
+
+/**
+ * stripManualStopMask(rawVal) → number (16-bit)
+ *
+ * Per Inverter Manual AAV2013IQE01_ §19.1.3 & §19.2, displayed/logged alarm codes
+ * are the hexadecimal sum of active alarms. When an operator manually stops the
+ * inverter (1000H, bit 12) after a prior alarm (e.g. 0200H -> 1200H, 0003H -> 1003H),
+ * subtracting 1000H recovers the underlying fault code (pure 1000H -> 0).
+ * Exception: 7FFFH is the dedicated Fatal Error lockout code and is preserved verbatim.
+ */
+function stripManualStopMask(rawVal) {
+  const v = Number(rawVal) & 0xFFFF;
+  if (v === FATAL_ERROR_ALARM_VALUE) return FATAL_ERROR_ALARM_VALUE;
+  return v & ~0x1000;
+}
 
 // ─── Complete 31-Entry Stop-Reason Motive Classification (0..30) ─────────────
 // Non-critical / normal operational / external-grid stop motives (EXCLUDED):
@@ -413,8 +457,23 @@ function filterHardwareAlarmRow(row, opts = {}) {
     return { accepted: false, criticalBits: 0, skipReason: "zero" };
   }
   const low16 = rawVal & 0xFFFF;
-  if (_popcount16(low16) > MAX_PLAUSIBLE_ALARM_BITS) {
+  const isFatalError = low16 === FATAL_ERROR_ALARM_VALUE;
+  if (!isFatalError && _popcount16(low16) > MAX_PLAUSIBLE_ALARM_BITS) {
     return { accepted: false, criticalBits: 0, skipReason: "glitch" };
+  }
+
+  const ts = Number(row?.ts || 0);
+  const isLive = row?.cleared_ts == null;
+
+  // Dedicated 0x7FFF Fatal Error lockout (Manual §19.2 & §19.4.12):
+  // Never expand into bits 0..14 and never discard as a comm glitch.
+  if (isFatalError) {
+    if (!isLive && ts > 0 && opts.requireSolarWindow !== false) {
+      if (!overlapsSolarWindow(ts, row?.cleared_ts, opts)) {
+        return { accepted: false, criticalBits: 0, skipReason: "outside_solar_window" };
+      }
+    }
+    return { accepted: true, criticalBits: FATAL_ERROR_SYNTHETIC_MASK, skipReason: null };
   }
 
   let effBits = low16 & CRITICAL_HEALTH_ALARM_MASK;
@@ -428,8 +487,6 @@ function filterHardwareAlarmRow(row, opts = {}) {
     };
   }
 
-  const ts = Number(row?.ts || 0);
-  const isLive = row?.cleared_ts == null;
   const durSec = !isLive && Number.isFinite(Number(row.cleared_ts))
     ? Math.max(0, (Number(row.cleared_ts) - ts) / 1000)
     : Infinity;
@@ -515,7 +572,7 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
   const cutoffMs = Number(opts.cutoffMs) || 0;
 
   const byBit = {};
-  for (const spec of HEALTH_ALARM_CATALOG) {
+  for (const spec of SCORED_ALARM_SPECS) {
     byBit[spec.bit] = {
       bit: spec.bit,
       hex: spec.hex,
@@ -573,7 +630,7 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
       }
 
       const criticalBits = verdict.criticalBits;
-      for (const spec of HEALTH_ALARM_CATALOG) {
+      for (const spec of SCORED_ALARM_SPECS) {
         if ((criticalBits & spec.mask) === 0) continue;
         const entry = byBit[spec.bit];
         entry.raw_rows++;
@@ -598,7 +655,7 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
   const liveLabels = [];
   const activeSpecs = [];
 
-  for (const spec of HEALTH_ALARM_CATALOG) {
+  for (const spec of SCORED_ALARM_SPECS) {
     const e = byBit[spec.bit];
     delete e._accepted_ts;
     totalEpisodes += e.episodes;
@@ -1154,15 +1211,15 @@ function computeInverterHealth(inputs = {}) {
 
     // Compute per-fault-category recency factors (active <=15d, monitoring 16–30d, stabilizing 31–60d, historical >60d)
     const recThermal = computeFaultRecencyFactor(_maxTs(stopLastTs.thermal, alarms.by_bit[5]?.last_ts), now);
-    const recFrama   = computeFaultRecencyFactor(stopLastTs.frama, now);
+    const recFrama   = computeFaultRecencyFactor(_maxTs(stopLastTs.frama, alarms.by_bit[11]?.last_ts), now);
     const recPiAna   = computeFaultRecencyFactor(stopLastTs.pi_ana, now);
     const recIacInst = computeFaultRecencyFactor(_maxTs(alarms.by_bit[7]?.last_ts, stopLastTs.iac_inst), now);
     const recIacRms  = computeFaultRecencyFactor(_maxTs(alarms.by_bit[4]?.last_ts, stopLastTs.iac_rms), now);
     const recBit2    = computeFaultRecencyFactor(alarms.by_bit[2]?.last_ts, now);
-    const recFatal   = computeFaultRecencyFactor(stopLastTs.error_fatal, now);
+    const recFatal   = computeFaultRecencyFactor(_maxTs(stopLastTs.error_fatal, alarms.by_bit[FATAL_ERROR_SYNTHETIC_BIT]?.last_ts), now);
     const recK1Stop  = computeFaultRecencyFactor(stopLastTs.contactor, now);
-    const recK1Al    = computeFaultRecencyFactor(alarms.by_bit[11]?.last_ts, now);
-    const recChatter = computeFaultRecencyFactor(n.chatter_last_ts ?? alarms.by_bit[11]?.last_ts, now);
+    const recK1Al    = computeFaultRecencyFactor(null, now);
+    const recChatter = computeFaultRecencyFactor(n.chatter_last_ts ?? null, now);
     const recBit8    = computeFaultRecencyFactor(alarms.by_bit[8]?.last_ts, now);
     const recVar     = computeFaultRecencyFactor(stopLastTs.varistors, now);
 
@@ -1197,9 +1254,11 @@ function computeInverterHealth(inputs = {}) {
     // ── Pillar 1: Power Stages / IGBT (node-level) ──
     // Discrete historical stops/alarms decay cleanly when quiet >15d; live 7d Iac imbalance & YoY drift NEVER decay.
     const imbalPct = peer.iac_imbalance_7d_pct ?? n.imbalance_pct ?? null;
+    const bit11 = alarms.by_bit[11]?.episodes || 0; // Branch Fault (Manual §19.2: branch 1–3 of power electronics)
+    const branchFaults = Math.max(Number(stops.frama || 0), bit11);
     const baseIgbt = igbtHealth.computeHealthScore({
       thermal_count: Number(stops.thermal || 0) * recThermal.factor,
-      frama_count:   Number(stops.frama || 0) * recFrama.factor,
+      frama_count:   branchFaults * recFrama.factor,
       pi_ana_count:  Number(stops.pi_ana || 0) * recPiAna.factor,
       imbalance_pct: imbalPct,
       yoy_drift_c:   n.yoy_drift_c ?? null,
@@ -1208,6 +1267,8 @@ function computeInverterHealth(inputs = {}) {
     let igbtRisk = baseIgbt.score;
     const extraOvercurrentStops = Number(stops.iac_rms || 0) + Number(stops.iac_inst || 0);
     const fatalStops = Number(stops.error_fatal || 0);
+    const bit16Fatal = alarms.by_bit[FATAL_ERROR_SYNTHETIC_BIT]?.episodes || 0;
+    const totalFatal = Math.max(fatalStops, bit16Fatal);
     const bit2 = alarms.by_bit[2]?.episodes || 0;
     const bit4 = alarms.by_bit[4]?.episodes || 0;
     const bit7 = alarms.by_bit[7]?.episodes || 0;
@@ -1215,6 +1276,7 @@ function computeInverterHealth(inputs = {}) {
     // Include Inverter Hardware IGBT fault alarms & stop motives (rate-normalized & recency-weighted)
     const igbtAlarmBoost =
       Math.min(45, (normRate(bit7) * 20 + normRate(stops.iac_inst) * 22) * recIacInst.factor) +
+      Math.min(40, normRate(bit11) * 18 * recFrama.factor) +
       Math.min(35, (normRate(bit4) * 12 + normRate(stops.iac_rms) * 14) * recIacRms.factor) +
       Math.min(25, normRate(bit2) * 8 * recBit2.factor);
     igbtRisk = _clamp(Math.max(igbtRisk, igbtRisk + igbtAlarmBoost * 0.45));
@@ -1229,7 +1291,7 @@ function computeInverterHealth(inputs = {}) {
         "IGBT Module / Current Sensor",
       ));
     }
-    if (fatalStops > 0) {
+    if (totalFatal > 0) {
       const fatalFloor = recFatal.band === "active" ? 78
         : recFatal.band === "monitoring" ? 45
         : recFatal.band === "stabilizing" ? 26 : 16;
@@ -1237,9 +1299,9 @@ function computeInverterHealth(inputs = {}) {
       if (recFatal.band === "active") hardVetoFloor = Math.max(hardVetoFloor, 78);
       findings.push(_finding(
         _decaySeverity("urgent", recFatal.band), "igbt", slave,
-        _formatRecencyText(`N${slave} Fatal Hardware Trip (×${fatalStops})`, recFatal),
-        "Inspect Power Block hardware thoroughly before turning the unit back on.",
-        "Power Block / IGBT Module",
+        _formatRecencyText(`N${slave} Fatal Error (${bit16Fatal > 0 ? "0x7FFF " : ""}×${totalFatal})`, recFatal),
+        "Inspect Power Block phase branches, AC Contactor (K1n), cooling fans, and radiator thermal switches/NTC — Fatal Error (7FFFH) locks out until reset.",
+        "Power Block / AC Contactor (K1) / Cooling Fan",
       ));
     }
     if (bit7 > 0 || Number(stops.iac_inst || 0) > 0) {
@@ -1256,12 +1318,18 @@ function computeInverterHealth(inputs = {}) {
         "Power Block",
       ));
     }
-    if (Number(stops.frama || 0) > 0) {
-      const fc = Number(stops.frama);
+    if (branchFaults > 0) {
+      if (bit11 > 0) {
+        const brFloor = recFrama.band === "active" ? (branchFaults >= 2 ? 70 : 38)
+          : recFrama.band === "monitoring" ? (branchFaults >= 2 ? 40 : 26)
+          : recFrama.band === "stabilizing" ? (branchFaults >= 2 ? 22 : 14)
+          : (branchFaults >= 2 ? 12 : 7);
+        igbtRisk = Math.max(igbtRisk, brFloor);
+      }
       findings.push(_finding(
-        _decaySeverity(fc >= 3 ? "urgent" : fc >= 2 ? "degraded" : "watch", recFrama.band), "igbt", slave,
-        _formatRecencyText(`N${slave} IGBT Branch Fault / FRAMA (×${fc})`, recFrama),
-        "Inspect Power Block IGBT module, driver board, and AC Contactor (K1) for fault damage.",
+        _decaySeverity(branchFaults >= 3 ? "urgent" : branchFaults >= 2 ? "degraded" : "watch", recFrama.band), "igbt", slave,
+        _formatRecencyText(`N${slave} Power Block Branch Fault (${bit11 > 0 ? "0x0800 " : ""}×${branchFaults})`, recFrama),
+        "Inspect the Power Block phase branches (1–3) and gate-drive connections; replace the Power Block if recurring.",
         "Power Block",
       ));
     }
@@ -1277,7 +1345,7 @@ function computeInverterHealth(inputs = {}) {
     if (bit2 > 0) {
       findings.push(_finding(
         _decaySeverity(bit2 >= 3 ? "degraded" : "watch", recBit2.band), "igbt", slave,
-        _formatRecencyText(`N${slave} Current Control Fault (0x0004 ×${bit2})`, recBit2),
+        _formatRecencyText(`N${slave} Control Current Saturation (0x0004 ×${bit2})`, recBit2),
         "Check AC current sensor wiring, inspect back inductors, and check measuring-board connectors.",
         "Measuring Board / Power Block",
       ));
@@ -1309,8 +1377,10 @@ function computeInverterHealth(inputs = {}) {
 
     // ── Pillar 2: AC Switchgear & Contactors (node-level) ──
     // Discrete K1 stops/alarms/chatter decay when quiet >15d; live 7d Vac/Iac imbalance & 30d Conex cycle rate stay 100%.
+    // Per Manual AAV2013IQE01_ §19.2 & §19.4.4, K1n contactor faults are under 0x0100 (bit 8) & stop motive 24
+    // (0x0800 bit 11 is Power Block Branch Fault, scored in Pillar 1 IGBT above).
     const vacImbalPct = peer.vac_imbalance_7d_pct ?? n.vac_imbalance_pct ?? null;
-    const rawK1Alarms = alarms.by_bit[11]?.episodes || Number(n.contactor_alarm_episodes || 0);
+    const rawK1Alarms = Number(n.contactor_alarm_episodes || 0);
     const rawChatter = Number(n.chatter_count || 0);
     const baseAc = acContactor.computeContactorScore({
       stop_count:          Number(stops.contactor || 0) * recK1Stop.factor,
@@ -1335,7 +1405,7 @@ function computeInverterHealth(inputs = {}) {
         _decaySeverity(normRate(bit8) >= 5 ? "urgent" : normRate(bit8) >= 2 ? "degraded" : "watch", recBit8.band),
         "ac_switchgear", slave,
         _formatRecencyText(`N${slave} AC Protection Fault (0x0100 ×${bit8})`, recBit8),
-        "Check AC breakers (Qac/Qaux/Q2/Q4), AC surge arresters, AC phase fuses, and AC Contactor (K1).",
+        "Check AC breakers (QAC/QAUX/QM/Q4/Q2n), AC surge arresters (RVAC), AC fuses (FACn1-3), and AC Contactor (K1n).",
         "AC Surge Arrester / AC Phase Fuses / AC Breaker",
       ));
     }
@@ -1477,7 +1547,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity(otCnt >= 5 ? "degraded" : "watch", recThermal.band), "cooling", slave,
         _formatRecencyText(`N${slave} Overtemperature >80 °C (0x0020 ×${otCnt})`, recThermal),
-        "Clean cabinet air filters and heatsinks, check cooling fans, and verify temperature sensors.",
+        "Check cooling fans, clean air inlets/filters and heatsinks, and verify the radiator thermal switches and NTC temperature sensor.",
         "Cooling Fan / Air Filter",
       ));
     }
@@ -1708,7 +1778,7 @@ function computeInverterHealth(inputs = {}) {
 
   // ── Live Hardware Critical Alarm Immediate Promotion ──
   if (!isOutOfService && liveCriticalMask !== 0) {
-    const hasSevereLive = (liveCriticalMask & (0x0100 | 0x0080 | 0x0020 | 0x0800)) !== 0;
+    const hasSevereLive = (liveCriticalMask & (0x0100 | 0x0080 | 0x0020 | 0x0800 | FATAL_ERROR_SYNTHETIC_MASK)) !== 0;
     hardVetoFloor = Math.max(hardVetoFloor, hasSevereLive ? 65 : 35);
     findings.push(_finding(
       hasSevereLive ? "urgent" : "degraded", "igbt", 0,
@@ -1944,11 +2014,16 @@ module.exports = {
   EXTERNAL_DIAGNOSTIC_ALARM_BITS,
   EXTERNAL_DIAGNOSTIC_ALARM_MASK,
   CRITICAL_HEALTH_ALARM_MASK,
+  FATAL_ERROR_ALARM_VALUE,
+  FATAL_ERROR_SYNTHETIC_BIT,
+  FATAL_ERROR_SYNTHETIC_MASK,
   FIELD_INSPECTION_ALWAYS_MASK,
   MIN_LONG_DOWNTIME_SEC,
   HARD_FAULT_ALARM_MASK,
   ARTIFACT_SUSCEPTIBLE_MASK,
   HEALTH_ALARM_CATALOG,
+  FATAL_ERROR_ALARM_SPEC,
+  SCORED_ALARM_SPECS,
   HEALTH_ALARM_BY_BIT,
   NON_CRITICAL_STOP_MOTIVES,
   CRITICAL_STOP_MOTIVES,
@@ -1971,6 +2046,7 @@ module.exports = {
   SOLAR_WINDOW_START_MIN,
   SOLAR_WINDOW_END_MIN,
   // Pure functions
+  stripManualStopMask,
   computeFaultRecencyFactor,
   overlapsSolarWindow,
   buildPlantWideEventBuckets,

@@ -1050,6 +1050,59 @@ async function run() {
       assert.strictEqual(val(wsPms.getCell(6, 3)), 1, "Total PMS for INV 19 must count only 2026-Q3 (1), NOT N/A (OOS)");
       assert.ok(String(wsPms.getCell(6, 3).value?.formula || "").includes('"20*"'), "Total PMS formula must match YYYY-MM-DD dates only");
     });
+
+    await test("Alarms History subtracts 1000H (1200H->0200H, 1003H->0003H, 1400H->0400H), merges manual-stop continuation, and retains 7FFFH Fatal Error", async () => {
+      const env2 = createFixtureEnv();
+      try {
+        // Test date inside seeded window: 2026-07-13 10:00 Manila (02:00 UTC)
+        const base = Date.UTC(2026, 6, 13, 2, 0, 0);
+        const ins = env2.db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`);
+        // INV 2 N1: 0200H followed immediately by manual stop 1200H -> 1000H -> 1200H (must collapse to ONE 0200H!)
+        ins.run(base,            base + 300_000, 2, 1, 0x0200);
+        ins.run(base + 300_000,  base + 306_000, 2, 1, 0x1200);
+        ins.run(base + 306_000,  base + 315_000, 2, 1, 0x1000);
+        ins.run(base + 315_000,  base + 600_000, 2, 1, 0x1200);
+        // INV 2 N2: standalone 1003H (must subtract 1000H -> 0003H)
+        ins.run(base + 1_200_000, base + 1_230_000, 2, 2, 0x1003);
+        // INV 2 N3: standalone 1400H (must subtract 1000H -> 0400H)
+        ins.run(base + 1_500_000, base + 1_560_000, 2, 3, 0x1400);
+        // INV 2 N4: 7FFFH Fatal Error (must NOT subtract 1000H and must render Red Bold as 7FFFH!)
+        ins.run(base + 1_800_000, base + 1_920_000, 2, 4, 0x7FFF);
+
+        const fleet2 = svc.computeFleetInverterHealth(env2.ctx, { windowDays: "all", now: env2.now, includeExportEvents: true });
+        const day2 = fleet2.export_events.alarms_daily.cells["2026-07-13"]?.[2] || [];
+        const codes = day2.map((e) => `${e.hex}(N${e.unit}):${e.degrading ? "HW" : "OP"}`);
+        assert.deepStrictEqual(codes, [
+          "0200H(N1):OP",
+          "0003H(N2):OP",
+          "0400H(N3):OP",
+          "7FFFH(N4):HW",
+          "0001H(N1):OP",
+        ], `Unexpected Alarms History codes for INV 2 on 2026-07-13: ${JSON.stringify(codes)}`);
+
+        // Verify XLSX rendering preserves exact subtracted codes and Red Bold for 7FFFH
+        const buf2 = await xlsx.buildFleetInverterHealthXlsx(fleet2);
+        const wb2 = new ExcelJS.Workbook();
+        await wb2.xlsx.load(buf2);
+        const alWs2 = wb2.getWorksheet("Alarms History");
+        let foundInv2Cell = null;
+        alWs2.eachRow((row, rNum) => {
+          if (rNum >= 11 && String(row.getCell(1).value) === "2026-07-13") {
+            foundInv2Cell = row.getCell(3).value; // Col 3 = Inv. #2
+          }
+        });
+        assert.ok(foundInv2Cell && Array.isArray(foundInv2Cell.richText), "Expected richText cell for INV 2 on 2026-07-13");
+        const fullText = foundInv2Cell.richText.map((r) => r.text).join("");
+        assert.ok(!/1000H|1200H|1003H|1400H|6FFFH/.test(fullText), `Must not contain raw 1xxxH or 6FFFH (got: ${fullText})`);
+        assert.ok(fullText.includes("- 0200H (N1)"), "Expected 0200H (N1)");
+        assert.ok(fullText.includes("- 0003H (N2)"), "Expected 0003H (N2)");
+        assert.ok(fullText.includes("- 0400H (N3)"), "Expected 0400H (N3)");
+        const fatalRun = foundInv2Cell.richText.find((r) => r.text.includes("7FFFH (N4)"));
+        assert.ok(fatalRun && fatalRun.font?.bold && fatalRun.font?.color?.argb === "FFB91C1C", "7FFFH (N4) must render Red Bold");
+      } finally {
+        env2.cleanup();
+      }
+    });
   } finally {
     env.cleanup();
   }

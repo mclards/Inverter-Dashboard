@@ -1737,7 +1737,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     wsAlarms,
     alTotalCols,
     `${plantName} - DAYTIME ALARMS HISTORY (>= 5s)`,
-    `Newest date at top | Daytime (06:00-17:30 PHT) alarms >= 5s (excludes Manual Stop 1000H, Low Irradiance 8000H, Config 2000H) | Ranking: 1 = most alarms to ${invCount} = least`,
+    `Newest date at top | Daytime (06:00-17:30 PHT) alarms >= 5s (Manual Stop 1000H subtracted; excludes Low Voltage 8000H & Config 2000H) | Ranking: 1 = most alarms to ${invCount} = least`,
   );
 
   _writeCompactLegendRow(

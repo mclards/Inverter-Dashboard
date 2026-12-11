@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "4i"; // v4i: INV 19 Out of Service (fire incident 2026-08-07, pending replacement/decommissioning) + pre-fire history retention
+const HEALTH_MODEL_VERSION = "4j"; // v4j: AAV2013IQE01 manual alignment (0800H Branch Fault, 7FFFH Fatal Error, 1000H subtraction)
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000; // inverter_5min_param updates every 5 min
 const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;     // 2-min TTL for live fleet assessments
 
@@ -538,25 +538,10 @@ function _popcount16(v) {
   return ((x * 0x0101) >> 8) & 0xFF;
 }
 
-function _extractChatterStats(alarmRows, cutoffMs) {
-  const validRows = [];
-  let lastTs = null;
-  for (const r of alarmRows || []) {
-    const ts = Number(r?.ts || 0);
-    const cleared = r?.cleared_ts != null ? Number(r.cleared_ts) : NaN;
-    const v = Number(r?.alarm_value);
-    if (!Number.isFinite(v) || ts < cutoffMs) continue;
-    if (_popcount16(v) > 8) continue; // reject 0x7FFF / 0xFFFF Modbus read glitches
-    if ((v & 0x0800) === 0) continue;
-    if (!Number.isFinite(cleared) || cleared <= ts) continue;
-    if (!inverterHealth.overlapsSolarWindow(ts, cleared)) continue;
-    validRows.push(r);
-    if ((cleared - ts) <= 60_000 && (lastTs == null || ts > lastTs)) lastTs = ts;
-  }
-  return {
-    count: acContactor.detectChatter(validRows),
-    last_ts: lastTs,
-  };
+function _extractChatterStats(_alarmRows, _cutoffMs) {
+  // Per Inverter Manual AAV2013IQE01_ §19.2 & §19.4.4, 0x0800 (bit 11) is Power Block Branch Fault
+  // (not K1 contactor chatter), while K1n contactor faults are signaled via 0x0100 + stop motive 24.
+  return { count: 0, last_ts: null };
 }
 
 /**
@@ -968,7 +953,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         stop_last_ts: stopCounts.last_ts,
         chatter_count: chatterCount,
         chatter_last_ts: chatterStats.last_ts,
-        contactor_alarm_episodes: critAlarmSummary.by_bit[11]?.episodes || 0,
+        contactor_alarm_episodes: 0,
         conex_lifetime: conexLast,
         cycle_rate_per_day: safeCycleRate,
         yoy_drift_c: yoyDriftC,
@@ -1151,7 +1136,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       live_critical_inverters: liveCritInverters,
     },
     alarms_policy: {
-      included_bits: inverterHealth.HEALTH_ALARM_CATALOG.map((a) => ({
+      included_bits: inverterHealth.SCORED_ALARM_SPECS.map((a) => ({
         bit: a.bit, hex: `0x${a.hex}`, label: a.label, severity: a.severity, pillars: a.pillars,
       })),
       excluded_non_critical_bits: [
@@ -1175,13 +1160,13 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     for (const r of alarmRowsAll) {
       const verdict = inverterHealth.filterHardwareAlarmRow(r, { plantWideBuckets });
       if (!verdict.accepted) continue;
-      const v = Number(r.alarm_value) & 0xFFFF;
+      const v = inverterHealth.stripManualStopMask(Number(r.alarm_value) & 0xFFFF);
       const critBits = verdict.criticalBits;
 
       const labels = [];
       const pillars = new Set();
       let sev = "fault";
-      for (const spec of inverterHealth.HEALTH_ALARM_CATALOG) {
+      for (const spec of inverterHealth.SCORED_ALARM_SPECS) {
         if ((critBits & spec.mask) !== 0) {
           labels.push(`${spec.label} (0x${spec.hex})`);
           for (const p of spec.pillars) pillars.add(p);
@@ -1353,25 +1338,31 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       alarmCriticalByInv[entry.inverter] = 0;
     }
     const sortedAlarmsAsc = [...alarmRowsAll].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+    const lastCleanByInvUnitCode = new Map();
     for (const r of sortedAlarmsAsc) {
       const inv = Number(r.inverter || 0);
       if (inv < 1 || inv > inventory.length) continue;
       const rawVal = Number(r.alarm_value);
       if (!Number.isFinite(rawVal) || rawVal === 0) continue;
       const low16 = rawVal & 0xFFFF;
-      if (_pop16(low16) > 8) continue; // skip comm reset glitches (0xFFFF)
+      const isFatal = low16 === inverterHealth.FATAL_ERROR_ALARM_VALUE; // 7FFFH Fatal Error (Manual §19.2 & §19.4.12)
+      if (!isFatal && _pop16(low16) > 8) continue; // skip comm reset glitches (e.g. 0xFFFF)
       const ts = Number(r.ts || 0);
       if (ts < cutoffMs || ts <= 0) continue;
       const isLive = r.cleared_ts == null;
-      const durSec = isLive ? Infinity : Math.max(0, (Number(r.cleared_ts) - ts) / 1000);
+      const endMs = isLive ? now : Number(r.cleared_ts);
+      const durSec = isLive ? Infinity : Math.max(0, (endMs - ts) / 1000);
       if (!isLive && durSec < 5) continue; // >= 5 seconds duration rule
-      // Solar-window fault alarms only: exclude alarms outside solar generation hours (06:00-17:30 PHT),
-      // normal non-fault low irradiance (8000H), config/wake-up init (2000H/2240H), and
-      // operator Manual Stop (1000H) / manual-isolation sequences (e.g. 1200H, 1003H, 1103H) unless paired with an always-field hardware fault.
+      // Solar-window alarms only (06:00-17:30 PHT).
+      // Per Manual AAV2013IQE01_ §19.1.3 & §19.2, alarm codes are hexadecimal sums of active bits:
+      // subtract 1000H (Manual Shutdown) from composite codes (e.g. 1200H -> 0200H, 1003H -> 0003H, 1400H -> 0400H)
+      // while preserving 7FFFH (Fatal Error) verbatim and dropping pure 1000H, 8000H, 2000H, and 2240H wake-up init.
       if (!isLive && !inverterHealth.overlapsSolarWindow(ts, r.cleared_ts)) continue;
-      if ((low16 & ~0xB000) === 0) continue; // pure 8000H / 2000H / 1000H (Manual Stop)
-      if (!isLive && (low16 & 0x1000) !== 0 && (low16 & 0x08A0) === 0) continue; // manual-stop breaker isolation (1200H/1003H/1103H)
-      if ((low16 & 0x2000) !== 0 && (low16 & ~0x2248) === 0) continue; // sunrise wake-up init (2240H)
+      const hadManualStop = !isFatal && (low16 & 0x1000) !== 0;
+      const cleanVal = inverterHealth.stripManualStopMask(low16);
+      if (cleanVal === 0) continue; // pure 1000H (Manual Shutdown)
+      if (!isFatal && (cleanVal & ~0xA000) === 0) continue; // pure 8000H (Panel Voltage/Low Power) / 2000H (Configuration)
+      if (!isFatal && (cleanVal & 0x2000) !== 0 && (cleanVal & ~0x2248) === 0) continue; // sunrise wake-up init (2240H / 3240H)
 
       const dStr = _manilaDateDaysAgo(ts, 0);
       if (dStr < telemetryStartStr || dStr > todayDateStr) continue;
@@ -1381,11 +1372,29 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       const hwVerdict = inverterHealth.filterHardwareAlarmRow(r, { plantWideBuckets, minDowntimeSec: 5 });
       const degrading = Boolean(hwVerdict.accepted);
 
-      const hexCode = low16.toString(16).toUpperCase().padStart(4, "0") + "H";
+      const unit = Number(r.unit || 0);
+      // If 1000H (Manual Shutdown) was toggled on/off during the SAME ongoing fault on the same node
+      // (e.g. 0200H immediately followed by 1200H -> 0200H within 60s), merge into the prior alarm entry
+      // instead of duplicating the underlying code.
+      const dedupKey = `${dStr}|${inv}|${unit}|${cleanVal}`;
+      const prev = lastCleanByInvUnitCode.get(dedupKey);
+      if (prev && (hadManualStop || prev.hadManualStop) && ts <= prev.endMs + 60_000) {
+        if (endMs > prev.endMs) prev.endMs = endMs;
+        prev.hadManualStop = prev.hadManualStop || hadManualStop;
+        if (degrading && !prev.item.degrading) {
+          prev.item.degrading = true;
+          alarmCriticalByInv[inv] = (alarmCriticalByInv[inv] || 0) + 1;
+        }
+        continue;
+      }
+
+      const hexCode = cleanVal.toString(16).toUpperCase().padStart(4, "0") + "H";
       const k = `${dStr}|${inv}`;
       let list = alarmsByDateInv.get(k);
       if (!list) { list = []; alarmsByDateInv.set(k, list); }
-      list.push({ hex: hexCode, unit: Number(r.unit || 0), degrading });
+      const item = { hex: hexCode, unit, degrading };
+      list.push(item);
+      lastCleanByInvUnitCode.set(dedupKey, { endMs, hadManualStop, item });
       alarmTotalByInv[inv] = (alarmTotalByInv[inv] || 0) + 1;
       if (degrading) alarmCriticalByInv[inv] = (alarmCriticalByInv[inv] || 0) + 1;
     }
@@ -1431,8 +1440,8 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       const unit = Number(r.unit || 0);
       if (!cfgSet.has(unit)) continue;
       const low16 = Number(r.alarm_value) & 0xFFFF;
-      if (low16 === 0 || _pop16(low16) > 8) continue;
-      // Exclude pure 0x8000 (low irradiance/night sleep); include 1000H manual stop & all fault alarms
+      if (low16 === 0 || (low16 !== inverterHealth.FATAL_ERROR_ALARM_VALUE && _pop16(low16) > 8)) continue;
+      // Exclude pure 0x8000 (low irradiance/night sleep); include 1000H manual stop, 7FFFH Fatal Error & all fault alarms
       if ((low16 & ~0x8000) === 0) continue;
 
       const sMs = Math.max(cutoffMs, Number(r.ts || 0));
@@ -1799,10 +1808,10 @@ function computeSingleInverterPassport(ctx, inv, opts = {}) {
     const r = rawAlarms[i];
     const verdict = inverterHealth.filterHardwareAlarmRow(r, { plantWideBuckets });
     if (!verdict.accepted) continue;
-    const v = Number(r.alarm_value) & 0xFFFF;
+    const v = inverterHealth.stripManualStopMask(Number(r.alarm_value) & 0xFFFF);
     const critBits = verdict.criticalBits;
     const labels = [];
-    for (const spec of inverterHealth.HEALTH_ALARM_CATALOG) {
+    for (const spec of inverterHealth.SCORED_ALARM_SPECS) {
       if ((critBits & spec.mask) !== 0) labels.push(`${spec.label} (0x${spec.hex})`);
     }
     recentCriticalAlarms.push({

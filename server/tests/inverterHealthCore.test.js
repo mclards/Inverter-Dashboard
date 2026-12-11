@@ -663,5 +663,46 @@ test("7-day trend velocity classifies worsening, improving, and stable correctly
   assert.ok(improving.trend.delta_7d <= -5);
 });
 
+test("Manual AAV2013IQE01 alignment: stripManualStopMask, 0800H Branch Fault (igbt), and 7FFFH Fatal Error (non-glitch)", () => {
+  // 1. Hex subtraction of 1000H (Manual Shutdown) while preserving 7FFFH Fatal Error
+  assert.strictEqual(ih.stripManualStopMask(0x1000), 0x0000);
+  assert.strictEqual(ih.stripManualStopMask(0x1200), 0x0200);
+  assert.strictEqual(ih.stripManualStopMask(0x1003), 0x0003);
+  assert.strictEqual(ih.stripManualStopMask(0x1103), 0x0103);
+  assert.strictEqual(ih.stripManualStopMask(0x1400), 0x0400);
+  assert.strictEqual(ih.stripManualStopMask(0x7FFF), 0x7FFF);
+
+  // 2. 0x0800 maps to Branch Fault on the igbt pillar (per Manual §19.2)
+  assert.strictEqual(ih.HEALTH_ALARM_BY_BIT[11].label, "Branch Fault");
+  assert.deepStrictEqual(ih.HEALTH_ALARM_BY_BIT[11].pillars, ["igbt"]);
+
+  // 3. 0x7FFF is accepted as dedicated Fatal Error (bit 16) — NOT dropped as glitch and NOT expanding bits 0..14
+  const midday = Date.UTC(2026, 6, 15, 3, 0, 0); // 11:00 Manila
+  const res = ih.classifyCriticalAlarms([
+    { ts: midday, cleared_ts: midday + 120_000, alarm_value: 0x7FFF },
+    { ts: midday + 60_000, cleared_ts: midday + 70_000, alarm_value: 0xFFFF }, // real glitch
+  ]);
+  assert.strictEqual(res.glitch_skipped, 1, "0xFFFF is still skipped as glitch");
+  assert.strictEqual(res.total_episodes, 1, "0x7FFF must count as exactly 1 Fatal Error episode");
+  assert.strictEqual(res.by_bit[16].episodes, 1, "0x7FFF must record under synthetic bit 16");
+  assert.strictEqual(res.by_bit[16].hex, "7FFF");
+  assert.strictEqual(res.by_bit[2].episodes, 0, "0x7FFF must NOT expand into bit 2");
+  assert.strictEqual(res.by_bit[8].episodes, 0, "0x7FFF must NOT expand into bit 8");
+  assert.strictEqual(res.by_bit[11].episodes, 0, "0x7FFF must NOT expand into bit 11");
+
+  // 4. Active 0x7FFF Fatal Error promotes inverter health risk via hard veto floor
+  const now = midday + 3600_000;
+  const fatalNode = makeHealthyNode(1, now);
+  fatalNode.critical_alarms = res;
+  const invRes = ih.computeInverterHealth({
+    inverter: 14, ip: "192.168.1.114", configured_slaves: [1, 2, 3, 4],
+    nodes: [fatalNode, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    now,
+  });
+  assert.strictEqual(invRes.tier, "eol");
+  assert.ok(invRes.risk_score >= 78);
+  assert.ok(invRes.top_findings.some((f) => /Fatal Error.*0x7FFF/i.test(f.text)));
+});
+
 console.log(`\n[inverterHealthCore.test.js] ${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);

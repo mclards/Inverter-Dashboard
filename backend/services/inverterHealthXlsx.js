@@ -177,9 +177,9 @@ function _isPeriodAfterDecomm(periodStr, sinceDate) {
 function _estimateWrappedLines(text, colWidth, fontSize = 10, bold = false) {
   const s = String(text ?? "");
   if (!s) return 1;
-  // Conservative usable characters per line in Excel Calibri (accounts for cell padding + word boundaries)
-  const scale = (Number(fontSize) / 10) * (bold ? 1.1 : 1.0) * 1.12;
-  const usableChars = Math.max(6, Math.floor((Math.max(6, Number(colWidth || 12)) - 2.2) / scale));
+  // Calibrated to real Microsoft Excel proportional Calibri metrics (width unit = 11pt digit)
+  const scale = (Number(fontSize) / 10) * (bold ? 1.09 : 1.0) * 0.88;
+  const usableChars = Math.max(6, Math.floor((Math.max(6, Number(colWidth || 12)) - 1.5) / scale));
   let totalLines = 0;
   for (const rawLine of s.split(/\r?\n/)) {
     if (!rawLine) {
@@ -225,7 +225,7 @@ function _adaptedLineColWidth(maxChars, { minWidth = 24, maxWidth = 185, fontSiz
   return Math.max(minWidth, Math.min(maxWidth, Math.ceil(maxChars * charScale) + 5));
 }
 
-function _calcRowHeightFromCells(specs, { minHeight = 22, maxHeight = 390, lineHeight = 14.5, pad = 8 } = {}) {
+function _calcRowHeightFromCells(specs, { minHeight = 19, maxHeight = 390, lineHeight = 13.5, pad = 6 } = {}) {
   let maxLines = 1;
   for (const sp of specs) {
     if (!sp || sp.text == null || sp.text === "") continue;
@@ -1681,7 +1681,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   });
 
   // Row 8: Date | Inv. #1 .. Inv. #N
-  const CMS_COL_W = 34;
+  const CMS_COL_W = 42;
   _writeInverterHeaderRow(wsCms, 8, "Date", invNumbers, CMS_COL_W);
 
   // Rows 9+: Non-empty CMS Dates NEWEST AT TOP -> OLDEST AT BOTTOM
@@ -1720,7 +1720,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         cell.alignment = { vertical: "middle", horizontal: "center" };
       }
     });
-    row.height = _calcRowHeightFromCells(rowWrapSpecs, { minHeight: 22, maxHeight: 380, lineHeight: 14.5, pad: 8 });
+    row.height = _calcRowHeightFromCells(rowWrapSpecs, { minHeight: 19, maxHeight: 360, lineHeight: 12.8, pad: 6 });
   });
 
   wsCms.views = [{ state: "frozen", xSplit: 1, ySplit: 8 }];
@@ -1898,9 +1898,9 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         });
       }
       cell.value = { richText: runs };
-      rowWrapSpecs.push({ text: plainLines.join("\n"), colW: ALARM_COL_W, fontSize: 9, bold: true });
+      rowWrapSpecs.push({ text: plainLines.join("\n"), colW: ALARM_COL_W, fontSize: 9, bold: false });
     });
-    row.height = _calcRowHeightFromCells(rowWrapSpecs, { minHeight: 20, maxHeight: 395, lineHeight: 14.5, pad: 8 });
+    row.height = _calcRowHeightFromCells(rowWrapSpecs, { minHeight: 18, maxHeight: 330, lineHeight: 12.2, pad: 5 });
   });
 
   wsAlarms.views = [{ state: "frozen", xSplit: 1, ySplit: 10 }];

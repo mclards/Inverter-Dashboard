@@ -348,12 +348,13 @@ function computeCycleRatePerDay(snapshots) {
   if (!Array.isArray(snapshots) || snapshots.length === 0) {
     return { rate_per_day: null, total_delta: 0, span_days: 0, samples_used: 0 };
   }
+  const MAX_PLAUSIBLE_CONEX = 1_000_000;
   const clean = [];
   for (const s of snapshots) {
     const ts = Number(s?.ts_ms);
     const v  = Number(s?.value);
     if (!Number.isFinite(ts) || ts <= 0) continue;
-    if (!Number.isFinite(v) || v <= 0) continue;
+    if (!Number.isFinite(v) || v <= 0 || v > MAX_PLAUSIBLE_CONEX) continue;
     clean.push({ ts_ms: ts, value: v });
   }
   if (clean.length < 2) {
@@ -363,7 +364,10 @@ function computeCycleRatePerDay(snapshots) {
   let total = 0;
   for (let i = 1; i < clean.length; i++) {
     const d = clean[i].value - clean[i - 1].value;
-    if (d > 0) total += d;  // ignore regressions (reset / glitch)
+    const dtMs = Math.max(1, clean[i].ts_ms - clean[i - 1].ts_ms);
+    // Physical upper bound: a 370A AC contactor cannot sustain > 5 closures/min across a window (min 50 allowance)
+    const maxPlausibleDelta = Math.max(50, Math.ceil((dtMs / 60_000) * 5));
+    if (d > 0 && d <= maxPlausibleDelta) total += d;  // ignore regressions & register word-swap spikes
   }
   const spanMs = clean[clean.length - 1].ts_ms - clean[0].ts_ms;
   const spanDays = spanMs / 86_400_000;

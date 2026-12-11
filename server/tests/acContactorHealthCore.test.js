@@ -365,6 +365,19 @@ function run() {
     approxEq(r.rate_per_day, 10.0, 0.001);
   });
 
+  test("computeCycleRatePerDay: rejects corrupt >1M / negative Conex register glitches", () => {
+    const t0 = Date.UTC(2026, 0, 1);
+    const r = computeCycleRatePerDay([
+      { ts_ms: t0,                  value: 25000 },
+      { ts_ms: t0 + 300_000,        value: 1336940583 }, // 32-bit word-swap glitch -> dropped
+      { ts_ms: t0 + 600_000,        value: -44784 },     // negative glitch -> dropped
+      { ts_ms: t0 + 86_400_000,     value: 25004 },
+    ]);
+    assert.strictEqual(r.samples_used, 2);
+    assert.strictEqual(r.total_delta, 4);
+    approxEq(r.rate_per_day, 4.0, 0.001);
+  });
+
   // ── computeContactorScore — phase-2 (cycle rate available) ───────────────
   test("computeContactorScore: cycle_rate=null → phase1 weights, no cycle score", () => {
     const r = computeContactorScore({ stop_count: 1 });

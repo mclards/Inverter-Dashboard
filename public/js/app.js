@@ -30031,10 +30031,10 @@ function renderInverterHealthGrid(data) {
     const tDir = inv.trend?.direction || "stable";
     const d7 = inv.trend?.delta_7d;
     let deltaTag = "";
-    if (!isDecomm && d7 != null && tDir === "worsening") {
-      deltaTag = `<span class="inv-row-delta worsening" title="Risk worsened by +${d7.toFixed(1)} vs 7d ago">▲</span>`;
-    } else if (!isDecomm && d7 != null && tDir === "improving") {
-      deltaTag = `<span class="inv-row-delta improving" title="Risk improved by ${d7.toFixed(1)} vs 7d ago">▼</span>`;
+    if (!isDecomm && !isOos && d7 != null && tDir === "improving") {
+      deltaTag = `<span class="inv-row-delta improving" title="Health improved by +${Math.abs(d7).toFixed(1)}% vs 7d ago">▲</span>`;
+    } else if (!isDecomm && !isOos && d7 != null && tDir === "worsening") {
+      deltaTag = `<span class="inv-row-delta worsening" title="Health worsened by -${Math.abs(d7).toFixed(1)}% vs 7d ago">▼</span>`;
     }
 
     const stageDots = (inv.nodes || []).map((st) => {
@@ -30228,7 +30228,8 @@ async function renderInverterHealthPassport(invNum) {
     };
 
     const hc = inv.historical_context || {};
-    const newPbList = Array.isArray(hc.new_power_blocks) ? hc.new_power_blocks : [];
+    const cmsLogsTotal = Math.max(allMaintLogs.length - pmsLogsCount, Number(hc.spare_parts_count || 0));
+    const newPbList = (!isPassOos && !isPassDecomm && Array.isArray(hc.new_power_blocks)) ? hc.new_power_blocks : [];
     const newPbSummary = newPbList.length > 0
       ? newPbList.map((pb) => {
           const sfx = pb.verified_by_serial
@@ -30310,7 +30311,7 @@ async function renderInverterHealthPassport(invNum) {
         <div class="igbt-detail-section">
           <div class="igbt-detail-section-title">Maintenance, PMS &amp; Power Block Context</div>
           <div class="igbt-detail-row"><div class="igbt-detail-label">Last PMS</div><div class="igbt-detail-value">${escapeHtmlForPe(hc.last_pms_date || "—")} (${hc.pms_count || 0} logged)</div></div>
-          <div class="igbt-detail-row"><div class="igbt-detail-label">Spare Parts Used</div><div class="igbt-detail-value">${hc.spare_parts_count || 0} logged</div></div>
+          <div class="igbt-detail-row"><div class="igbt-detail-label">CMS / Spare Parts</div><div class="igbt-detail-value">${cmsLogsTotal} logged (${hc.spare_parts_count || 0} spare parts)</div></div>
           ${newPbSummary ? `<div class="igbt-detail-row"><div class="igbt-detail-label">New Power Blocks</div><div class="igbt-detail-value" style="color:var(--green,#10b981);font-weight:600">${escapeHtmlForPe(newPbSummary)}</div></div>` : ""}
           <div class="igbt-detail-row"><div class="igbt-detail-label">Report History Used</div><div class="igbt-detail-value">${hc.report_days || 0} days (${hc.report_first_date || "—"} → ${hc.report_last_date || "—"})</div></div>
           <div class="igbt-detail-row"><div class="igbt-detail-label">Critical Alarm Policy</div><div class="igbt-detail-value">Solar-window hardware faults (≥5s)</div></div>
@@ -30402,7 +30403,7 @@ async function renderInverterHealthPassport(invNum) {
                   <option value="control_comms">Control / Diagnostics</option>
                 </select>
                 <input id="ihpMaintPartCode" class="inp" type="text" placeholder="Part code (auto)" />
-                <input id="ihpMaintQty" class="inp" type="number" min="1" step="1" value="1" placeholder="Qty" title="Quantity" />
+                <input id="ihpMaintQty" class="inp" type="number" min="0" step="1" value="1" placeholder="Qty" title="Quantity" />
               </div>
               <input id="ihpMaintAction" class="inp" type="text" style="margin-top:6px;" placeholder="Action / part replaced (auto-fills from dropdown)" required />
               <input id="ihpMaintNotes" class="inp" type="text" style="margin-top:6px;" placeholder="Remarks / new serial number (optional)" />
@@ -30563,7 +30564,7 @@ async function renderInverterHealthPassport(invNum) {
         // Wire Passport CMS Spare Part Catalog dropdown -> auto-fills code, subsystem, action & qty
         const ihpSpareSel = $("ihpMaintSpareSel");
         const ihpQtyInp = $("ihpMaintQty");
-        const applyIhpSpare = () => _applySparePartSelection({
+        const applyIhpSpare = (qtyOnly = false) => _applySparePartSelection({
           code: ihpSpareSel?.value || "",
           qtyEl: ihpQtyInp,
           actionEl: $("ihpMaintAction"),
@@ -30571,11 +30572,12 @@ async function renderInverterHealthPassport(invNum) {
           typeEl: $("ihpMaintType"),
           subEl: $("ihpMaintSub"),
           resetEl: $("ihpMaintReset"),
+          qtyOnly,
         });
-        if (ihpSpareSel) ihpSpareSel.addEventListener("change", applyIhpSpare);
+        if (ihpSpareSel) ihpSpareSel.addEventListener("change", () => applyIhpSpare(false));
         if (ihpQtyInp) {
           ihpQtyInp.addEventListener("input", () => {
-            if (ihpSpareSel && ihpSpareSel.value && ihpSpareSel.value !== "__REPAIR__") applyIhpSpare();
+            if (ihpSpareSel && ihpSpareSel.value && ihpSpareSel.value !== "__REPAIR__") applyIhpSpare(true);
           });
         }
 
@@ -30827,7 +30829,11 @@ function printInverterHealthPassport(data) {
     ? `<div class="spares-line"><b>Suggested Spares:</b> ${esc(fp.spares_suggested.join(" · "))}</div>`
     : "";
 
-  const newPbList = Array.isArray(hc.new_power_blocks) ? hc.new_power_blocks : [];
+  const newPbList = (!isPassOos && !isPassDecomm && Array.isArray(hc.new_power_blocks)) ? hc.new_power_blocks : [];
+  const cmsLogsPrintCnt = Math.max(
+    (data.maintenance_log || []).filter((m) => (m.record_type || "maintenance") !== "pms").length,
+    Number(hc.spare_parts_count || 0),
+  );
   const newPbTxt = newPbList.length > 0
     ? newPbList.map((pb) => `N${pb.slave} (${pb.verified_by_serial ? `S/N ${pb.observed_serial || "newer"}` : (pb.installed_date || `orig ${pb.original_serial || "—"}`)})`).join(", ")
     : "None logged";
@@ -31051,7 +31057,7 @@ function printInverterHealthPassport(data) {
       <div class="card">
         <div class="sec-title">Maintenance, PMS &amp; Power Block Context</div>
         <div class="kv-row"><span class="kv-k">Last PMS</span><span class="kv-v">${esc(hc.last_pms_date || "—")} (${hc.pms_count || 0} logged)</span></div>
-        <div class="kv-row"><span class="kv-k">Spare Parts Used</span><span class="kv-v">${hc.spare_parts_count || 0} logged</span></div>
+        <div class="kv-row"><span class="kv-k">CMS / Spare Parts</span><span class="kv-v">${cmsLogsPrintCnt} logged (${hc.spare_parts_count || 0} spares)</span></div>
         <div class="kv-row"><span class="kv-k">New Power Blocks</span><span class="kv-v">${esc(newPbTxt)}</span></div>
         <div class="kv-row"><span class="kv-k">Report History Used</span><span class="kv-v">${hc.report_days || 0}d (${esc(hc.report_first_date || "—")} → ${esc(hc.report_last_date || "—")})</span></div>
         <div class="kv-row"><span class="kv-k">Critical Alarm Policy</span><span class="kv-v">Solar-window hardware faults (≥5s)</span></div>
@@ -31344,12 +31350,14 @@ function _renderSparePartSelectOptions(selectedCode = "") {
   return opts.join("");
 }
 
-function _applySparePartSelection({ code, qtyEl, actionEl, partCodeEl, typeEl, subEl, resetEl }) {
+function _applySparePartSelection({ code, qtyEl, actionEl, partCodeEl, typeEl, subEl, resetEl, qtyOnly = false }) {
   const c = String(code || "").trim();
   if (!c) return;
   if (c === "__REPAIR__") {
+    if (qtyOnly) return;
     if (typeEl) typeEl.value = "maintenance";
     if (partCodeEl) partCodeEl.value = "";
+    if (qtyEl) qtyEl.value = "";
     if (subEl) subEl.value = "all";
     if (resetEl) resetEl.checked = false;
     if (actionEl) actionEl.value = "Corrective Inspection & Repair";
@@ -31357,12 +31365,16 @@ function _applySparePartSelection({ code, qtyEl, actionEl, partCodeEl, typeEl, s
   }
   const part = INVERTER_SPARE_PARTS_CATALOG.find((p) => p.code === c);
   if (!part) return;
+  if (!qtyOnly && qtyEl && (!qtyEl.value || Number(qtyEl.value) <= 0)) {
+    qtyEl.value = "1";
+  }
   const qtyNum = Math.max(1, Number(qtyEl?.value || 1) || 1);
+  if (actionEl) actionEl.value = `Replaced ${part.name} (${part.code} ×${qtyNum})`;
+  if (qtyOnly) return;
   if (typeEl) typeEl.value = "spare_part";
   if (partCodeEl) partCodeEl.value = part.code;
   if (subEl) subEl.value = part.sub;
   if (resetEl) resetEl.checked = Boolean(part.reset);
-  if (actionEl) actionEl.value = `Replaced ${part.name} (${part.code} ×${qtyNum})`;
 }
 
 function _defaultMaintActor() {
@@ -32144,6 +32156,7 @@ function renderPmsWorkspace() {
           st.draft = _createDefaultPmsDraft();
         }
         await loadAndRenderPmsWorkspace();
+        refreshInverterCardHealthBadges().catch(() => {});
       } catch (e) {
         showToast(`PMS save failed: ${e.message}`, "fault", 4000);
       } finally {
@@ -32227,6 +32240,7 @@ function renderPmsWorkspace() {
         }
         showToast("PMS record deleted", "success", 2500);
         await loadAndRenderPmsWorkspace();
+        refreshInverterCardHealthBadges().catch(() => {});
       } catch (e) {
         showToast(`Delete failed: ${e.message}`, "fault", 4000);
       }
@@ -32310,7 +32324,7 @@ function renderCmsWorkspace() {
           </div>
           <div class="pmscms-field">
             <label for="cmsInputQty">Qty</label>
-            <input id="cmsInputQty" class="inp" type="number" min="1" step="1" value="${ed && ed.qty != null ? ed.qty : 1}" />
+            <input id="cmsInputQty" class="inp" type="number" min="0" step="1" value="${ed && ed.qty != null ? ed.qty : 1}" />
           </div>
         </div>
         <div class="pmscms-form-grid">
@@ -32452,7 +32466,7 @@ function renderCmsWorkspace() {
   // Wire CMS Spare Part Catalog dropdown -> auto-fills action, code, category, subsystem & reset
   const spareSel = $("cmsInputSpareSel");
   const qtyInp = $("cmsInputQty");
-  const applyCmsSpare = () => _applySparePartSelection({
+  const applyCmsSpare = (qtyOnly = false) => _applySparePartSelection({
     code: spareSel?.value || "",
     qtyEl: qtyInp,
     actionEl: $("cmsInputAction"),
@@ -32460,11 +32474,12 @@ function renderCmsWorkspace() {
     typeEl: $("cmsInputType"),
     subEl: $("cmsInputSub"),
     resetEl: $("cmsInputReset"),
+    qtyOnly,
   });
-  if (spareSel) spareSel.addEventListener("change", applyCmsSpare);
+  if (spareSel) spareSel.addEventListener("change", () => applyCmsSpare(false));
   if (qtyInp) {
     qtyInp.addEventListener("input", () => {
-      if (spareSel && spareSel.value && spareSel.value !== "__REPAIR__") applyCmsSpare();
+      if (spareSel && spareSel.value && spareSel.value !== "__REPAIR__") applyCmsSpare(true);
     });
   }
 
@@ -33318,7 +33333,7 @@ function renderContactorFleetGrid(nodes) {
 
       const scoreDisplay = node.health_score != null ? node.health_score.toFixed(1) : "—";
       const vacDisplay = node.vac_imbalance_pct != null ? node.vac_imbalance_pct.toFixed(2) : "—";
-      const cyclesDisplay = (node.conex_lifetime != null && Number.isFinite(node.conex_lifetime))
+      const cyclesDisplay = (node.conex_lifetime != null && Number.isFinite(Number(node.conex_lifetime)) && Number(node.conex_lifetime) >= 0 && Number(node.conex_lifetime) <= 1_000_000)
         ? Number(node.conex_lifetime).toLocaleString()
         : "—";
       const tierLabel = tier.charAt(0).toUpperCase() + tier.slice(1);
@@ -33760,7 +33775,7 @@ function renderAcPhaseTable(state) {
  */
 function renderCycleCountSection(c) {
   if (!c) return "";
-  const lifetime = (c.conex_lifetime != null && Number.isFinite(c.conex_lifetime))
+  const lifetime = (c.conex_lifetime != null && Number.isFinite(Number(c.conex_lifetime)) && Number(c.conex_lifetime) >= 0 && Number(c.conex_lifetime) <= 1_000_000)
     ? Number(c.conex_lifetime) : null;
   const rate = (c.cycle_rate_per_day != null && Number.isFinite(c.cycle_rate_per_day))
     ? Number(c.cycle_rate_per_day) : null;

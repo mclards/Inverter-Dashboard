@@ -2384,20 +2384,42 @@ function _parsePerformedAtMs(payload, fallbackMs = Date.now()) {
   const ds = String(payload?.performed_date || "").trim();
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ds);
   if (m) {
+    const yr = Number(m[1]);
+    const mo = Number(m[2]);
+    const dy = Number(m[3]);
+    if (yr < 2015 || yr > 2100 || mo < 1 || mo > 12 || dy < 1 || dy > 31) {
+      throw new Error(`Invalid performed_date: ${ds}`);
+    }
+    // Verify real calendar date (rejects impossible dates like 2026-02-31)
+    const utcMs = Date.UTC(yr, mo - 1, dy, 4, 0, 0, 0);
+    const chk = new Date(utcMs);
+    if (chk.getUTCFullYear() !== yr || chk.getUTCMonth() + 1 !== mo || chk.getUTCDate() !== dy) {
+      throw new Error(`Invalid calendar date: ${ds}`);
+    }
     // Store at 12:00 Asia/Manila (04:00 UTC) so date_local stays exact in UTC+8
-    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 4, 0, 0, 0);
+    return utcMs;
   }
+  if (ds) throw new Error(`Invalid performed_date format (expected YYYY-MM-DD): ${ds}`);
   return fallbackMs;
+}
+
+function _parseSafeQty(raw) {
+  if (raw == null || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 10000) {
+    throw new Error("Invalid quantity (must be between 0 and 10,000)");
+  }
+  return n;
 }
 
 function addMaintenanceLog(db, payload = {}) {
   try { ensureMaintenanceSchema(db); } catch (_) {}
   const inv = Number(payload.inverter);
-  if (!Number.isFinite(inv) || inv < 1 || inv > 99) {
+  if (!Number.isInteger(inv) || inv < 1 || inv > 99) {
     throw new Error("Invalid inverter number");
   }
   const slave = Number(payload.slave || 0);
-  if (!Number.isFinite(slave) || slave < 0 || slave > 4) {
+  if (!Number.isInteger(slave) || slave < 0 || slave > 4) {
     throw new Error("Invalid node/slave (must be 0 for all nodes or 1–4)");
   }
   const subsystem = VALID_SUBSYSTEMS.has(String(payload.subsystem || "all"))
@@ -2407,16 +2429,15 @@ function addMaintenanceLog(db, payload = {}) {
     ? String(payload.record_type)
     : "maintenance";
   const partCode = String(payload.part_code || "").trim().slice(0, 80);
-  const qtyNum = payload.qty != null && payload.qty !== "" && Number.isFinite(Number(payload.qty))
-    ? Number(payload.qty)
-    : null;
+  const qtyNum = _parseSafeQty(payload.qty);
   const actionType = String(payload.action_type || "").trim().slice(0, 160);
   if (!actionType) throw new Error("action_type is required");
   const notes = String(payload.notes || "").trim().slice(0, 1500);
   const performedBy = String(payload.performed_by || "Inverter Engineer").trim().slice(0, 80) || "Inverter Engineer";
   const now = Date.now();
   const performedAtMs = _parsePerformedAtMs(payload, now);
-  const resetBaseline = payload.reset_baseline === false || Number(payload.reset_baseline) === 0 ? 0 : 1;
+  // Explicit opt-in only: omitted reset_baseline must never silently wipe historical fault scoring
+  const resetBaseline = payload.reset_baseline === true || Number(payload.reset_baseline) === 1 ? 1 : 0;
 
   const hasExtended = _safeAll(db, `PRAGMA table_info(inverter_maintenance_log)`).some((c) => c.name === "record_type");
   const info = hasExtended
@@ -2461,9 +2482,9 @@ function updateMaintenanceLog(db, id, payload = {}) {
   if (!existing) return null;
 
   const inv = payload.inverter != null ? Number(payload.inverter) : Number(existing.inverter);
-  if (!Number.isFinite(inv) || inv < 1 || inv > 99) throw new Error("Invalid inverter number");
+  if (!Number.isInteger(inv) || inv < 1 || inv > 99) throw new Error("Invalid inverter number");
   const slave = payload.slave != null ? Number(payload.slave) : Number(existing.slave || 0);
-  if (!Number.isFinite(slave) || slave < 0 || slave > 4) throw new Error("Invalid node/slave (must be 0 or 1–4)");
+  if (!Number.isInteger(slave) || slave < 0 || slave > 4) throw new Error("Invalid node/slave (must be 0 or 1–4)");
   const subsystem = payload.subsystem != null && VALID_SUBSYSTEMS.has(String(payload.subsystem))
     ? String(payload.subsystem)
     : (existing.subsystem || "all");
@@ -2474,7 +2495,7 @@ function updateMaintenanceLog(db, id, payload = {}) {
     ? String(payload.part_code).trim().slice(0, 80)
     : String(existing.part_code || "");
   const qtyNum = payload.qty !== undefined
-    ? (payload.qty != null && payload.qty !== "" && Number.isFinite(Number(payload.qty)) ? Number(payload.qty) : null)
+    ? _parseSafeQty(payload.qty)
     : (existing.qty != null ? Number(existing.qty) : null);
   const actionType = payload.action_type != null
     ? String(payload.action_type).trim().slice(0, 160)

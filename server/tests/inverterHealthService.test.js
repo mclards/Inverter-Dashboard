@@ -691,10 +691,10 @@ async function run() {
       assert.strictEqual(igbtWs.getCell(5, 5).value, 4, "Flat API frama_total must map to FRAMA column");
       assert.strictEqual(igbtWs.getCell(5, 8).value, 68.5, "Flat API temp_pe_now_c must map to TempCI column");
       assert.strictEqual(igbtWs.getCell(5, 9).value, 5.5, "Flat API imbalance_pct must map to Iac Imbal column");
-      assert.strictEqual(igbtWs.getCell(5, 11).value, "MOTIVO_PARO_FRAMA1", "Flat API last_event_motive_name must map to Last Event");
+      assert.strictEqual(igbtWs.getCell(5, 11).value, "IGBT Phase Overcurrent (FRAMA1)", "Flat API last_event_motive_name must be humanized to English");
       assert.strictEqual(igbtWs.getCell(6, 5).value, 1, "Legacy nested counts.frama fallback must still work");
 
-      // 4. AC Contactor (K1) Fleet XLSX — verify BOTH live flat API shape AND legacy nested shape populate metrics cleanly
+      // 4. AC Contactor (K1) Fleet XLSX — verify flat API, legacy nested, corrupt Conex filtering, humanized Last Event & INV 19 Out of Service
       const ctBuf = await xlsx.buildContactorFleetXlsx({
         generated_at_ms: now,
         rolling_window_days: 0,
@@ -713,6 +713,20 @@ async function run() {
             current_state: { vac_imbalance_pct: 0.9, conexiones_total: 12400 },
             last_event: { motive_label: "CONTACTOR", read_at_ms: now - 7200_000 },
           },
+          {
+            inverter: 9, slave: 1, ip: "192.168.1.139",
+            health_score: 0, tier: "healthy",
+            stop_count: 0, chatter_count: 0,
+            vac_imbalance_pct: 0.48, conex_lifetime: 1336940583, // corrupt 32-bit glitch
+            last_event_motive_name: null,
+          },
+          {
+            inverter: 19, slave: 1, ip: "192.168.1.149",
+            health_score: 0, tier: "healthy",
+            stop_count: 0, chatter_count: 0,
+            vac_imbalance_pct: null, conex_lifetime: null, is_online_now: false,
+            last_event_motive_name: null,
+          },
         ],
       }, { plantName: "ADSI Digos Plant" });
       assert.strictEqual(ctBuf.slice(0, 2).toString("ascii"), "PK");
@@ -725,8 +739,11 @@ async function run() {
       assert.strictEqual(ctWs.getCell(5, 6).value, 2, "Flat API chatter_count must map to Chatter column");
       assert.strictEqual(ctWs.getCell(5, 7).value, 1.89, "Flat API vac_imbalance_pct must map to Vac Imbal column");
       assert.strictEqual(ctWs.getCell(5, 8).value, 26511, "Flat API conex_lifetime must map to Conex Lifetime column");
-      assert.strictEqual(ctWs.getCell(5, 9).value, "MOTIVO_PARO_CONTACTOR", "Flat API last_event_motive_name must map to Last Event");
+      assert.strictEqual(ctWs.getCell(5, 9).value, "AC Contactor (K1) Trip", "Flat API last_event_motive_name must be humanized to English");
       assert.strictEqual(ctWs.getCell(6, 8).value, 12400, "Legacy nested conexiones_total fallback must still work");
+      assert.strictEqual(ctWs.getCell(7, 8).value, "", "Corrupt >1M conex_lifetime must be filtered to blank");
+      assert.strictEqual(ctWs.getCell(8, 3).value, "Out of Service", "Out-of-service INV 19 must not display as Healthy in Contactor report");
+      assert.strictEqual(ctWs.getCell(8, 4).value, "", "Out-of-service INV 19 must have blank Health % in Contactor report");
     });
 
     await test("deleteMaintenanceLog removes entry and restores pre-reset risk score", () => {
@@ -759,6 +776,13 @@ async function run() {
       });
       assert.strictEqual(updated.notes, "Updated date");
       assert.strictEqual(new Date(updated.performed_at_ms + 8 * 3600 * 1000).toISOString().slice(0, 10), "2026-10-16");
+      // Input hardening checks: reject invalid calendar date, negative qty, non-integer inverter, and safe default reset_baseline=0
+      assert.throws(() => svc.addMaintenanceLog(db, { inverter: 2, action_type: "Test", performed_date: "2026-02-31" }), /Invalid calendar date/);
+      assert.throws(() => svc.addMaintenanceLog(db, { inverter: 2, action_type: "Test", qty: -3 }), /Invalid quantity/);
+      assert.throws(() => svc.addMaintenanceLog(db, { inverter: 2.5, action_type: "Test" }), /Invalid inverter/);
+      const defRst = svc.addMaintenanceLog(db, { inverter: 2, action_type: "Routine check" });
+      assert.strictEqual(defRst.reset_baseline, 0, "Omitted reset_baseline must default to 0 (never silently wipe fault history)");
+      svc.deleteMaintenanceLog(db, defRst.id);
       svc.deleteMaintenanceLog(db, batch[0].id);
       svc.deleteMaintenanceLog(db, batch[1].id);
     });

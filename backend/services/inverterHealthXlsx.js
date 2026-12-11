@@ -1069,7 +1069,11 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
           (b) => b && (b.live_active || (b.days_since != null && Number(b.days_since) <= 60)),
         );
         const cleanLbl = String(recentAl?.label || "").replace(/[()]/g, "").trim();
-        if (recentAl?.action && !recBase.toLowerCase().includes(cleanLbl.toLowerCase().slice(0, 12))) {
+        if (
+          recentAl?.action &&
+          recentAl.action.trim() !== recBase.trim() &&
+          !recBase.toLowerCase().includes(cleanLbl.toLowerCase().slice(0, 12))
+        ) {
           recLines.push(`Alarm check (${cleanLbl}): ${recentAl.action}`);
         }
       }

@@ -2643,7 +2643,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
       c2.fill = hcStyle.fill;
       c2.font = hcStyle.font;
     } else {
-      c2.value = "—";
+      c2.value = null;
       c2.fill = pFill;
       c2.font = MUTED_DASH_FONT;
     }

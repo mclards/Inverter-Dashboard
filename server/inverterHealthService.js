@@ -2289,13 +2289,14 @@ function seedHistoricalMaintenanceData(db, opts = {}) {
        WHERE source_key IN ('pb-new:inv10:n1', 'pb-new:inv9:n3', 'pb-new:inv14:n3', 'pb-new:inv14:n4')
          AND (reset_baseline = 0 OR subsystem != 'all')
     `).run();
-    // Sync INV 19 fire-incident note if previously seeded as DECOMM-FIRE (not yet formally decommissioned)
+    // Sync INV 19 fire-incident note if previously seeded as DECOMM-FIRE or containing raw MOTIVO_PARO code
     const inv19Seed = records.find((r) => r.source_key === "decomm:inv19:fire");
     if (inv19Seed) {
       db.prepare(`
         UPDATE inverter_maintenance_log
            SET part_code = ?, action_type = ?, notes = ?
-         WHERE source_key = 'decomm:inv19:fire' AND part_code = 'DECOMM-FIRE'
+         WHERE source_key = 'decomm:inv19:fire'
+           AND (part_code = 'DECOMM-FIRE' OR notes LIKE '%MOTIVO_PARO%')
       `).run(
         String(inv19Seed.part_code || "INCIDENT-FIRE"),
         String(inv19Seed.action_type || ""),

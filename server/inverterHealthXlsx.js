@@ -210,6 +210,21 @@ function _estimateWrappedLines(text, colWidth, fontSize = 10, bold = false) {
   return Math.max(1, totalLines);
 }
 
+function _maxSingleLineChars(text) {
+  const s = String(text ?? "");
+  if (!s) return 0;
+  let maxLen = 0;
+  for (const line of s.split(/\r?\n/)) {
+    if (line.length > maxLen) maxLen = line.length;
+  }
+  return maxLen;
+}
+
+function _adaptedLineColWidth(maxChars, { minWidth = 24, maxWidth = 185, fontSize = 9.5 } = {}) {
+  const charScale = (Number(fontSize) / 10) * 1.0; // Calibri ~0.95 Excel width units per char at 9.5pt
+  return Math.max(minWidth, Math.min(maxWidth, Math.ceil(maxChars * charScale) + 5));
+}
+
 function _calcRowHeightFromCells(specs, { minHeight = 22, maxHeight = 390, lineHeight = 14.5, pad = 8 } = {}) {
   let maxLines = 1;
   for (const sp of specs) {
@@ -443,6 +458,21 @@ function _addCleanTableSheet(wb, { name, title, subtitle, tabColor, columns, row
     _writeSheetTitleBlock(ws, colCount, title, subtitle || "");
   }
 
+  const resolvedWidths = columns.map((col) => {
+    const baseW = col.width || 14;
+    if (!col.autoFitLine) return baseW;
+    let maxCh = _maxSingleLineChars(col.label);
+    for (const rowObj of rows) {
+      const raw = rowObj[col.key];
+      if (typeof raw === "string" && raw) {
+        const safe = raw.includes("\n") ? _formatCellLines([raw]) : _safeCell(raw);
+        const l = _maxSingleLineChars(safe);
+        if (l > maxCh) maxCh = l;
+      }
+    }
+    return _adaptedLineColWidth(maxCh, { minWidth: baseW, maxWidth: col.maxWidth || 115, fontSize: 10 });
+  });
+
   const hdrRow = ws.getRow(hdrRowIdx);
   hdrRow.height = 26;
   columns.forEach((col, i) => {
@@ -452,7 +482,7 @@ function _addCleanTableSheet(wb, { name, title, subtitle, tabColor, columns, row
     cell.font = MATRIX_HDR_FONT;
     cell.border = THIN_BORDER;
     cell.alignment = { vertical: "middle", horizontal: col.align || "center", wrapText: true };
-    ws.getColumn(i + 1).width = col.width || 14;
+    ws.getColumn(i + 1).width = resolvedWidths[i];
   });
 
   rows.forEach((rowObj, rIdx) => {
@@ -472,7 +502,7 @@ function _addCleanTableSheet(wb, { name, title, subtitle, tabColor, columns, row
       if (col.numFmt && typeof raw === "number" && Number.isFinite(raw)) {
         cell.numFmt = col.numFmt;
       }
-      const colW = col.width || 14;
+      const colW = resolvedWidths[cIdx];
       const isStr = typeof safeVal === "string" && safeVal.length > 0;
       const shouldWrap = Boolean(col.wrap) || (isStr && (safeVal.includes("\n") || safeVal.length > Math.max(10, colW - 3)));
       cell.alignment = {
@@ -493,8 +523,8 @@ function _addCleanTableSheet(wb, { name, title, subtitle, tabColor, columns, row
       }
     });
     r.height = wrapSpecs.length > 0
-      ? _calcRowHeightFromCells(wrapSpecs, { minHeight: 21, maxHeight: 380, lineHeight: 14.8, pad: 7 })
-      : 21;
+      ? _calcRowHeightFromCells(wrapSpecs, { minHeight: 20, maxHeight: 380, lineHeight: 14.2, pad: 6 })
+      : 20;
   });
 
   ws.views = [{ state: "frozen", xSplit: 1, ySplit: hdrRowIdx }];
@@ -890,6 +920,10 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     healthy: "FF64748B",
   };
 
+  const uiRowHeightJobs = [];
+  let maxIssueLineChars = 0;
+  let maxActionLineChars = 0;
+
   invertersByUrgency.forEach((inv, idx) => {
     const r = wsUi.getRow(dataStartRow + idx);
     const invNum = Number(inv.inverter);
@@ -1084,15 +1118,40 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       font: { name: "Calibri", size: 9.5, color: { argb: "FF334155" } },
     });
 
-    // Dynamic height so Primary Issue & Recommended Action never clip mid-sentence
-    r.height = _calcRowHeightFromCells(
-      [
-        { text: primaryText, colW: uiCols[18].width, fontSize: 9.5 },
-        { text: recAction,   colW: uiCols[19].width, fontSize: 9.5 },
-      ],
-      { minHeight: 24, maxHeight: 190, lineHeight: 14.5, pad: 8 },
-    );
+    maxIssueLineChars = Math.max(maxIssueLineChars, _maxSingleLineChars(primaryText));
+    maxActionLineChars = Math.max(maxActionLineChars, _maxSingleLineChars(recAction));
+    uiRowHeightJobs.push({ row: r, primaryText, recAction });
   });
+
+  // Adapt Primary Issue & Recommended Action column widths to the longest single line
+  // so individual bullets sit cleanly on one line and row heights stay minimal.
+  const footerSummaryTxt = `${urgentCnt} Urgent, ${degradedCnt} Degraded, ${watchCnt} Watch, ${healthyCnt} Healthy, ${offlineCnt} Offline${decommCnt > 0 ? `, ${decommCnt} Decomm.` : ""}`;
+  const footerCapTxt = `Lost Capacity: -${lostMwStr} MW max${decommCnt > 0 ? ` | Decomm.: -${decommMwStr} MW` : ""} | Total Downtime: ${(totalDtMinFleet / 60).toFixed(1)} hrs`;
+  maxIssueLineChars = Math.max(maxIssueLineChars, _maxSingleLineChars(footerSummaryTxt));
+  maxActionLineChars = Math.max(maxActionLineChars, _maxSingleLineChars(footerCapTxt));
+
+  const issueColW = _adaptedLineColWidth(maxIssueLineChars, { minWidth: 58, maxWidth: 185, fontSize: 9.5 });
+  const actionColW = _adaptedLineColWidth(maxActionLineChars, { minWidth: 62, maxWidth: 185, fontSize: 9.5 });
+  uiCols[18].width = issueColW;
+  uiCols[19].width = actionColW;
+  wsUi.getColumn(19).width = issueColW;
+  wsUi.getColumn(20).width = actionColW;
+
+  const _fittedLineCount = (txt, colW) => {
+    const usable = Math.max(12, Math.floor((colW - 3) / 0.95));
+    let total = 0;
+    for (const line of String(txt || "").split(/\r?\n/)) {
+      total += Math.max(1, Math.ceil((line.length || 1) / usable));
+    }
+    return Math.max(1, total);
+  };
+  for (const job of uiRowHeightJobs) {
+    const lines = Math.max(
+      _fittedLineCount(job.primaryText, issueColW),
+      _fittedLineCount(job.recAction, actionColW),
+    );
+    job.row.height = Math.min(160, Math.max(20, Math.round((lines * 13.8 + 6) * 10) / 10));
+  }
 
   // Fleet Totals / Averages Footer Row
   const footerRowIdx = dataStartRow + invertersByUrgency.length;
@@ -1139,14 +1198,12 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     fRow.getCell(18).value = { formula: `SUM(R${dataStartRow}:R${dataEndRow})`, result: totalCmsFleet };
     fRow.getCell(18).numFmt = "#,##0";
   }
-  const footerSummaryTxt = `${urgentCnt} Urgent, ${degradedCnt} Degraded, ${watchCnt} Watch, ${healthyCnt} Healthy, ${offlineCnt} Offline${decommCnt > 0 ? `, ${decommCnt} Decomm.` : ""}`;
-  const footerCapTxt = `Lost Capacity: -${lostMwStr} MW max${decommCnt > 0 ? ` | Decomm.: -${decommMwStr} MW` : ""} | Total Downtime: ${(totalDtMinFleet / 60).toFixed(1)} hrs`;
   fRow.getCell(19).value = footerSummaryTxt;
   fRow.getCell(20).value = footerCapTxt;
   fRow.height = _calcRowHeightFromCells(
     [
-      { text: footerSummaryTxt, colW: uiCols[18].width, fontSize: 10, bold: true },
-      { text: footerCapTxt,     colW: uiCols[19].width, fontSize: 10, bold: true },
+      { text: footerSummaryTxt, colW: issueColW,  fontSize: 10, bold: true },
+      { text: footerCapTxt,     colW: actionColW, fontSize: 10, bold: true },
     ],
     { minHeight: 24, maxHeight: 60, lineHeight: 14.5, pad: 8 },
   );
@@ -3233,7 +3290,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
       { key: "iac_imbal", label: "Iac Imbal %", width: 14, numFmt: "0.00" },
       { key: "vac_imbal", label: "Vac Imbal %", width: 14, numFmt: "0.00" },
       { key: "alarms", label: "HW Alarms", width: 13, numFmt: "#,##0" },
-      { key: "issue", label: "Top Finding", width: 56, wrap: true },
+      { key: "issue", label: "Top Finding", width: 56, wrap: true, autoFitLine: true, maxWidth: 120 },
     ],
     rows: stageRows,
   });
@@ -3259,7 +3316,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
       { key: "ts", label: "Date / Time", width: 19, align: "center" },
       { key: "stage", label: "Node", width: 9.5, align: "center" },
       { key: "code", label: "Code", width: 11, align: "center" },
-      { key: "alarm", label: "Critical Alarm", width: 54, wrap: true },
+      { key: "alarm", label: "Critical Alarm", width: 54, wrap: true, autoFitLine: true, maxWidth: 115 },
       { key: "duration_min", label: "Duration (min)", width: 18, numFmt: "0.0" },
       { key: "status", label: "Status", width: 12, align: "center" },
     ],
@@ -3415,7 +3472,7 @@ async function buildIgbtFleetXlsx(igbtData, opts = {}) {
       { key: "temp_c", label: "TempCI °C", width: 13.5, numFmt: '0.0" °C"' },
       { key: "iac_imbal", label: "Iac Imbal %", width: 14, numFmt: '0.00"%"' },
       { key: "yoy_drift", label: "YoY Drift °C", width: 14.5, numFmt: '+0.00" °C";-0.00" °C";0.00" °C"' },
-      { key: "last_event", label: "Last Event", width: 34, wrap: true },
+      { key: "last_event", label: "Last Event", width: 34, wrap: true, autoFitLine: true, maxWidth: 80 },
     ],
     rows,
   });
@@ -3477,7 +3534,7 @@ async function buildContactorFleetXlsx(ctData, opts = {}) {
       { key: "chatter", label: "Chatter", width: 10.5, numFmt: "#,##0" },
       { key: "vac_imbal", label: "Vac Imbal %", width: 14, numFmt: '0.00"%"' },
       { key: "conex_total", label: "Conex Lifetime", width: 17, numFmt: "#,##0" },
-      { key: "last_event", label: "Last Event", width: 34, wrap: true },
+      { key: "last_event", label: "Last Event", width: 34, wrap: true, autoFitLine: true, maxWidth: 80 },
     ],
     rows,
   });

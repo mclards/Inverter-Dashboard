@@ -505,12 +505,23 @@ async function run() {
       assert.ok(String(uiWs.getCell(11, 18).value?.formula || "").startsWith("'CMS History'!"), "CMS must link to CMS History");
       assert.strictEqual(uiWs.getCell(11, 19).alignment?.wrapText, true, "Primary Issue must enable wrapText to avoid mid-word clipping");
       assert.strictEqual(uiWs.getCell(11, 20).alignment?.wrapText, true, "Recommended Action must enable wrapText to avoid mid-word clipping");
-      let sawTallWrappedRow = false;
+      let maxSingleIssueLen = 0;
+      let maxSingleRecLen = 0;
+      let sawMultiLineRowExpanded = false;
       for (let r = 11; r <= 10 + fleet.inverters.length; r++) {
+        const issTxt = String(uiWs.getCell(r, 19).value || "");
         const recTxt = String(uiWs.getCell(r, 20).value || "");
-        if (recTxt.length > 65 && (uiWs.getRow(r).height || 0) >= 34) sawTallWrappedRow = true;
+        for (const ln of issTxt.split(/\r?\n/)) maxSingleIssueLen = Math.max(maxSingleIssueLen, ln.length);
+        for (const ln of recTxt.split(/\r?\n/)) maxSingleRecLen = Math.max(maxSingleRecLen, ln.length);
+        if ((issTxt.includes("\n") || recTxt.includes("\n")) && (uiWs.getRow(r).height || 0) >= 30) {
+          sawMultiLineRowExpanded = true;
+          if (issTxt.includes("\n")) assert.ok(issTxt.split(/\r?\n/).every((l) => l.startsWith("- ")), "Multi-line Primary Issue must use '- ' bullets");
+          if (recTxt.includes("\n")) assert.ok(recTxt.split(/\r?\n/).every((l) => l.startsWith("- ")), "Multi-line Recommended Action must use '- ' bullets");
+        }
       }
-      assert.strictEqual(sawTallWrappedRow, true, "Long Recommended Action rows must auto-expand row height for wrapped lines");
+      assert.ok((uiWs.getColumn(19).width || 0) >= Math.min(185, Math.ceil(maxSingleIssueLen * 0.9)), "Primary Issue column width must adapt to longest single line");
+      assert.ok((uiWs.getColumn(20).width || 0) >= Math.min(185, Math.ceil(maxSingleRecLen * 0.9)), "Recommended Action column width must adapt to longest single line");
+      assert.strictEqual(sawMultiLineRowExpanded, true, "Multi-line Fleet Overview rows must expand row height proportionally");
 
       // Sheet 2: Health Summary — NEWEST AT TOP -> OLDEST AT BOTTOM + cross-linked to Fleet Overview
       const hsWs = wbFleet.getWorksheet("Health Summary");

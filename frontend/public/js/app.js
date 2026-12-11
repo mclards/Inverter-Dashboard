@@ -29815,6 +29815,36 @@ async function loadAndRenderInverterHealthPage() {
   }
 }
 
+const _DEFAULT_DECOMMISSIONED_INVERTERS = {
+  19: { since_date: "2026-08-07", reason: "Fire incident", label: "Decommissioned (Fire Incident)" },
+};
+
+function _getDecommissionedInvInfo(invNum) {
+  const n = Number(invNum);
+  const fromFleet = _invHealthFleetCache?.inverters?.find((x) => Number(x.inverter) === n);
+  if (fromFleet) {
+    if (fromFleet.tier === "decommissioned" || fromFleet.future_proofing?.is_decommissioned) {
+      return {
+        since_date: fromFleet.future_proofing?.decommissioned_since || "2026-08-07",
+        reason: fromFleet.future_proofing?.decommissioned_reason || "Fire incident",
+      };
+    }
+    return null;
+  }
+  return _invHealthFleetCache?.decommissioned_inverters?.[n] || _DEFAULT_DECOMMISSIONED_INVERTERS[n] || null;
+}
+
+function _isPmsPeriodAfterDecomm(year, period, sinceDate) {
+  if (!sinceDate || !/^\d{4}-\d{2}-\d{2}$/.test(String(sinceDate))) return false;
+  const order = { Q1: 1, Q2: 2, Q3: 3, Q4: 4, AS: 5, US: 6 };
+  const pOrd = order[String(period || "").toUpperCase()] || 0;
+  if (!pOrd) return false;
+  const yr = Number(String(sinceDate).slice(0, 4));
+  const mo = Number(String(sinceDate).slice(5, 7));
+  const q = Math.min(4, Math.max(1, Math.ceil(mo / 3)));
+  return (Number(year) * 10 + pOrd) > (yr * 10 + q);
+}
+
 function renderInverterHealthKpiStrip(data) {
   const strip = $("invHealthKpiStrip");
   if (!strip) return;
@@ -29822,9 +29852,18 @@ function renderInverterHealthKpiStrip(data) {
   const cov = data?.history_coverage || {};
   const avgHealth = s.fleet_avg_health_pct != null ? `${s.fleet_avg_health_pct.toFixed(1)}%` : "—";
   const lostMw = ((Number(s.lost_capacity_kw || 0)) / 1000).toFixed(2);
+  const decommCount = Number(s.decommissioned_count || 0);
+  const decommMw = ((Number(s.decommissioned_capacity_kw || 0)) / 1000).toFixed(2);
   const spanSub = cov.earliest_date
     ? `Since ${cov.earliest_date} · ${cov.archive_shard_count || 0} archive shard${cov.archive_shard_count === 1 ? "" : "s"}`
     : `${cov.daily_report_days || 0} report days`;
+
+  const decommStatHtml = decommCount > 0
+    ? `
+      <div class="inv-hstat stat-decomm" data-kpi-tier="offline" style="cursor:pointer" title="Permanently decommissioned units (${decommMw} MW retired — excluded from active fleet)">
+        <span class="inv-hdot"></span><span class="inv-hstat-lbl">Decomm.</span><b class="inv-hstat-val">${decommCount}</b>
+      </div>`
+    : "";
 
   strip.innerHTML = `
     <div class="inv-hstat stat-urgent" data-kpi-tier="eol" style="cursor:pointer" title="Filter Urgent">
@@ -29839,14 +29878,15 @@ function renderInverterHealthKpiStrip(data) {
     <div class="inv-hstat stat-healthy" data-kpi-tier="healthy" style="cursor:pointer" title="Filter Healthy">
       <span class="inv-hdot"></span><span class="inv-hstat-lbl">Healthy</span><b class="inv-hstat-val">${s.healthy_count || 0}</b>
     </div>
-    <div class="inv-hstat stat-offline" data-kpi-tier="offline" style="cursor:pointer" title="Filter Offline">
+    <div class="inv-hstat stat-offline" data-kpi-tier="offline" style="cursor:pointer" title="Filter Offline &amp; Decommissioned">
       <span class="inv-hdot"></span><span class="inv-hstat-lbl">Offline</span><b class="inv-hstat-val">${s.offline_count || 0}</b>
     </div>
+    ${decommStatHtml}
     <span class="inv-hstat-sep" aria-hidden="true"></span>
     <div class="inv-hstat" title="Average health across active inverters">
       <span class="inv-hstat-lbl">Avg Health</span><b class="inv-hstat-val">${avgHealth}</b>
     </div>
-    <div class="inv-hstat" title="Active nodes out of 108 (lost nameplate capacity)">
+    <div class="inv-hstat" title="Active nodes out of ${s.total_bays || 108} active bays${decommCount > 0 ? ` (${decommCount} decommissioned excluded)` : ""} — lost recoverable nameplate capacity">
       <span class="inv-hstat-lbl">Nodes</span><b class="inv-hstat-val">${s.total_active_stages || 0}/${s.total_bays || 108}</b>
       <span class="inv-hstat-note">(-${lostMw} MW)</span>
     </div>
@@ -29886,7 +29926,7 @@ function renderInverterHealthGrid(data) {
     return;
   }
 
-  const tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : 4);
+  const tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : t === "offline" ? 4 : 5);
   const cmpUrgent = (a, b) => {
     const ta = tierOrder(a.tier);
     const tb = tierOrder(b.tier);
@@ -29947,7 +29987,7 @@ function renderInverterHealthGrid(data) {
   const tbody = table.querySelector("tbody");
 
   const pillarCell = (inv, key) => {
-    const isZeroStage = (inv.future_proofing?.configured_stages ?? 0) === 0 || inv.tier === "offline";
+    const isZeroStage = (inv.future_proofing?.configured_stages ?? 0) === 0 || inv.tier === "offline" || inv.tier === "decommissioned";
     if (isZeroStage) return `<td class="col-num pcell p-muted">—</td>`;
     const p = inv.pillars?.[key];
     if (!p || p.health_pct == null) return `<td class="col-num pcell p-muted">—</td>`;
@@ -29959,20 +29999,21 @@ function renderInverterHealthGrid(data) {
 
   list.forEach((inv) => {
     const tier = inv.tier || "offline";
+    const isDecomm = tier === "decommissioned" || Boolean(inv.future_proofing?.is_decommissioned);
     const tr = document.createElement("tr");
     tr.className = `inv-hl-row tier-${tier}`;
     tr.dataset.inverter = inv.inverter;
     tr.dataset.tier = tier;
 
-    const healthVal = inv.health_pct != null ? Math.max(0, Math.min(100, Math.round(inv.health_pct))) : null;
-    const healthStr = healthVal != null ? `${healthVal}%` : "—";
+    const healthVal = (!isDecomm && inv.health_pct != null) ? Math.max(0, Math.min(100, Math.round(inv.health_pct))) : null;
+    const healthStr = isDecomm ? "DECOMM" : (healthVal != null ? `${healthVal}%` : "—");
 
     const tDir = inv.trend?.direction || "stable";
     const d7 = inv.trend?.delta_7d;
     let deltaTag = "";
-    if (d7 != null && tDir === "worsening") {
+    if (!isDecomm && d7 != null && tDir === "worsening") {
       deltaTag = `<span class="inv-row-delta worsening" title="Risk worsened by +${d7.toFixed(1)} vs 7d ago">▲</span>`;
-    } else if (d7 != null && tDir === "improving") {
+    } else if (!isDecomm && d7 != null && tDir === "improving") {
       deltaTag = `<span class="inv-row-delta improving" title="Risk improved by ${d7.toFixed(1)} vs 7d ago">▼</span>`;
     }
 
@@ -29981,13 +30022,16 @@ function renderInverterHealthGrid(data) {
       : "";
 
     const stageDots = (inv.nodes || []).map((st) => {
+      if (isDecomm || st.tier === "decommissioned") {
+        return `<span class="st-dot st-decomm" title="N${st.slave}: Decommissioned (${escapeHtmlForPe(inv.future_proofing?.decommissioned_reason || "retired")})"></span>`;
+      }
       if (!st.configured) {
         return `<span class="st-dot st-off" title="N${st.slave}: disabled / empty node"></span>`;
       }
       const stPct = st.health_pct != null ? `${Math.round(st.health_pct)}%` : "Offline";
       return `<span class="st-dot tier-${st.tier}" title="N${st.slave} (${stPct}): ${escapeHtmlForPe(st.top_issue || "Normal")}"></span>`;
     }).join("");
-    const stagesCount = `${inv.future_proofing?.configured_stages ?? 0}/4`;
+    const stagesCount = isDecomm ? "DECOMM" : `${inv.future_proofing?.configured_stages ?? 0}/4`;
 
     const critCount = inv.critical_alarms?.total_episodes || 0;
     const primaryFinding = inv.top_findings?.[0]?.text || "Nominal across all 4 hardware pillars";
@@ -30013,7 +30057,7 @@ function renderInverterHealthGrid(data) {
       <td class="col-stages">
         <div class="inv-stages-inline">
           <span class="st-dots">${stageDots}</span>
-          <span class="st-cnt ${(inv.future_proofing?.configured_stages ?? 4) < 4 ? "st-short" : ""}">${stagesCount}</span>
+          <span class="st-cnt ${!isDecomm && (inv.future_proofing?.configured_stages ?? 4) < 4 ? "st-short" : ""}">${stagesCount}</span>
         </div>
       </td>
       ${pillarCell(inv, "igbt")}
@@ -30066,7 +30110,11 @@ async function renderInverterHealthPassport(invNum) {
       `;
     }).join("");
 
+    const isPassDecomm = inv.tier === "decommissioned" || Boolean(inv.future_proofing?.is_decommissioned);
     const stageRowsHtml = (inv.nodes || []).map((st) => {
+      if (isPassDecomm || st.tier === "decommissioned") {
+        return `<tr style="opacity:0.55"><td>N${st.slave}</td><td colspan="6" style="text-align:center">Decommissioned (${escapeHtmlForPe(inv.future_proofing?.decommissioned_reason || "Retired")})</td></tr>`;
+      }
       if (!st.configured) {
         return `<tr style="opacity:0.5"><td>N${st.slave}</td><td colspan="6" style="text-align:center">Disabled / Empty Node</td></tr>`;
       }
@@ -30164,18 +30212,27 @@ async function renderInverterHealthPassport(invNum) {
         }).join(", ")
       : "";
     const bodyEl = $("igbtDetailBody");
+    const decommBannerHtml = isPassDecomm
+      ? `<div class="ihp-decomm-banner">
+           <span class="mdi mdi-fire-alert"></span>
+           <span><b>Decommissioned since ${escapeHtmlForPe(inv.future_proofing?.decommissioned_since || "2026-08-07")}</b> — ${escapeHtmlForPe(inv.future_proofing?.decommissioned_reason || "Fire incident")}. Electrically isolated and excluded from active fleet capacity &amp; ongoing PMS. Historical records preserved below.</span>
+         </div>`
+      : "";
     if (bodyEl) {
       bodyEl.innerHTML = `
         <div class="igbt-detail-section igbt-detail-score">
           <div class="igbt-detail-row score-row">
             <div class="igbt-detail-value score-value">
-              ${inv.health_pct != null ? inv.health_pct.toFixed(1) + "%" : "—"}
+              ${isPassDecomm ? "DECOMM" : (inv.health_pct != null ? inv.health_pct.toFixed(1) + "%" : "—")}
               <span class="tier-badge ${inv.tier}">${escapeHtmlForPe(inv.tier_label || inv.tier)}</span>
             </div>
           </div>
           <div style="font-size:11px;color:var(--text2);margin-top:4px;">
-            Risk Score: <b>${inv.risk_score ?? "—"}</b> · Nodes: <b>${inv.future_proofing.configured_stages}/4</b> · Lost: <b>${inv.future_proofing.lost_capacity_kw} kW</b> · Commboard: <b>${escapeHtmlForPe(inv.future_proofing.commboard_label)}</b>
+            ${isPassDecomm
+              ? `Status: <b>Permanently Retired</b> · Retired Capacity: <b>${inv.future_proofing?.decommissioned_capacity_kw || 997.6} kW (4 nodes)</b> · Since: <b>${escapeHtmlForPe(inv.future_proofing?.decommissioned_since || "2026-08-07")}</b>`
+              : `Risk Score: <b>${inv.risk_score ?? "—"}</b> · Nodes: <b>${inv.future_proofing.configured_stages}/4</b> · Lost: <b>${inv.future_proofing.lost_capacity_kw} kW</b> · Commboard: <b>${escapeHtmlForPe(inv.future_proofing.commboard_label)}</b>`}
           </div>
+          ${decommBannerHtml}
           <div class="ihp-header-actions">
             <button id="btnExportInvPassportXlsx" class="btn btn-accent btn-xs" type="button">
               <span class="mdi mdi-file-excel-outline"></span><span>Export Passport (.xlsx)</span>
@@ -30994,6 +31051,18 @@ function renderPmsWorkspace() {
     return true;
   });
 
+  const activeInvList = invList.filter((n) => !_getDecommissionedInvInfo(n));
+  const periodDenoms = Object.fromEntries(periods.map((p) => {
+    let decommInPeriod = 0;
+    for (const n of invList) {
+      const dec = _getDecommissionedInvInfo(n);
+      if (dec && !pmsLookup.has(`${n}|${p}`) && _isPmsPeriodAfterDecomm(st.matrixYear, p, dec.since_date)) {
+        decommInPeriod++;
+      }
+    }
+    return [p, Math.max(1, invCount - decommInPeriod)];
+  }));
+
   const pmsTableHtml = st.viewMode === "matrix"
     ? `
       <div class="pmscms-table-wrap">
@@ -31001,23 +31070,32 @@ function renderPmsWorkspace() {
           <thead>
             <tr>
               <th>Inverter</th>
-              ${periods.map((p) => `<th>${st.matrixYear}-${p}<span class="pmscms-matrix-cnt">${periodCounts[p]}/${invCount}</span></th>`).join("")}
+              ${periods.map((p) => `<th>${st.matrixYear}-${p}<span class="pmscms-matrix-cnt">${periodCounts[p]}/${periodDenoms[p]}</span></th>`).join("")}
             </tr>
           </thead>
           <tbody>
-            ${invList.map((n) => `
-              <tr>
-                <td><b>INV ${String(n).padStart(2, "0")}</b></td>
+            ${invList.map((n) => {
+              const dec = _getDecommissionedInvInfo(n);
+              const invTagHtml = dec
+                ? `<b>INV ${String(n).padStart(2, "0")}</b> <span class="pmscms-decomm-tag" title="Decommissioned since ${escapeHtmlForPe(dec.since_date)} (${escapeHtmlForPe(dec.reason)})">DECOMM</span>`
+                : `<b>INV ${String(n).padStart(2, "0")}</b>`;
+              return `
+              <tr class="${dec ? "pmscms-row-decomm" : ""}">
+                <td>${invTagHtml}</td>
                 ${periods.map((p) => {
                   const rec = pmsLookup.get(`${n}|${p}`);
                   if (rec) {
                     const ds = _curManilaDateStr(rec.performed_at_ms);
                     return `<td class="pmscms-matrix-cell done" data-pms-edit-id="${rec.id}" title="Click to view / edit ${st.matrixYear}-${p} PMS"><span class="pmscms-matrix-date-pill">${ds}</span></td>`;
                   }
+                  if (dec && _isPmsPeriodAfterDecomm(st.matrixYear, p, dec.since_date)) {
+                    return `<td class="pmscms-matrix-cell decomm" title="INV ${String(n).padStart(2, "0")} decommissioned since ${escapeHtmlForPe(dec.since_date)} (${escapeHtmlForPe(dec.reason)}) — no PMS required">DECOMM</td>`;
+                  }
                   return `<td class="pmscms-matrix-cell empty" data-pms-add-inv="${n}" data-pms-add-period="${p}" title="Click to log ${st.matrixYear}-${p} PMS for INV ${String(n).padStart(2, "0")}">+</td>`;
                 }).join("")}
               </tr>
-            `).join("")}
+            `;
+            }).join("")}
           </tbody>
         </table>
       </div>
@@ -31091,12 +31169,15 @@ function renderPmsWorkspace() {
         <div class="pmscms-inv-picker-head">
           <span><b>Inverters</b> (${st.selectedInvs.size} selected)</span>
           <span style="display:inline-flex;gap:6px;">
-            <button type="button" id="btnPmsSelectAll" class="btn btn-outline btn-xs">Select All (27)</button>
+            <button type="button" id="btnPmsSelectAll" class="btn btn-outline btn-xs">Select All Active (${activeInvList.length})</button>
             <button type="button" id="btnPmsClearAll" class="btn btn-outline btn-xs">Clear</button>
           </span>
         </div>
         <div class="pmscms-inv-chips" id="pmsInvChips">
-          ${invList.map((n) => `<button type="button" class="pmscms-inv-chip ${st.selectedInvs.has(n) ? "selected" : ""}" data-inv="${n}">#${n}</button>`).join("")}
+          ${invList.map((n) => {
+            const dec = _getDecommissionedInvInfo(n);
+            return `<button type="button" class="pmscms-inv-chip ${st.selectedInvs.has(n) ? "selected" : ""} ${dec ? "is-decomm" : ""}" data-inv="${n}" title="${dec ? `INV ${String(n).padStart(2, "0")} — Decommissioned (${escapeHtmlForPe(dec.reason)}, ${escapeHtmlForPe(dec.since_date)})` : `INV ${String(n).padStart(2, "0")}`}">#${n}</button>`;
+          }).join("")}
         </div>
         <div class="pmscms-form-grid">
           <div class="pmscms-field">
@@ -31226,7 +31307,7 @@ function renderPmsWorkspace() {
     selAllBtn.addEventListener("click", () => {
       if (st.editingEntry) return;
       _syncPmsDraftFromDom();
-      invList.forEach((n) => st.selectedInvs.add(n));
+      activeInvList.forEach((n) => st.selectedInvs.add(n));
       renderPmsWorkspace();
     });
   }
@@ -31492,7 +31573,10 @@ function renderCmsWorkspace() {
           <div class="pmscms-field">
             <label for="cmsInputInv">Inverter</label>
             <select id="cmsInputInv" class="sel">
-              ${invList.map((n) => `<option value="${n}" ${ed && Number(ed.inverter) === n ? "selected" : ""}>INV ${String(n).padStart(2, "0")}</option>`).join("")}
+              ${invList.map((n) => {
+                const dec = _getDecommissionedInvInfo(n);
+                return `<option value="${n}" ${ed && Number(ed.inverter) === n ? "selected" : ""}>INV ${String(n).padStart(2, "0")}${dec ? " (Decomm)" : ""}</option>`;
+              }).join("")}
             </select>
           </div>
           <div class="pmscms-field">
@@ -31586,7 +31670,10 @@ function renderCmsWorkspace() {
           </select>
           <select id="cmsFilterInv" class="sel">
             <option value="all">All Inverters</option>
-            ${invList.map((n) => `<option value="${n}" ${String(st.filterInv) === String(n) ? "selected" : ""}>INV ${String(n).padStart(2, "0")}</option>`).join("")}
+            ${invList.map((n) => {
+              const dec = _getDecommissionedInvInfo(n);
+              return `<option value="${n}" ${String(st.filterInv) === String(n) ? "selected" : ""}>INV ${String(n).padStart(2, "0")}${dec ? " (Decomm)" : ""}</option>`;
+            }).join("")}
           </select>
           <input id="cmsSearchInp" class="inp" type="search" value="${escapeHtmlForPe(st.search)}" placeholder="Search CMS / part..." />
         </div>
@@ -31799,7 +31886,7 @@ function applyInverterCardHealthBadges(inverters) {
     if (!badgesWrap) continue;
 
     let pill = badgesWrap.querySelector(".inv-card-health-pill");
-    if (tier === "watch" || tier === "aging" || tier === "eol") {
+    if (tier === "watch" || tier === "aging" || tier === "eol" || tier === "decommissioned") {
       if (!pill) {
         pill = document.createElement("span");
         pill.className = "inv-card-health-pill";
@@ -31813,10 +31900,16 @@ function applyInverterCardHealthBadges(inverters) {
         badgesWrap.insertBefore(pill, badgesWrap.firstChild);
       }
       pill.className = `inv-card-health-pill tier-${tier}`;
-      const pctStr = inv.health_pct != null ? ` ${Math.round(inv.health_pct)}%` : "";
-      pill.textContent = `${inv.tier_label || tier}${pctStr}`;
-      const topReason = inv.top_findings?.[0]?.text || "Click to open Inverter Health Passport";
-      pill.title = `Inverter Health: ${inv.tier_label} (${inv.health_pct ?? "—"}%) — ${topReason}`;
+      if (tier === "decommissioned") {
+        pill.textContent = "Decomm.";
+        const topReason = inv.top_findings?.[0]?.text || "Decommissioned — click to open Passport";
+        pill.title = `Inverter ${inv.inverter}: ${topReason}`;
+      } else {
+        const pctStr = inv.health_pct != null ? ` ${Math.round(inv.health_pct)}%` : "";
+        pill.textContent = `${inv.tier_label || tier}${pctStr}`;
+        const topReason = inv.top_findings?.[0]?.text || "Click to open Inverter Health Passport";
+        pill.title = `Inverter Health: ${inv.tier_label} (${inv.health_pct ?? "—"}%) — ${topReason}`;
+      }
     } else if (pill) {
       pill.remove();
     }
@@ -33300,7 +33393,8 @@ function applyTierFilter() {
     if (!container) return;
     container.querySelectorAll(".inv-hl-row, .inv-hl-card").forEach((el) => {
       const tier = el.dataset.tier || "offline";
-      const shouldShow = selectAll || selectedTiers.size === 0 || selectedTiers.has(tier);
+      const matchOffline = tier === "decommissioned" && selectedTiers.has("offline");
+      const shouldShow = selectAll || selectedTiers.size === 0 || selectedTiers.has(tier) || matchOffline;
       el.classList.toggle("hidden", !shouldShow);
     });
     return;

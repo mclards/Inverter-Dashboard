@@ -4642,6 +4642,21 @@
       "performed_at_date": "2026-11-12",
       "performed_at_ms": 1794445200000,
       "reset_baseline": 0
+    },
+    {
+      "source_key": "decomm:inv19:fire",
+      "record_type": "maintenance",
+      "inverter": 19,
+      "slave": 0,
+      "subsystem": "all",
+      "part_code": "DECOMM-FIRE",
+      "qty": null,
+      "action_type": "Decommissioned — Fire Incident",
+      "notes": "Inverter 19 permanently decommissioned due to fire incident on 2026-08-07 (last telemetry 12:09 PHT). Electrically isolated and excluded from active fleet capacity and ongoing PMS schedules.",
+      "performed_by": "Inverter Engineer",
+      "performed_at_date": "2026-08-07",
+      "performed_at_ms": 1786075800000,
+      "reset_baseline": 0
     }
   ]
 }

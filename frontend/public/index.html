@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="ADSI Dashboard" />
     <link rel="apple-touch-icon" href="/assets/icon-256.png" />
-    <link rel="stylesheet" href="css/style.css?v=2.2.8" />
+    <link rel="stylesheet" href="css/style.css?v=2.2.9" />
     <script>
       // Pre-paint calibrator-mode gate. Runs during <head> parsing — before
       // <body> exists — so the fleet dashboard chrome is hidden on the very
@@ -1319,7 +1319,7 @@
               <button class="tier-chip tier-aging" data-tier="aging" data-selected="false">Degraded</button>
               <button class="tier-chip tier-watch" data-tier="watch" data-selected="false">Watch</button>
               <button class="tier-chip tier-healthy" data-tier="healthy" data-selected="false">Healthy</button>
-              <button class="tier-chip tier-offline" data-tier="offline" data-selected="false">Offline</button>
+              <button class="tier-chip tier-offline" data-tier="offline" data-selected="false" title="Offline &amp; Decommissioned">Offline</button>
             </div>
             <label class="toolbar-info inv-health-sort-wrap" id="invHealthSortWrap" for="invHealthSortSelect" title="Sort the 27 inverters by urgency, degradation velocity, lost capacity, or inverter number.">
               Sort:
@@ -3768,7 +3768,7 @@ Hover any pill in the column for the row-specific explanation.">Anchor</th>
 
     <script src="js/jsmpeg.min.js"></script>
     <script src="/vendor/hls.min.js"></script>
-    <script src="js/app.js?v=2.1.42"></script>
+    <script src="js/app.js?v=2.1.43"></script>
 
     <!-- Cap Schedule Form Modal -->
     <div id="capScheduleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="capScheduleFormTitle">

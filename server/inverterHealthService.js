@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "4g"; // v4g: Glitch-free chatter/0x2240 + 15d/30d/60d fault recency decay + reset-aware backfill + DIGOS clipping calibration
+const HEALTH_MODEL_VERSION = "4h"; // v4h: Decommissioned asset status (INV 19 fire incident 2026-08-07) + active-fleet capacity & PMS denominator
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000; // inverter_5min_param updates every 5 min
 const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;     // 2-min TTL for live fleet assessments
 
@@ -880,12 +880,13 @@ function computeFleetInverterHealth(ctx, opts = {}) {
 
   // 10. Assemble holistic health for every inverter
   const inverters = [];
-  const tierCounts = { eol: 0, aging: 0, watch: 0, healthy: 0, offline: 0 };
+  const tierCounts = { eol: 0, aging: 0, watch: 0, healthy: 0, offline: 0, decommissioned: 0 };
   let healthSum = 0;
   let healthCount = 0;
   let totalActiveStages = 0;
   let totalBays = 0;
   let totalLostKw = 0;
+  let totalDecommKw = 0;
   let totalAtRiskKw = 0;
   let legacyCommCount = 0;
   let totalCritAlarmsFleet = 0;
@@ -1085,20 +1086,21 @@ function computeFleetInverterHealth(ctx, opts = {}) {
 
     if (tierCounts[invResult.tier] != null) tierCounts[invResult.tier]++;
     else tierCounts.offline++;
-    if (invResult.health_pct != null && invResult.tier !== "offline") {
+    if (invResult.health_pct != null && invResult.tier !== "offline" && invResult.tier !== "decommissioned") {
       healthSum += invResult.health_pct;
       healthCount++;
     }
     totalActiveStages += invResult.future_proofing.configured_stages;
     totalBays += invResult.future_proofing.total_bays;
     totalLostKw += Number(invResult.future_proofing.lost_capacity_kw || 0);
+    totalDecommKw += Number(invResult.future_proofing.decommissioned_capacity_kw || 0);
     totalAtRiskKw += Number(invResult.future_proofing.at_risk_capacity_kw || 0);
     if (invResult.future_proofing.is_legacy_commboard) legacyCommCount++;
     totalCritAlarmsFleet += Number(invResult.critical_alarms.total_episodes || 0);
     if (invResult.critical_alarms.live_mask !== 0) liveCritInverters++;
   }
 
-  const _tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : 4);
+  const _tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : t === "offline" ? 4 : 5);
   inverters.sort((a, b) => {
     const ta = _tierOrder(a.tier);
     const tb = _tierOrder(b.tier);
@@ -1122,19 +1124,23 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     plant_generating_now: plantGeneratingNow,
     history_coverage: historyCoverage,
     effective_window_days: effectiveWindowDays,
+    decommissioned_inverters: inverterHealth.DECOMMISSIONED_INVERTERS,
     inverters,
     summary: {
       total_inverters: inverters.length,
+      active_inverters: inverters.length - tierCounts.decommissioned,
       urgent_count: tierCounts.eol,
       degraded_count: tierCounts.aging,
       watch_count: tierCounts.watch,
       healthy_count: tierCounts.healthy,
       offline_count: tierCounts.offline,
+      decommissioned_count: tierCounts.decommissioned,
       attention_needed_count: tierCounts.eol + tierCounts.aging + tierCounts.watch,
       fleet_avg_health_pct: healthCount > 0 ? Math.round((healthSum / healthCount) * 10) / 10 : null,
       total_active_stages: totalActiveStages,
       total_bays: totalBays,
       lost_capacity_kw: Math.round(totalLostKw * 10) / 10,
+      decommissioned_capacity_kw: Math.round(totalDecommKw * 10) / 10,
       at_risk_capacity_kw: Math.round(totalAtRiskKw * 10) / 10,
       legacy_commboard_count: legacyCommCount,
       total_critical_alarms: totalCritAlarmsFleet,
@@ -1585,6 +1591,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     for (const entry of inventory) {
       const inv = entry.inverter;
       const cfgStages = entry.configured_slaves.length;
+      const decommRec = cfgStages === 0 ? inverterHealth.getDecommissionedInfo(inv, entry.configured_slaves) : null;
       const invCells = {};
       let lastSnap = null;
       for (const dStr of sortedDates) {
@@ -1596,6 +1603,10 @@ function computeFleetInverterHealth(ctx, opts = {}) {
             continue;
           }
         }
+        if (decommRec && dStr >= decommRec.since_date) {
+          invCells[dStr] = { tier: "decommissioned", health_pct: null };
+          continue;
+        }
         const snap = snapByInvDate.get(key);
         const dr = drByInvDate.get(key);
         const act = actByInvDate.get(key);
@@ -1605,7 +1616,13 @@ function computeFleetInverterHealth(ctx, opts = {}) {
 
         if (!dr && !act && !snap && !al && !st && dtMin <= 0) continue;
 
-        if (cfgStages === 0 || (dr && dr.expected === 0)) {
+        const effStages = cfgStages > 0
+          ? cfgStages
+          : (dr?.expected > 0
+              ? dr.expected
+              : (act?.active_units > 0 ? act.active_units : (act && (act.kwh > 0 || act.reading_rows > 0) ? 4 : 0)));
+
+        if (effStages === 0 || (dr && dr.expected === 0)) {
           invCells[dStr] = { tier: "offline", health_pct: 0 };
           continue;
         }
@@ -1613,6 +1630,10 @@ function computeFleetInverterHealth(ctx, opts = {}) {
           lastSnap = { ...snap, dateStr: dStr };
           let tier = snap.tier;
           let hp = snap.health_pct;
+          if (tier === "decommissioned") {
+            invCells[dStr] = { tier: "decommissioned", health_pct: null };
+            continue;
+          }
           if (al?.hasSevere || dtMin >= 120) {
             tier = "eol";
             hp = Math.min(hp ?? 20, 20);
@@ -1627,8 +1648,8 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         let avail = dr?.avail ?? null;
         if (avail == null && act) {
           if (act.kwh > 0 || act.reading_rows > 0) {
-            avail = act.active_units > 0 && cfgStages > 0
-              ? Math.min(100, (act.active_units / cfgStages) * 100)
+            avail = act.active_units > 0 && effStages > 0
+              ? Math.min(100, (act.active_units / effStages) * 100)
               : 100;
           } else {
             avail = 0;
@@ -1644,8 +1665,8 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         else if (avail < 80) risk = Math.max(risk, 55);
         else if (avail < 95) risk = Math.max(risk, 30);
 
-        if (cfgStages <= 2) risk = Math.max(risk, 50);
-        else if (cfgStages === 3) risk = Math.max(risk, 28);
+        if (effStages <= 2) risk = Math.max(risk, 50);
+        else if (effStages === 3) risk = Math.max(risk, 28);
 
         if (dtMin >= 120) risk = Math.max(risk, 80);
         else if (dtMin >= 30) risk = Math.max(risk, 55);
@@ -1664,10 +1685,10 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       matrixCells[inv] = invCells;
     }
 
-    // Health Summary Ranking: Rank 1 = HEALTHIEST -> Rank 27 = needs most attention
+    // Health Summary Ranking: Rank 1 = HEALTHIEST -> active inverters ranked cleanly, decommissioned unranked (null)
     const healthRankOrder = [...inverters].sort((a, b) => {
-      const aOff = a.tier === "offline" || (a.future_proofing?.configured_stages ?? 0) === 0 ? 1 : 0;
-      const bOff = b.tier === "offline" || (b.future_proofing?.configured_stages ?? 0) === 0 ? 1 : 0;
+      const aOff = a.tier === "decommissioned" ? 2 : (a.tier === "offline" || (a.future_proofing?.configured_stages ?? 0) === 0 ? 1 : 0);
+      const bOff = b.tier === "decommissioned" ? 2 : (b.tier === "offline" || (b.future_proofing?.configured_stages ?? 0) === 0 ? 1 : 0);
       if (aOff !== bOff) return aOff - bOff;
       const ah = a.health_pct ?? -1;
       const bh = b.health_pct ?? -1;
@@ -1681,7 +1702,10 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       return a.inverter - b.inverter;
     });
     const healthRankByInv = {};
-    healthRankOrder.forEach((invObj, idx) => { healthRankByInv[invObj.inverter] = idx + 1; });
+    let activeRankIdx = 1;
+    healthRankOrder.forEach((invObj) => {
+      healthRankByInv[invObj.inverter] = invObj.tier === "decommissioned" ? null : activeRankIdx++;
+    });
 
     // Materialize Alarms History per-date cells cleanly
     const alarmDates = [...sortedDates];
@@ -2042,7 +2066,15 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
     for (const entry of inventory) {
       const inv = entry.inverter;
       const ip = entry.ip;
-      const configuredSlaves = entry.configured_slaves;
+      let configuredSlaves = entry.configured_slaves;
+      // Preserve pre-incident historical health in backfill for decommissioned inverters
+      // on dates strictly prior to decommissioning when daily_report confirms active nodes.
+      if (configuredSlaves.length === 0) {
+        const decommMeta = inverterHealth.DECOMMISSIONED_INVERTERS[inv];
+        if (decommMeta && dateStr < decommMeta.since_date && reportsByInvDate.has(`${inv}|${dateStr}`)) {
+          configuredSlaves = [1, 2, 3, 4];
+        }
+      }
       const nodeInputs = [];
       let invDspStops = 0;
 

@@ -86,6 +86,16 @@ function _pmsPeriodRank(period) {
   return yr * 10 + (order[m[2].toUpperCase()] || 0);
 }
 
+function _isPeriodAfterDecomm(periodStr, sinceDate) {
+  if (!sinceDate || !/^\d{4}-\d{2}-\d{2}$/.test(String(sinceDate))) return false;
+  const pRank = _pmsPeriodRank(periodStr);
+  if (!pRank) return false;
+  const yr = Number(String(sinceDate).slice(0, 4));
+  const mo = Number(String(sinceDate).slice(5, 7));
+  const q = Math.min(4, Math.max(1, Math.ceil(mo / 3)));
+  return pRank > (yr * 10 + q);
+}
+
 /**
  * Estimate wrapped line count and safe row height (points) for one or more text cells
  * so Excel never clips proportional Calibri text horizontally or vertically.
@@ -181,11 +191,13 @@ const HEALTH_CELL_STYLE = {
   healthy:      { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF92D050" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF111827" } } },
   watch:        { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFF00" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF111827" } } },
   degraded:     { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFC000" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF111827" } } },
-  urgent:       { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFF0000" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
-  offline:      { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF595959" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
+  urgent:         { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFF0000" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
+  offline:        { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF595959" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
+  decommissioned: { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF334155" } }, font: { name: "Calibri", size: 9,   bold: true, italic: true, color: { argb: "FFE2E8F0" } } },
 };
 
 function _healthCellStyleFor(tier, healthPct) {
+  if (tier === "decommissioned") return HEALTH_CELL_STYLE.decommissioned;
   if (tier === "offline" || healthPct == null || !Number.isFinite(Number(healthPct))) {
     return HEALTH_CELL_STYLE.offline;
   }
@@ -210,20 +222,23 @@ const DOWNTIME_FILL = {
   severe: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFECACA" } },
 };
 
-const PMS_DONE_FILL  = { type: "pattern", pattern: "solid", fgColor: { argb: "FFDCFCE7" } };
-const CMS_EVENT_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFBEB" } };
-const CMS_NEWPB_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFECFDF5" } };
+const PMS_DONE_FILL   = { type: "pattern", pattern: "solid", fgColor: { argb: "FFDCFCE7" } };
+const PMS_DECOMM_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2E8F0" } };
+const CMS_EVENT_FILL  = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFBEB" } };
+const CMS_NEWPB_FILL  = { type: "pattern", pattern: "solid", fgColor: { argb: "FFECFDF5" } };
+const CMS_DECOMM_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEE2E2" } };
 
 // Soft status badge fills for Fleet Overview & clean tables
 const TABLE_TIER_STYLE = {
-  healthy:  { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFDCFCE7" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF15803D" } } },
-  watch:    { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEF9C3" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFA16207" } } },
-  aging:    { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFEDD5" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFC2410C" } } },
-  degraded: { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFEDD5" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFC2410C" } } },
-  eol:      { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEE2E2" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFB91C1C" } } },
-  urgent:   { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEE2E2" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFB91C1C" } } },
-  offline:  { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F5F9" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF64748B" } } },
-  live:     { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEE2E2" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFB91C1C" } } },
+  healthy:        { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFDCFCE7" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF15803D" } } },
+  watch:          { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEF9C3" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFA16207" } } },
+  aging:          { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFEDD5" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFC2410C" } } },
+  degraded:       { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFEDD5" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFC2410C" } } },
+  eol:            { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEE2E2" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFB91C1C" } } },
+  urgent:         { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEE2E2" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFB91C1C" } } },
+  offline:        { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F5F9" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF64748B" } } },
+  decommissioned: { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2E8F0" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF475569" } } },
+  live:           { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEE2E2" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FFB91C1C" } } },
 };
 
 function _applyPrintSetup(ws, printTitlesRow = null) {
@@ -411,7 +426,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   wb.calcProperties.fullCalcOnLoad = true;
 
   const plantName = String(opts?.plantName || "ADSI Solar Plant").trim().toUpperCase();
-  const tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : 4);
+  const tierOrder = (t) => (t === "eol" ? 0 : t === "aging" ? 1 : t === "watch" ? 2 : t === "healthy" ? 3 : t === "offline" ? 4 : 5);
   const invertersByUrgency = [...(fleetData?.inverters || [])].sort((a, b) => {
     const ta = tierOrder(a.tier);
     const tb = tierOrder(b.tier);
@@ -442,6 +457,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const s = fleetData?.summary || {};
   const cov = fleetData?.history_coverage || {};
   const lostMwStr = (Number(s.lost_capacity_kw || 0) / 1000).toFixed(2);
+  const decommMwStr = (Number(s.decommissioned_capacity_kw || 0) / 1000).toFixed(2);
   const spanStr = cov.earliest_date
     ? `Since ${cov.earliest_date} (${cov.archive_shard_count || 0} archive shard${cov.archive_shard_count === 1 ? "" : "s"})`
     : todayIso;
@@ -550,9 +566,9 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     .sort()
     .reverse();
 
-  // Compute active-only fleet average health (matches Dashboard KPI & =AVERAGE(F11:F37) when Offline = "OFF")
+  // Compute active-only fleet average health (matches Dashboard KPI & =AVERAGE(F11:F37) when Offline="OFF" / Decommissioned="DECOMM")
   const activeHealthVals = invertersByUrgency
-    .filter((inv) => inv.tier !== "offline" && (inv.future_proofing?.configured_stages ?? 0) > 0 && inv.health_pct != null && Number.isFinite(Number(inv.health_pct)))
+    .filter((inv) => inv.tier !== "offline" && inv.tier !== "decommissioned" && (inv.future_proofing?.configured_stages ?? 0) > 0 && inv.health_pct != null && Number.isFinite(Number(inv.health_pct)))
     .map((inv) => Math.round(Number(inv.health_pct) * 10) / 10);
   const fleetAvgHealthNum = activeHealthVals.length > 0
     ? Math.round((activeHealthVals.reduce((a, b) => a + b, 0) / activeHealthVals.length) * 10) / 10
@@ -567,10 +583,10 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     { key: "inv",     label: "Inverter",           width: 13,   align: "left"   },
     { key: "comm",    label: "Comm",               width: 8.5,  align: "center" },
     { key: "ip",      label: "IP Address",         width: 15,   align: "center" },
-    { key: "status",  label: "Status",             width: 12.5, align: "center" },
+    { key: "status",  label: "Status",             width: 16,   align: "center" },
     { key: "health",  label: "Health %",           width: 11,   align: "center" },
     { key: "trend",   label: "7d Δ",               width: 8,    align: "center" },
-    { key: "nodes",   label: "Nodes",              width: 9,    align: "center" },
+    { key: "nodes",   label: "Nodes",              width: 10.5, align: "center" },
     { key: "n1",      label: "N1",                 width: 8.5,  align: "center" },
     { key: "n2",      label: "N2",                 width: 8.5,  align: "center" },
     { key: "n3",      label: "N3",                 width: 8.5,  align: "center" },
@@ -607,6 +623,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const watchCnt    = invertersByUrgency.filter((i) => i.tier === "watch").length;
   const healthyCnt  = invertersByUrgency.filter((i) => i.tier === "healthy").length;
   const offlineCnt  = invertersByUrgency.filter((i) => i.tier === "offline").length;
+  const decommCnt   = invertersByUrgency.filter((i) => i.tier === "decommissioned").length;
 
   const kpiCards = [
     {
@@ -630,8 +647,15 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       numFmt: "#,##0", fill: "FFDCFCE7", lblClr: "FF166534", valClr: "FF15803D", bClr: "FF86EFAC",
     },
     {
-      c1: 9, c2: 10, label: "OFFLINE",
-      val: invertersByUrgency.length > 0 ? { formula: `COUNTIF(E${dataStartRow}:E${dataEndRow},"Offline")`, result: offlineCnt } : 0,
+      c1: 9, c2: 10, label: decommCnt > 0 ? "OFFLINE / DECOMM" : "OFFLINE",
+      val: invertersByUrgency.length > 0
+        ? {
+            formula: decommCnt > 0
+              ? `COUNTIF(E${dataStartRow}:E${dataEndRow},"Offline")+COUNTIF(E${dataStartRow}:E${dataEndRow},"Decommissioned")`
+              : `COUNTIF(E${dataStartRow}:E${dataEndRow},"Offline")`,
+            result: offlineCnt + decommCnt,
+          }
+        : 0,
       numFmt: "#,##0", fill: "FFF1F5F9", lblClr: "FF475569", valClr: "FF334155", bClr: "FFCBD5E1",
     },
     {
@@ -656,7 +680,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     },
     {
       c1: 20, c2: 20, label: "MAINTENANCE & FLEET LEGACY",
-      val: `${totalPmsFleet} PMS  ·  ${totalCmsFleet} CMS  ·  ${s.legacy_commboard_count || 0} Legacy 2014 Commboards`,
+      val: `${totalPmsFleet} PMS  ·  ${totalCmsFleet} CMS  ·  ${s.legacy_commboard_count || 0} Legacy 2014${decommCnt > 0 ? `  ·  ${decommCnt} Decomm.` : " Commboards"}`,
       fill: "FFF8FAFC", lblClr: "FF475569", valClr: "FF1E293B", bClr: "FFCBD5E1", valSize: 10.5,
     },
     {
@@ -781,7 +805,8 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     const r = wsUi.getRow(dataStartRow + idx);
     const invNum = Number(inv.inverter);
     const invCol = invColByNum.get(invNum) || _colLetter(1 + invNum);
-    const isOff = inv.tier === "offline" || (inv.future_proofing?.configured_stages ?? 0) === 0;
+    const isDecomm = inv.tier === "decommissioned";
+    const isOff = isDecomm || inv.tier === "offline" || (inv.future_proofing?.configured_stages ?? 0) === 0;
     const rowBg = idx % 2 === 1 ? ZEBRA_ROW_FILL : null;
 
     const setC = (colIdx, val, cellOpts = {}) => {
@@ -814,20 +839,26 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         numFmt: '0.0"%"',
         font: { name: "Calibri", size: 10, bold: true, color: tierSt.font.color },
       });
+    } else if (isDecomm) {
+      setC(6, "DECOMM", { font: { name: "Calibri", size: 9, bold: true, italic: true, color: { argb: "FF475569" } } });
     } else {
       setC(6, "OFF", { font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF64748B" } } });
     }
 
     const tDir = inv.trend?.direction || "stable";
-    const trendTxt = tDir === "worsening" ? "▲" : (tDir === "improving" ? "▼" : "—");
-    const trendClr = tDir === "worsening" ? "FFB91C1C" : (tDir === "improving" ? "FF15803D" : "FF94A3B8");
-    setC(7, trendTxt, { font: { name: "Calibri", size: 9.5, bold: tDir !== "stable", color: { argb: trendClr } } });
+    const trendTxt = isDecomm ? "—" : (tDir === "worsening" ? "▲" : (tDir === "improving" ? "▼" : "—"));
+    const trendClr = isDecomm ? "FF94A3B8" : (tDir === "worsening" ? "FFB91C1C" : (tDir === "improving" ? "FF15803D" : "FF94A3B8"));
+    setC(7, trendTxt, { font: { name: "Calibri", size: 9.5, bold: !isDecomm && tDir !== "stable", color: { argb: trendClr } } });
 
     const cfgStages = inv.future_proofing?.configured_stages ?? 0;
     const totBays = inv.future_proofing?.total_bays ?? 4;
-    setC(8, `${cfgStages}/${totBays}`, {
-      font: { name: "Calibri", size: 9.5, bold: cfgStages < totBays, color: { argb: cfgStages === 0 ? "FF64748B" : cfgStages < totBays ? "FFC2410C" : "FF334155" } },
-    });
+    if (isDecomm) {
+      setC(8, "DECOMM", { font: { name: "Calibri", size: 9, bold: true, italic: true, color: { argb: "FF64748B" } } });
+    } else {
+      setC(8, `${cfgStages}/${totBays}`, {
+        font: { name: "Calibri", size: 9.5, bold: cfgStages < totBays, color: { argb: cfgStages === 0 ? "FF64748B" : cfgStages < totBays ? "FFC2410C" : "FF334155" } },
+      });
+    }
 
     // N1–N4 node health squares
     const nodeBySlave = new Map((inv.nodes || []).map((n) => [Number(n.slave), n]));
@@ -889,7 +920,12 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       font: { name: "Calibri", size: 9.5, italic: primarySev === "info", color: { argb: issueClr } },
     });
 
-    const recAction = _safeCell(inv.recommended_actions?.[0]?.action || (isOff ? "Inspect offline inverter / restore spare Power Blocks" : "Continue routine quarterly PMS"));
+    const recAction = _safeCell(
+      inv.recommended_actions?.[0]?.action ||
+      (isDecomm
+        ? "Decommissioned — electrically isolated; no restoration or PMS required."
+        : (isOff ? "Inspect offline inverter / restore spare Power Blocks" : "Continue routine quarterly PMS")),
+    );
     setC(21, recAction, {
       wrapText: true,
       font: { name: "Calibri", size: 9.5, color: { argb: "FF334155" } },
@@ -928,7 +964,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
   const _avgPillar = (pk) => {
     const vals = invertersByUrgency
-      .filter((i) => i.tier !== "offline" && (i.future_proofing?.configured_stages ?? 0) > 0 && i.pillars?.[pk]?.health_pct != null)
+      .filter((i) => i.tier !== "offline" && i.tier !== "decommissioned" && (i.future_proofing?.configured_stages ?? 0) > 0 && i.pillars?.[pk]?.health_pct != null)
       .map((i) => Math.round(Number(i.pillars[pk].health_pct)));
     return vals.length ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10 : null;
   };
@@ -950,8 +986,8 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     fRow.getCell(19).value = { formula: `SUM(S${dataStartRow}:S${dataEndRow})`, result: totalCmsFleet };
     fRow.getCell(19).numFmt = "#,##0";
   }
-  const footerSummaryTxt = `${urgentCnt} Urgent · ${degradedCnt} Degraded · ${watchCnt} Watch · ${healthyCnt} Healthy · ${offlineCnt} Offline`;
-  const footerCapTxt = `Lost Capacity: -${lostMwStr} MW  ·  Total Downtime: ${(totalDtMinFleet / 60).toFixed(1)} hrs`;
+  const footerSummaryTxt = `${urgentCnt} Urgent · ${degradedCnt} Degraded · ${watchCnt} Watch · ${healthyCnt} Healthy · ${offlineCnt} Offline${decommCnt > 0 ? ` · ${decommCnt} Decomm.` : ""}`;
+  const footerCapTxt = `Active Lost: -${lostMwStr} MW${decommCnt > 0 ? `  ·  Decomm.: -${decommMwStr} MW` : ""}  ·  Total Downtime: ${(totalDtMinFleet / 60).toFixed(1)} hrs`;
   fRow.getCell(20).value = footerSummaryTxt;
   fRow.getCell(21).value = footerCapTxt;
   fRow.height = _calcRowHeightFromCells(
@@ -991,24 +1027,27 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       { label: "Degraded (25–49%)",      span: 2, ...HEALTH_CELL_STYLE.degraded     },
       { label: "Urgent (0–24%)",         span: 2, ...HEALTH_CELL_STYLE.urgent       },
       { label: "Offline / 0 Nodes",      span: 2, ...HEALTH_CELL_STYLE.offline      },
+      { label: "Decommissioned (DECOMM)", span: 3, ...HEALTH_CELL_STYLE.decommissioned },
     ],
     hsTotalCols,
   );
   wsHealth.getRow(5).height = 7;
 
-  // Row 6: RANKING (1 = Healthiest -> N = Needs Most Attention)
+  // Row 6: RANKING (1 = Healthiest -> active inverters ranked cleanly, decommissioned = "—")
   const rankByInv = dailyMatrix.rank_by_inv || {};
   const fallbackRankMap = {};
   if (Object.keys(rankByInv).length === 0 && inverters.length > 0) {
+    let fbIdx = 1;
     [...inverters]
       .sort((a, b) => {
-        const ao = a.tier === "offline" ? 1 : 0;
-        const bo = b.tier === "offline" ? 1 : 0;
+        const ao = a.tier === "decommissioned" ? 2 : (a.tier === "offline" ? 1 : 0);
+        const bo = b.tier === "decommissioned" ? 2 : (b.tier === "offline" ? 1 : 0);
         if (ao !== bo) return ao - bo;
         return (b.health_pct ?? -1) - (a.health_pct ?? -1) || a.inverter - b.inverter;
       })
-      .forEach((inv, idx) => { fallbackRankMap[inv.inverter] = idx + 1; });
+      .forEach((inv) => { fallbackRankMap[inv.inverter] = inv.tier === "decommissioned" ? null : fbIdx++; });
   }
+  const activeInvTotal = Math.max(1, invCount - decommCnt);
   const rRank = wsHealth.getRow(6);
   rRank.height = 21;
   const rRankLbl = rRank.getCell(1);
@@ -1018,19 +1057,21 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   rRankLbl.alignment = { vertical: "middle", horizontal: "center" };
   rRankLbl.border = THIN_BORDER;
   invNumbers.forEach((invNum, idx) => {
+    const inv = invByNum.get(invNum);
     const c = rRank.getCell(2 + idx);
-    const rk = rankByInv[invNum] ?? fallbackRankMap[invNum] ?? "";
+    const isDecomm = inv?.tier === "decommissioned";
+    const rk = isDecomm ? "—" : (rankByInv[invNum] ?? fallbackRankMap[invNum] ?? "");
     c.value = rk;
     c.fill = RANK_ROW_FILL;
     c.border = THIN_BORDER;
     c.alignment = { vertical: "middle", horizontal: "center" };
     const isTop = typeof rk === "number" && rk <= 3;
-    const isWorst = typeof rk === "number" && rk >= Math.max(4, invCount - 4);
+    const isWorst = typeof rk === "number" && rk >= Math.max(4, activeInvTotal - 4);
     c.font = {
       name: "Calibri",
       size: 10,
-      bold: true,
-      color: { argb: isTop ? "FF15803D" : isWorst ? "FFB91C1C" : "FF0F172A" },
+      bold: !isDecomm,
+      color: { argb: isDecomm ? "FF64748B" : (isTop ? "FF15803D" : isWorst ? "FFB91C1C" : "FF0F172A") },
     };
   });
   const rRankAvg = rRank.getCell(hsAvgColIdx);
@@ -1055,8 +1096,13 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     const c = rLatest.getCell(2 + idx);
     c.border = THIN_BORDER;
     c.alignment = { vertical: "middle", horizontal: "center" };
-    const isOff = !inv || inv.tier === "offline" || (inv.future_proofing?.configured_stages ?? 0) === 0 || inv.health_pct == null;
-    if (isOff) {
+    const isDecomm = inv?.tier === "decommissioned";
+    const isOff = !inv || isDecomm || inv.tier === "offline" || (inv.future_proofing?.configured_stages ?? 0) === 0 || inv.health_pct == null;
+    if (isDecomm) {
+      c.value = uiR ? { formula: `'Fleet Overview'!F${uiR}`, result: "DECOMM" } : "DECOMM";
+      c.fill = HEALTH_CELL_STYLE.decommissioned.fill;
+      c.font = HEALTH_CELL_STYLE.decommissioned.font;
+    } else if (isOff) {
       c.value = uiR ? { formula: `'Fleet Overview'!F${uiR}`, result: "OFF" } : "OFF";
       c.fill = HEALTH_CELL_STYLE.offline.fill;
       c.font = HEALTH_CELL_STYLE.offline.font;
@@ -1119,18 +1165,21 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   invNumbers.forEach((invNum, idx) => {
     const inv = invByNum.get(invNum);
     const uiR = uiRowByInv.get(invNum);
+    const isDecomm = inv?.tier === "decommissioned";
     const cfg = inv?.future_proofing?.configured_stages ?? 0;
     const tot = inv?.future_proofing?.total_bays ?? 4;
+    const nodeTxt = isDecomm ? "DECOMM" : `${cfg}/${tot}`;
     const c = rNodes.getCell(2 + idx);
-    c.value = uiR ? { formula: `'Fleet Overview'!H${uiR}`, result: `${cfg}/${tot}` } : `${cfg}/${tot}`;
+    c.value = uiR ? { formula: `'Fleet Overview'!H${uiR}`, result: nodeTxt } : nodeTxt;
     c.fill = TOTAL_ROW_FILL;
     c.border = THIN_BORDER;
     c.alignment = { vertical: "middle", horizontal: "center" };
     c.font = {
       name: "Calibri",
-      size: 9.5,
-      bold: cfg < tot,
-      color: { argb: cfg === 0 ? "FF64748B" : cfg < tot ? "FFC2410C" : "FF334155" },
+      size: isDecomm ? 9 : 9.5,
+      bold: isDecomm || cfg < tot,
+      italic: isDecomm,
+      color: { argb: isDecomm || cfg === 0 ? "FF64748B" : cfg < tot ? "FFC2410C" : "FF334155" },
     };
   });
   const rNodesAvg = rNodes.getCell(hsAvgColIdx);
@@ -1141,7 +1190,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   rNodesAvg.border = THIN_BORDER;
 
   // Row 10: Date | Inv. #1 .. Inv. #N | Fleet Avg
-  _writeInverterHeaderRow(wsHealth, 10, "Date", invNumbers, 10.5, { label: "Fleet Avg", width: 16 });
+  _writeInverterHeaderRow(wsHealth, 10, "Date", invNumbers, 13.5, { label: "Fleet Avg", width: 16 });
 
   // Rows 11+: Daily Health matrix — NEWEST AT TOP -> OLDEST AT BOTTOM
   dailyDates.forEach((dStr, rIdx) => {
@@ -1166,8 +1215,13 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         : (healthCellsByInv[invNum]?.[dStr] || null);
       if (!entry) return;
 
-      const isOff = entry.tier === "offline" || entry.health_pct == null || !Number.isFinite(Number(entry.health_pct));
-      if (isOff) {
+      const isDecommCell = entry.tier === "decommissioned";
+      const isOff = isDecommCell || entry.tier === "offline" || entry.health_pct == null || !Number.isFinite(Number(entry.health_pct));
+      if (isDecommCell) {
+        cell.value = "DECOMM";
+        cell.fill = HEALTH_CELL_STYLE.decommissioned.fill;
+        cell.font = HEALTH_CELL_STYLE.decommissioned.font;
+      } else if (isOff) {
         cell.value = "OFF";
         cell.fill = HEALTH_CELL_STYLE.offline.fill;
         cell.font = HEALTH_CELL_STYLE.offline.font;
@@ -1223,8 +1277,9 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     4,
     [
       { label: "PMS Completed (YYYY-MM-DD)", span: 3, fill: PMS_DONE_FILL, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF166534" } }, borderColor: "FF86EFAC" },
+      { label: "DECOMM = Decommissioned",    span: 3, fill: PMS_DECOMM_FILL, font: { name: "Calibri", size: 9.5, bold: true, italic: true, color: { argb: "FF475569" } }, borderColor: "FF94A3B8" },
       { label: "Blank = Open / Not Scheduled", span: 3, fill: NOTE_ROW_FILL, font: { name: "Calibri", size: 9.5, color: { argb: "FF64748B" } } },
-      { label: "Fleet % = Completed Inverters / Total", span: 3, fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFEFF6FF" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF1E40AF" } }, borderColor: "FF93C5FD" },
+      { label: "Fleet % = Completed / Active Fleet", span: 3, fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFEFF6FF" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF1E40AF" } }, borderColor: "FF93C5FD" },
     ],
     pmsTotalCols,
   );
@@ -1233,7 +1288,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const pmsDataStart = 9;
   const pmsDataEnd = pmsDataStart + pmsRows.length - 1;
 
-  // Row 6: Total PMS Completed (live Excel formula!)
+  // Row 6: Total PMS Completed (live Excel formula — matches YYYY-MM-DD dates only, excludes DECOMM!)
   const rPmsTot = wsPms.getRow(6);
   rPmsTot.height = 20;
   const rPmsTotLbl = rPmsTot.getCell(1);
@@ -1247,7 +1302,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     const c = rPmsTot.getCell(2 + idx);
     const cnt = pmsCountByInv[invNum] || 0;
     c.value = pmsRows.length > 0
-      ? { formula: `COUNTIF(${colL}${pmsDataStart}:${colL}${pmsDataEnd},"<>")`, result: cnt }
+      ? { formula: `COUNTIF(${colL}${pmsDataStart}:${colL}${pmsDataEnd},"20*")`, result: cnt }
       : 0;
     c.numFmt = "#,##0";
     c.fill = RANK_ROW_FILL;
@@ -1306,28 +1361,40 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
     const map = pr?.datesByInv || {};
     let doneCount = 0;
+    let decommRowCount = 0;
     invNumbers.forEach((invNum, cIdx) => {
       const cell = row.getCell(2 + cIdx);
       cell.border = SOFT_BORDER;
       cell.alignment = { vertical: "middle", horizontal: "center" };
       const dStr = map[invNum] || "";
+      const invObj = invByNum.get(invNum);
+      const decommSince = invObj?.future_proofing?.is_decommissioned ? invObj.future_proofing.decommissioned_since : null;
       if (dStr) {
         doneCount++;
         cell.value = dStr;
         cell.fill = PMS_DONE_FILL;
         cell.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF166534" } };
+      } else if (decommSince && _isPeriodAfterDecomm(pr.period, decommSince)) {
+        decommRowCount++;
+        cell.value = "DECOMM";
+        cell.fill = PMS_DECOMM_FILL;
+        cell.font = { name: "Calibri", size: 9, bold: true, italic: true, color: { argb: "FF64748B" } };
       } else {
         cell.value = "";
         cell.font = BODY_FONT;
       }
     });
 
-    const pct = invCount > 0 ? Math.round((doneCount / invCount) * 1000) / 1000 : 0;
+    const activeDenom = Math.max(1, invCount - decommRowCount);
+    const pct = invCount > 0 ? Math.round((doneCount / activeDenom) * 1000) / 1000 : 0;
     const pctCell = row.getCell(pmsPctColIdx);
-    pctCell.value = { formula: `COUNTIF(B${rowNum}:${lastInvColL}${rowNum},"<>")/${invCount}`, result: pct };
+    pctCell.value = {
+      formula: `COUNTIF(B${rowNum}:${lastInvColL}${rowNum},"20*")/MAX(1,${invCount}-COUNTIF(B${rowNum}:${lastInvColL}${rowNum},"DECOMM"))`,
+      result: pct,
+    };
     pctCell.numFmt = "0%";
-    pctCell.fill = doneCount === invCount ? PMS_DONE_FILL : (doneCount > 0 ? NOTE_ROW_FILL : DATE_COL_FILL);
-    pctCell.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: doneCount === invCount ? "FF15803D" : "FF475569" } };
+    pctCell.fill = doneCount === activeDenom ? PMS_DONE_FILL : (doneCount > 0 ? NOTE_ROW_FILL : DATE_COL_FILL);
+    pctCell.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: doneCount === activeDenom ? "FF15803D" : "FF475569" } };
     pctCell.alignment = { vertical: "middle", horizontal: "center" };
     pctCell.border = THIN_BORDER;
   });
@@ -1423,11 +1490,17 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       if (rawTxt) {
         const cleanTxt = _safeBulletBlock(rawTxt);
         cell.value = cleanTxt;
+        const isDecommEvt = /Decommissioned/i.test(cleanTxt);
         const isNewPb = /Power Block/i.test(cleanTxt);
-        cell.fill = isNewPb ? CMS_NEWPB_FILL : CMS_EVENT_FILL;
-        cell.font = { name: "Calibri", size: 9.5, color: { argb: isNewPb ? "FF065F46" : "FF1E293B" } };
+        cell.fill = isDecommEvt ? CMS_DECOMM_FILL : (isNewPb ? CMS_NEWPB_FILL : CMS_EVENT_FILL);
+        cell.font = {
+          name: "Calibri",
+          size: 9.5,
+          bold: isDecommEvt,
+          color: { argb: isDecommEvt ? "FF991B1B" : (isNewPb ? "FF065F46" : "FF1E293B") },
+        };
         cell.alignment = { vertical: "top", horizontal: "left", wrapText: true };
-        rowWrapSpecs.push({ text: cleanTxt, colW: CMS_COL_W, fontSize: 9.5 });
+        rowWrapSpecs.push({ text: cleanTxt, colW: CMS_COL_W, fontSize: 9.5, bold: isDecommEvt });
       } else {
         cell.value = "—";
         cell.font = MUTED_DASH_FONT;
@@ -1813,24 +1886,28 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   const pillars = Object.values(inv.pillars || {});
 
   // Sheet 1: Summary & Pillars
+  const isPassDecomm = inv.tier === "decommissioned" || Boolean(inv.future_proofing?.is_decommissioned);
   const sumRows = [
-    { item: `Inverter ${inv.inverter || ""}`, status: inv.tier_label || "Offline", health_pct: inv.health_pct, detail: inv.top_findings?.[0]?.text || "Normal" },
+    { item: `Inverter ${inv.inverter || ""}`, status: inv.tier_label || "Offline", health_pct: isPassDecomm ? "DECOMM" : inv.health_pct, detail: inv.top_findings?.[0]?.text || "Normal" },
     ...pillars.map((p) => ({
       item: p.label,
       status: p.tier_label,
-      health_pct: p.health_pct,
-      detail: (p.findings || []).map((f) => f.text).join("; ") || "Normal",
+      health_pct: isPassDecomm ? "—" : p.health_pct,
+      detail: (p.findings || []).map((f) => f.text).join("; ") || (isPassDecomm ? "Decommissioned" : "Normal"),
     })),
   ];
+  const passStatusSub = isPassDecomm
+    ? `Decommissioned (${inv.future_proofing?.decommissioned_reason || "Retired"} · ${inv.future_proofing?.decommissioned_since || "—"})`
+    : `Active Nodes: ${inv.future_proofing?.configured_stages ?? 0}/4`;
   _addCleanTableSheet(wb, {
     name: "Summary",
     title: `${plantName} — ${invTag} INVERTER HEALTH PASSPORT SUMMARY`,
-    subtitle: `IP: ${inv.ip || "—"} · Active Nodes: ${inv.future_proofing?.configured_stages ?? 0}/4 · Window: ${passportData?.window_label || "All History"} · Generated ${generatedPht} PHT`,
+    subtitle: `IP: ${inv.ip || "—"} · ${passStatusSub} · Window: ${passportData?.window_label || "All History"} · Generated ${generatedPht} PHT`,
     tabColor: "FF0F172A",
     tierColKey: "status",
     columns: [
       { key: "item", label: "Subsystem", width: 28 },
-      { key: "status", label: "Status", width: 13, align: "center" },
+      { key: "status", label: "Status", width: 16, align: "center" },
       { key: "health_pct", label: "Health %", width: 12, numFmt: "0.0" },
       { key: "detail", label: "Findings", width: 68, wrap: true },
     ],
@@ -1840,7 +1917,9 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   // Sheet 2: Nodes (N1-N4)
   const stageRows = (inv.nodes || []).map((st) => ({
     stage: `N${st.slave}`,
-    status: st.configured ? (st.tier === "eol" ? "Urgent" : st.tier === "aging" ? "Degraded" : st.tier === "watch" ? "Watch" : st.tier === "healthy" ? "Healthy" : "Offline") : "Disabled",
+    status: st.tier === "decommissioned"
+      ? "Decommissioned"
+      : (st.configured ? (st.tier === "eol" ? "Urgent" : st.tier === "aging" ? "Degraded" : st.tier === "watch" ? "Watch" : st.tier === "healthy" ? "Healthy" : "Offline") : "Disabled"),
     health_pct: st.health_pct,
     temp_ci: st.temp_ci_c,
     peer_dt: st.peer_temp_delta_c,
@@ -1857,7 +1936,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     tierColKey: "status",
     columns: [
       { key: "stage", label: "Node", width: 9.5, align: "center" },
-      { key: "status", label: "Status", width: 13, align: "center" },
+      { key: "status", label: "Status", width: 16, align: "center" },
       { key: "health_pct", label: "Health %", width: 12, numFmt: "0.0" },
       { key: "temp_ci", label: "TempCI °C", width: 13.5, numFmt: "0.0" },
       { key: "peer_dt", label: "Peer ΔT °C", width: 13.5, numFmt: "+0.0;-0.0;0.0" },

@@ -723,7 +723,7 @@ async function run() {
       svc.deleteMaintenanceLog(db, batch[1].id);
     });
 
-    await test("seedHistoricalMaintenanceData imports all 309 spare-part & PMS records idempotently with fresh baseline on 4 new PBs", () => {
+    await test("seedHistoricalMaintenanceData imports all 310 spare-part, PMS & decommissioning records idempotently with fresh baseline on 4 new PBs", () => {
       // Preserve an existing operator row across seeding
       svc.addMaintenanceLog(db, {
         inverter: 27,
@@ -741,24 +741,30 @@ async function run() {
 
       const first = svc.seedHistoricalMaintenanceData(db);
       assert.strictEqual(first.ok, true);
-      assert.strictEqual(first.total, 309);
-      assert.strictEqual(first.inserted, 309);
+      assert.strictEqual(first.total, 310);
+      assert.strictEqual(first.inserted, 310);
       assert.strictEqual(first.skipped, 0);
 
       // Re-run must be 100% idempotent
       const second = svc.seedHistoricalMaintenanceData(db);
       assert.strictEqual(second.ok, true);
       assert.strictEqual(second.inserted, 0);
-      assert.strictEqual(second.skipped, 309);
+      assert.strictEqual(second.skipped, 310);
 
-      // Total rows = 309 seeded + 1 operator row
+      // Total rows = 310 seeded + 1 operator row
       const counts = db.prepare(`SELECT record_type, COUNT(*) AS c FROM inverter_maintenance_log GROUP BY record_type`).all();
       const byType = Object.fromEntries(counts.map((r) => [r.record_type, r.c]));
       assert.strictEqual(byType.spare_part, 94);
       assert.strictEqual(byType.pms, 215);
-      assert.strictEqual(byType.maintenance, 1);
+      assert.strictEqual(byType.maintenance, 2);
 
-      // Exactly the 4 confirmed newly installed Power Blocks must have reset_baseline = 1 (all other 305 seeded rows = 0)
+      // Verify INV 19 fire-incident decommissioning record exists with reset_baseline = 0
+      const decommRow = db.prepare(`SELECT * FROM inverter_maintenance_log WHERE source_key = 'decomm:inv19:fire'`).get();
+      assert.ok(decommRow, "Expected seeded decomm:inv19:fire record");
+      assert.strictEqual(decommRow.inverter, 19);
+      assert.strictEqual(decommRow.reset_baseline, 0);
+
+      // Exactly the 4 confirmed newly installed Power Blocks must have reset_baseline = 1 (all other 306 seeded rows = 0)
       const resetSeeded = db.prepare(`SELECT source_key FROM inverter_maintenance_log WHERE source_key IS NOT NULL AND reset_baseline != 0 ORDER BY source_key`).all();
       assert.deepStrictEqual(
         resetSeeded.map((r) => r.source_key),
@@ -789,7 +795,7 @@ async function run() {
       assert.ok(q1Row, "Expected 2025-Q1 row in pms_matrix");
       assert.strictEqual(q1Row.datesByInv[1], "2025-02-15");
       assert.ok(allFleet.export_events.cms_matrix.dates.length > 0, "Expected CMS dates in cms_matrix");
-      assert.strictEqual(allFleet.export_events.maintenance_log.length, 310);
+      assert.strictEqual(allFleet.export_events.maintenance_log.length, 311);
     });
 
     await test("parseIngeconSerialYear & classifyNodePowerBlock verify old->newer serial replacements", () => {
@@ -861,6 +867,88 @@ async function run() {
       assert.ok(preSnap.critical_alarm_count >= 3, "Pre-reset backfill snapshot must retain historical alarms");
       assert.strictEqual(postSnap.critical_alarm_count, 0, "Post-reset backfill snapshot must exclude pre-reset alarms");
       svc.deleteMaintenanceLog(db, entry.id);
+    });
+
+    await test("Fleet XLSX marks Decommissioned INV 19 cleanly across Fleet Overview, Health Summary & PMS History (2026-Q4 = 100% active)", async () => {
+      const postFireNow = Date.UTC(2026, 11, 11, 4, 0, 0);
+      const mockFleet = {
+        generated_at_ms: postFireNow,
+        window_label: "All History",
+        history_coverage: { earliest_date: "2025-02-15", archive_shard_count: 1 },
+        summary: {
+          total_inverters: 2, active_inverters: 1,
+          urgent_count: 0, degraded_count: 0, watch_count: 0, healthy_count: 1, offline_count: 0, decommissioned_count: 1,
+          fleet_avg_health_pct: 95.0,
+          total_active_stages: 4, total_bays: 4, lost_capacity_kw: 0, decommissioned_capacity_kw: 997.6, legacy_commboard_count: 0,
+        },
+        inverters: [
+          {
+            inverter: 1, ip: "192.168.1.101", tier: "healthy", tier_label: "Healthy", health_pct: 95.0, risk_score: 5.0,
+            trend: { direction: "stable", delta_7d: 0 },
+            pillars: { igbt: { health_pct: 95, tier: "healthy" }, ac_switchgear: { health_pct: 100, tier: "healthy" }, cooling: { health_pct: 100, tier: "healthy" } },
+            nodes: [1, 2, 3, 4].map((s) => ({ slave: s, configured: true, tier: "healthy", health_pct: 95 })),
+            critical_alarms: { total_episodes: 0 },
+            top_findings: [],
+            recommended_actions: [],
+            future_proofing: { is_decommissioned: false, configured_stages: 4, total_bays: 4, lost_capacity_kw: 0, decommissioned_capacity_kw: 0, is_legacy_commboard: false },
+          },
+          {
+            inverter: 19, ip: "192.168.1.149", tier: "decommissioned", tier_label: "Decommissioned", health_pct: null, risk_score: null,
+            trend: { direction: "stable", delta_7d: null },
+            pillars: { igbt: { health_pct: null, tier: "decommissioned" }, ac_switchgear: { health_pct: null, tier: "decommissioned" }, cooling: { health_pct: null, tier: "decommissioned" } },
+            nodes: [1, 2, 3, 4].map((s) => ({ slave: s, configured: false, tier: "decommissioned", health_pct: null })),
+            critical_alarms: { total_episodes: 0 },
+            top_findings: [{ severity: "info", text: "Decommissioned since 2026-08-07 — fire incident (excluded from active fleet & PMS)" }],
+            recommended_actions: [{ severity: "info", action: "Decommissioned (fire incident) — electrically isolated; no restoration or PMS required." }],
+            future_proofing: { is_decommissioned: true, decommissioned_since: "2026-08-07", decommissioned_reason: "Fire incident", configured_stages: 0, total_bays: 0, lost_capacity_kw: 0, decommissioned_capacity_kw: 997.6, is_legacy_commboard: false },
+          },
+        ],
+        export_events: {
+          daily_matrix: {
+            dates: ["2026-08-06", "2026-08-07", "2026-12-11"],
+            cells: {
+              1: { "2026-08-06": { tier: "healthy", health_pct: 96 }, "2026-08-07": { tier: "healthy", health_pct: 95 }, "2026-12-11": { tier: "healthy", health_pct: 95 } },
+              19: { "2026-08-06": { tier: "healthy", health_pct: 92 }, "2026-08-07": { tier: "decommissioned", health_pct: null }, "2026-12-11": { tier: "decommissioned", health_pct: null } },
+            },
+            rank_by_inv: { 1: 1, 19: null },
+          },
+          pms_matrix: {
+            rows: [
+              { period: "2026-Q3", datesByInv: { 1: "2026-07-17", 19: "2026-07-17" } },
+              { period: "2026-Q4", datesByInv: { 1: "2026-11-12" } },
+            ],
+          },
+          cms_matrix: { dates: ["2026-08-07"], cells: { "2026-08-07": { 19: "- Decommissioned — Fire Incident" } } },
+          alarms_daily: { dates: [], cells: {}, total_by_inv: { 1: 0, 19: 0 }, critical_by_inv: { 1: 0, 19: 0 }, rank_by_inv: { 1: 1, 19: 2 } },
+          downtime_daily: { dates: [], cells: {}, total_min_by_inv: { 1: 0, 19: 0 }, rank_by_inv: { 1: 1, 19: 2 } },
+        },
+      };
+      const buf = await xlsx.buildFleetInverterHealthXlsx(mockFleet);
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buf);
+      const val = (c) => (c?.value && typeof c.value === "object" && "result" in c.value ? c.value.result : c?.value);
+
+      const wsUi = wb.getWorksheet("Fleet Overview");
+      assert.strictEqual(wsUi.getCell(12, 2).value, "INV 19");
+      assert.strictEqual(wsUi.getCell(12, 5).value, "Decommissioned");
+      assert.strictEqual(wsUi.getCell(12, 6).value, "DECOMM");
+      assert.strictEqual(wsUi.getCell(12, 8).value, "DECOMM");
+      assert.strictEqual(val(wsUi.getCell(5, 11)), 95, "FLEET AVG must exclude DECOMM");
+
+      const wsHs = wb.getWorksheet("Health Summary");
+      assert.strictEqual(wsHs.getCell(6, 3).value, "—", "Decommissioned INV 19 must be unranked (—)");
+      assert.strictEqual(val(wsHs.getCell(7, 3)), "DECOMM", "Latest Health for INV 19 must be DECOMM");
+      assert.strictEqual(wsHs.getCell(11, 3).value, "DECOMM", "2026-12-11 must be DECOMM");
+      assert.strictEqual(wsHs.getCell(12, 3).value, "DECOMM", "2026-08-07 must be DECOMM");
+      assert.strictEqual(wsHs.getCell(13, 3).value, 92, "Pre-fire 2026-08-06 health must remain preserved");
+
+      const wsPms = wb.getWorksheet("PMS History");
+      // Row 9 = 2026-Q4 (newest at top), Row 10 = 2026-Q3
+      assert.strictEqual(wsPms.getCell(9, 1).value, "2026-Q4");
+      assert.strictEqual(wsPms.getCell(9, 3).value, "DECOMM", "2026-Q4 cell for INV 19 must be DECOMM");
+      assert.strictEqual(val(wsPms.getCell(9, 4)), 1, "2026-Q4 Fleet % must be 100% (1/1 active)");
+      assert.strictEqual(val(wsPms.getCell(6, 3)), 1, "Total PMS for INV 19 must count only 2026-Q3 (1), NOT DECOMM");
+      assert.ok(String(wsPms.getCell(6, 3).value?.formula || "").includes('"20*"'), "Total PMS formula must match YYYY-MM-DD dates only");
     });
   } finally {
     env.cleanup();

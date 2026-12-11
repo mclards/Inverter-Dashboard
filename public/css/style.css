@@ -20512,6 +20512,32 @@ body.mode-transition-active {
   border: 1px solid var(--red);
 }
 
+#page-igbt-health .igbt-detail-value.score-value .tier-badge.decommissioned {
+  background: color-mix(in srgb, #64748b 22%, transparent);
+  color: #cbd5e1;
+  border: 1px solid color-mix(in srgb, #94a3b8 55%, transparent);
+}
+
+.ihp-decomm-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #475569 24%, transparent);
+  border: 1px solid color-mix(in srgb, #94a3b8 38%, transparent);
+  color: var(--text2);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.ihp-decomm-banner .mdi {
+  color: #f87171;
+  font-size: 15px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
 #page-igbt-health .igbt-fleet-table {
   width: 100%;
   border-collapse: collapse;
@@ -20687,33 +20713,6 @@ body.mode-transition-active {
 
 #page-igbt-health .event-list {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  /* Breathing room from the last .igbt-detail-row inside the same section. */
-  margin-top: 8px;
-}
-
-#page-igbt-health .event-item {
-  padding: 6px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--surface2) 80%, transparent);
-  border: 1px solid rgba(74, 34, 48, 0.3);
-  font-size: 10px;
-  color: var(--text2);
-}
-
-#page-igbt-health .event-item-time {
-  font-family: var(--font-mono, ui-monospace, Consolas, Menlo, monospace);
-  font-size: 9px;
-  color: var(--text3);
-  margin-bottom: 2px;
-}
-
-#page-igbt-health .event-item-name {
-  color: var(--text);
-  font-weight: var(--fw-semibold, 600);
-}
-
 /* Responsive: hide detail panel on smaller screens */
 @media (max-width: 1400px) {
   #page-igbt-health .igbt-detail-panel {
@@ -20802,6 +20801,8 @@ body.mode-transition-active {
 .inv-hstat.stat-watch .inv-hdot { background: #eab308; }
 .inv-hstat.stat-healthy .inv-hdot { background: var(--green, #22c55e); }
 .inv-hstat.stat-offline .inv-hdot { background: var(--text3); }
+.inv-hstat.stat-decomm .inv-hdot { background: #64748b; }
+.inv-hstat.stat-decomm .inv-hstat-val { color: #94a3b8; }
 .inv-hstat-lbl {
   color: var(--text3);
   font-weight: 500;
@@ -20891,7 +20892,8 @@ body.mode-transition-active {
   background: color-mix(in srgb, var(--accent) 13%, transparent);
   box-shadow: inset 3px 0 0 var(--accent);
 }
-.inv-hl-table tbody tr.inv-hl-row.tier-offline {
+.inv-hl-table tbody tr.inv-hl-row.tier-offline,
+.inv-hl-table tbody tr.inv-hl-row.tier-decommissioned {
   opacity: 0.62;
 }
 .inv-hl-table tbody tr.inv-hl-row.hidden {
@@ -20950,6 +20952,8 @@ body.mode-transition-active {
 .inv-status-flat.tier-healthy { color: var(--green, #22c55e); }
 .inv-status-flat.tier-healthy .s-dot { background: var(--green, #22c55e); }
 .inv-status-flat.tier-offline { color: var(--text3); font-weight: 500; }
+.inv-status-flat.tier-decommissioned { color: #94a3b8; font-weight: 600; }
+.inv-status-flat.tier-decommissioned .s-dot { background: #64748b; }
 
 /* Slim flat health bar + % */
 .inv-health-inline {
@@ -20974,7 +20978,8 @@ body.mode-transition-active {
 .inv-hbar-fill.tier-aging { background: var(--orange, #f97316); }
 .inv-hbar-fill.tier-watch { background: #eab308; }
 .inv-hbar-fill.tier-healthy { background: var(--green, #22c55e); }
-.inv-hbar-fill.tier-offline { background: var(--text3); }
+.inv-hbar-fill.tier-offline,
+.inv-hbar-fill.tier-decommissioned { background: var(--text3); }
 .inv-hpct {
   min-width: 34px;
   text-align: right;
@@ -20986,6 +20991,7 @@ body.mode-transition-active {
 .inv-hpct.tier-watch { color: #eab308; }
 .inv-hpct.tier-healthy { color: var(--green, #22c55e); }
 .inv-hpct.tier-offline { color: var(--text3); }
+.inv-hpct.tier-decommissioned { color: #94a3b8; font-size: 11px; letter-spacing: 0.3px; }
 .inv-row-delta {
   font-size: 10px;
   font-weight: 700;
@@ -21020,6 +21026,11 @@ body.mode-transition-active {
 .st-dot.st-off {
   background: transparent;
   border: 1px solid color-mix(in srgb, var(--text3) 50%, transparent);
+  box-sizing: border-box;
+}
+.st-dot.st-decomm {
+  background: color-mix(in srgb, #64748b 22%, transparent);
+  border: 1px dashed color-mix(in srgb, #94a3b8 45%, transparent);
   box-sizing: border-box;
 }
 .st-cnt {
@@ -21488,6 +21499,15 @@ body.mode-transition-active {
   border-color: var(--green, #10b981);
   color: var(--text1);
 }
+.pmscms-inv-chip.is-decomm {
+  opacity: 0.45;
+  text-decoration: line-through;
+  border-style: dashed;
+}
+.pmscms-inv-chip.is-decomm.selected {
+  opacity: 0.85;
+  text-decoration: none;
+}
 
 /* Official PMS Checklist Accordion */
 .pms-chk-panel {
@@ -21861,6 +21881,31 @@ body.mode-transition-active {
   background: color-mix(in srgb, var(--accent, #3b82f6) 14%, transparent);
   color: var(--text1);
 }
+.pmscms-matrix-cell.decomm {
+  cursor: default;
+  color: var(--text3);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  background: color-mix(in srgb, #64748b 14%, transparent);
+  opacity: 0.72;
+}
+.pmscms-decomm-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: #94a3b8;
+  background: color-mix(in srgb, #64748b 22%, transparent);
+  border: 1px solid color-mix(in srgb, #94a3b8 35%, transparent);
+  vertical-align: middle;
+}
+.pmscms-row-decomm td:first-child {
+  opacity: 0.78;
+}
 
 /* Subtle Whole-Inverter Degradation Pill on Main Inverters Cards */
 .inv-card-health-pill {
@@ -21890,6 +21935,11 @@ body.mode-transition-active {
   background: color-mix(in srgb, var(--red, #ef4444) 16%, transparent);
   color: var(--red, #ef4444);
   border-color: color-mix(in srgb, var(--red, #ef4444) 45%, transparent);
+}
+.inv-card-health-pill.tier-decommissioned {
+  background: color-mix(in srgb, #64748b 22%, transparent);
+  color: #cbd5e1;
+  border-color: color-mix(in srgb, #94a3b8 45%, transparent);
 }
 .inv-card-health-pill:hover { filter: brightness(1.15); }
 .igbt-inverter-group.hidden { display: none !important; }

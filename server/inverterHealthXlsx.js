@@ -564,7 +564,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const wsUi = wb.addWorksheet("Fleet Overview", { properties: { tabColor: { argb: "FF0F172A" } } });
   const uiCols = [
     { key: "rank",    label: "#",                  width: 8.5,  align: "center" },
-    { key: "inv",     label: "Inverter",           width: 11,   align: "left"   },
+    { key: "inv",     label: "Inverter",           width: 13,   align: "left"   },
     { key: "comm",    label: "Comm",               width: 8.5,  align: "center" },
     { key: "ip",      label: "IP Address",         width: 15,   align: "center" },
     { key: "status",  label: "Status",             width: 12.5, align: "center" },
@@ -1614,7 +1614,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       cell.value = { richText: runs };
       rowWrapSpecs.push({ text: plainLines.join("\n"), colW: ALARM_COL_W, fontSize: 9, bold: true });
     });
-    row.height = _calcRowHeightFromCells(rowWrapSpecs, { minHeight: 20, maxHeight: 390, lineHeight: 14.0, pad: 8 });
+    row.height = _calcRowHeightFromCells(rowWrapSpecs, { minHeight: 20, maxHeight: 395, lineHeight: 14.5, pad: 8 });
   });
 
   wsAlarms.views = [{ state: "frozen", xSplit: 1, ySplit: 10 }];
@@ -1889,7 +1889,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
       { key: "stage", label: "Node", width: 9.5, align: "center" },
       { key: "code", label: "Code", width: 11, align: "center" },
       { key: "alarm", label: "Critical Alarm", width: 54, wrap: true },
-      { key: "duration_min", label: "Duration (min)", width: 16.5, numFmt: "0.0" },
+      { key: "duration_min", label: "Duration (min)", width: 18, numFmt: "0.0" },
       { key: "status", label: "Status", width: 12, align: "center" },
     ],
     rows: alRows,
@@ -1953,8 +1953,14 @@ async function buildIgbtFleetXlsx(igbtData, opts = {}) {
     thermal: Number(n.thermal_trips ?? n.counts?.thermal ?? 0),
     pi_sat: Number(n.pi_ana_trips ?? n.counts?.pi_sat ?? 0),
     temp_c: n.temp_pe_now_c ?? n.current_state?.temp_c ?? null,
-    iac_imbal: n.imbalance_pct ?? n.current_state?.iac_imbalance_pct ?? null,
-    yoy_drift: n.yoy_drift_c ?? n.current_state?.temp_delta_yoy_c ?? null,
+    iac_imbal: (() => {
+      const v = n.imbalance_pct ?? n.current_state?.iac_imbalance_pct;
+      return v != null && Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) / 100 : null;
+    })(),
+    yoy_drift: (() => {
+      const v = n.yoy_drift_c ?? n.current_state?.temp_delta_yoy_c;
+      return v != null && Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) / 100 : null;
+    })(),
     last_event: n.last_event_motive_name || n.last_event?.motive_label || "—",
   }));
 
@@ -2005,7 +2011,10 @@ async function buildContactorFleetXlsx(ctData, opts = {}) {
     health_pct: n.health_score != null ? Math.round((100 - Number(n.health_score)) * 10) / 10 : null,
     stops: Number(n.stop_count ?? n.counts?.contactor ?? 0),
     chatter: Number(n.chatter_count ?? n.counts?.chatter ?? 0),
-    vac_imbal: n.vac_imbalance_pct ?? n.current_state?.vac_imbalance_pct ?? null,
+    vac_imbal: (() => {
+      const v = n.vac_imbalance_pct ?? n.current_state?.vac_imbalance_pct;
+      return v != null && Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) / 100 : null;
+    })(),
     conex_total: n.conex_lifetime ?? n.current_state?.conexiones_total ?? null,
     last_event: n.last_event_motive_name || n.last_event?.motive_label || "—",
   }));
@@ -2024,7 +2033,7 @@ async function buildContactorFleetXlsx(ctData, opts = {}) {
       { key: "stops", label: "K1 Stops", width: 12, numFmt: "#,##0" },
       { key: "chatter", label: "Chatter", width: 11, numFmt: "#,##0" },
       { key: "vac_imbal", label: "Vac Imbal %", width: 14, numFmt: "0.00" },
-      { key: "conex_total", label: "Conex Lifetime", width: 16.5, numFmt: "#,##0" },
+      { key: "conex_total", label: "Conex Lifetime", width: 18, numFmt: "#,##0" },
       { key: "last_event", label: "Last Event", width: 28, wrap: true },
     ],
     rows,

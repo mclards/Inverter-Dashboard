@@ -19,6 +19,7 @@
  */
 
 const ExcelJS = require("exceljs");
+const JSZip = require("jszip");
 
 // Formula-injection neutralizer (mirrors server/exporter.js safety)
 function _safeCell(v) {
@@ -1873,12 +1874,377 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   return Buffer.from(arrBuf);
 }
 
+// ─── Native OOXML Chart Injection Helpers (ECMA-376 Compliant) ──────────────
+
+function _xmlAttrEsc(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function _xmlEsc(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function _chartQuoteSheet(name) {
+  const s = String(name || "Sheet1").replace(/'/g, "''");
+  return `'${s}'`;
+}
+
+function _pillarBarHexColor(tier, healthPct) {
+  const t = String(tier || "").toLowerCase();
+  if (t === "decommissioned" || t === "offline" || t === "out of service") return "94A3B8";
+  if (t === "healthy") return "16A34A";
+  if (t === "watch") return "EAB308";
+  if (t === "aging" || t === "degraded") return "F97316";
+  if (t === "eol" || t === "urgent") return "DC2626";
+  const pct = Number(healthPct);
+  if (!Number.isFinite(pct)) return "94A3B8";
+  if (pct >= 75) return "16A34A";
+  if (pct >= 50) return "EAB308";
+  if (pct >= 25) return "F97316";
+  return "DC2626";
+}
+
+function _buildStrCacheXml(values) {
+  const pts = values
+    .map((v, i) => `<c:pt idx="${i}"><c:v>${_xmlEsc(v)}</c:v></c:pt>`)
+    .join("");
+  return `<c:strCache><c:ptCount val="${values.length}"/>${pts}</c:strCache>`;
+}
+
+function _buildNumCacheXml(values, fmtCode = "0.0") {
+  const pts = [];
+  for (let i = 0; i < values.length; i++) {
+    const n = Number(values[i]);
+    if (values[i] != null && values[i] !== "" && Number.isFinite(n)) {
+      pts.push(`<c:pt idx="${i}"><c:v>${n}</c:v></c:pt>`);
+    }
+  }
+  return `<c:numCache><c:formatCode>${_xmlEsc(fmtCode)}</c:formatCode><c:ptCount val="${pts.length === 0 ? 0 : values.length}"/>${pts.join("")}</c:numCache>`;
+}
+
 /**
- * 2. Tidy 4-Sheet Single-Inverter Passport Workbook (.xlsx)
- *    - Sheet 1: Summary
- *    - Sheet 2: Nodes (N1-N4)
- *    - Sheet 3: Critical Alarms
- *    - Sheet 4: PMS & Spare Parts
+ * Build a native OOXML Line Chart matching the Dashboard's Historical Health Trend graph:
+ *   - Series 0: Health %     (solid green #16A34A, 2.25pt smooth line)
+ *   - Series 1: IGBT Risk    (dashed red #EF4444, 1.5pt smooth line)
+ *   - Series 2: Cooling Risk (dashed amber #F59E0B, 1.5pt smooth line)
+ */
+function _buildTrendLineChartXml({ title, sheetName, startRow, endRow, labels, seriesList }) {
+  const sq = _chartQuoteSheet(sheetName);
+  const catFormula = `${sq}!$A$${startRow}:$A$${endRow}`;
+  const catCache = _buildStrCacheXml(labels);
+  const singlePoint = labels.length <= 1;
+
+  const serXml = seriesList.map((s, idx) => {
+    const nameFormula = `${sq}!$${s.col}$${startRow - 1}`;
+    const valFormula = `${sq}!$${s.col}$${startRow}:$${s.col}$${endRow}`;
+    const dashXml = s.dash ? `<a:prstDash val="${s.dash}"/>` : `<a:prstDash val="solid"/>`;
+    const widthEmu = s.widthEmu || 22225;
+    const markerXml = singlePoint
+      ? `<c:marker><c:symbol val="circle"/><c:size val="6"/><c:spPr><a:solidFill><a:srgbClr val="${s.color}"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr></c:marker>`
+      : `<c:marker><c:symbol val="none"/></c:marker>`;
+    return [
+      `<c:ser>`,
+      `<c:idx val="${idx}"/>`,
+      `<c:order val="${idx}"/>`,
+      `<c:tx><c:strRef><c:f>${_xmlEsc(nameFormula)}</c:f>${_buildStrCacheXml([s.name])}</c:strRef></c:tx>`,
+      `<c:spPr><a:ln w="${widthEmu}" cap="rnd"><a:solidFill><a:srgbClr val="${s.color}"/></a:solidFill>${dashXml}<a:round/></a:ln></c:spPr>`,
+      markerXml,
+      `<c:cat><c:strRef><c:f>${_xmlEsc(catFormula)}</c:f>${catCache}</c:strRef></c:cat>`,
+      `<c:val><c:numRef><c:f>${_xmlEsc(valFormula)}</c:f>${_buildNumCacheXml(s.values, "0.0")}</c:numRef></c:val>`,
+      `<c:smooth val="1"/>`,
+      `</c:ser>`,
+    ].join("");
+  }).join("");
+
+  const titleXml = title
+    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1050" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1050" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`
+    : `<c:autoTitleDeleted val="1"/>`;
+
+  return [
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`,
+    `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`,
+    `<c:date1904 val="0"/>`,
+    `<c:lang val="en-US"/>`,
+    `<c:roundedCorners val="0"/>`,
+    `<c:chart>`,
+    titleXml,
+    `<c:plotArea>`,
+    `<c:layout/>`,
+    `<c:lineChart>`,
+    `<c:grouping val="standard"/>`,
+    `<c:varyColors val="0"/>`,
+    serXml,
+    `<c:marker val="${singlePoint ? "1" : "0"}"/>`,
+    `<c:smooth val="1"/>`,
+    `<c:axId val="100001"/>`,
+    `<c:axId val="100002"/>`,
+    `</c:lineChart>`,
+    `<c:catAx>`,
+    `<c:axId val="100001"/>`,
+    `<c:scaling><c:orientation val="minMax"/></c:scaling>`,
+    `<c:delete val="0"/>`,
+    `<c:axPos val="b"/>`,
+    `<c:majorTickMark val="none"/>`,
+    `<c:minorTickMark val="none"/>`,
+    `<c:tickLblPos val="nextTo"/>`,
+    `<c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="475569"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `<c:crossAx val="100002"/>`,
+    `<c:crosses val="autoZero"/>`,
+    `<c:auto val="1"/>`,
+    `<c:lblAlgn val="ctr"/>`,
+    `<c:lblOffset val="100"/>`,
+    `<c:noMultiLvlLbl val="0"/>`,
+    `</c:catAx>`,
+    `<c:valAx>`,
+    `<c:axId val="100002"/>`,
+    `<c:scaling><c:orientation val="minMax"/><c:max val="100"/><c:min val="0"/></c:scaling>`,
+    `<c:delete val="0"/>`,
+    `<c:axPos val="l"/>`,
+    `<c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>`,
+    `<c:numFmt formatCode="0" sourceLinked="0"/>`,
+    `<c:majorTickMark val="none"/>`,
+    `<c:minorTickMark val="none"/>`,
+    `<c:tickLblPos val="nextTo"/>`,
+    `<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="475569"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `<c:crossAx val="100001"/>`,
+    `<c:crosses val="autoZero"/>`,
+    `<c:crossBetween val="between"/>`,
+    `<c:majorUnit val="20"/>`,
+    `</c:valAx>`,
+    `<c:spPr><a:solidFill><a:srgbClr val="F8FAFC"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>`,
+    `</c:plotArea>`,
+    `<c:legend>`,
+    `<c:legendPos val="t"/>`,
+    `<c:overlay val="0"/>`,
+    `<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `</c:legend>`,
+    `<c:plotVisOnly val="1"/>`,
+    `<c:dispBlanksAs val="gap"/>`,
+    `</c:chart>`,
+    `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr>`,
+    `</c:chartSpace>`,
+  ].join("");
+}
+
+/**
+ * Build a native OOXML Horizontal Bar Chart matching the Dashboard's
+ * Hardware Subsystem Breakdown progress bars (top-to-bottom order, per-bar tier colors).
+ */
+function _buildSubsystemBarChartXml({ title, sheetName, startRow, endRow, labels, values, colors }) {
+  const sq = _chartQuoteSheet(sheetName);
+  const catFormula = `${sq}!$A$${startRow}:$A$${endRow}`;
+  const valFormula = `${sq}!$C$${startRow}:$C$${endRow}`;
+  const titleFormula = `${sq}!$C$${startRow - 1}`;
+
+  const dPtsXml = colors
+    .map((hex, i) => `<c:dPt><c:idx val="${i}"/><c:bubble3D val="0"/><c:spPr><a:solidFill><a:srgbClr val="${hex}"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr></c:dPt>`)
+    .join("");
+
+  const titleXml = title
+    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1000" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1000" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`
+    : `<c:autoTitleDeleted val="1"/>`;
+
+  return [
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`,
+    `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`,
+    `<c:date1904 val="0"/>`,
+    `<c:lang val="en-US"/>`,
+    `<c:roundedCorners val="0"/>`,
+    `<c:chart>`,
+    titleXml,
+    `<c:plotArea>`,
+    `<c:layout/>`,
+    `<c:barChart>`,
+    `<c:barDir val="bar"/>`,
+    `<c:grouping val="clustered"/>`,
+    `<c:varyColors val="1"/>`,
+    `<c:ser>`,
+    `<c:idx val="0"/>`,
+    `<c:order val="0"/>`,
+    `<c:tx><c:strRef><c:f>${_xmlEsc(titleFormula)}</c:f>${_buildStrCacheXml(["Health %"])}</c:strRef></c:tx>`,
+    `<c:invertIfNegative val="0"/>`,
+    dPtsXml,
+    `<c:dLbls>`,
+    `<c:numFmt formatCode="0.0&quot;%&quot;" sourceLinked="0"/>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `<c:dLblPos val="outEnd"/>`,
+    `<c:showLegendKey val="0"/>`,
+    `<c:showVal val="1"/>`,
+    `<c:showCatName val="0"/>`,
+    `<c:showSerName val="0"/>`,
+    `<c:showPercent val="0"/>`,
+    `<c:showBubbleSize val="0"/>`,
+    `</c:dLbls>`,
+    `<c:cat><c:strRef><c:f>${_xmlEsc(catFormula)}</c:f>${_buildStrCacheXml(labels)}</c:strRef></c:cat>`,
+    `<c:val><c:numRef><c:f>${_xmlEsc(valFormula)}</c:f>${_buildNumCacheXml(values, '0.0"%"')}</c:numRef></c:val>`,
+    `</c:ser>`,
+    `<c:gapWidth val="75"/>`,
+    `<c:axId val="200001"/>`,
+    `<c:axId val="200002"/>`,
+    `</c:barChart>`,
+    `<c:catAx>`,
+    `<c:axId val="200001"/>`,
+    `<c:scaling><c:orientation val="maxMin"/></c:scaling>`,
+    `<c:delete val="0"/>`,
+    `<c:axPos val="l"/>`,
+    `<c:majorTickMark val="none"/>`,
+    `<c:minorTickMark val="none"/>`,
+    `<c:tickLblPos val="nextTo"/>`,
+    `<c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `<c:crossAx val="200002"/>`,
+    `<c:crosses val="max"/>`,
+    `<c:auto val="1"/>`,
+    `<c:lblAlgn val="ctr"/>`,
+    `<c:lblOffset val="100"/>`,
+    `<c:noMultiLvlLbl val="0"/>`,
+    `</c:catAx>`,
+    `<c:valAx>`,
+    `<c:axId val="200002"/>`,
+    `<c:scaling><c:orientation val="minMax"/><c:max val="112"/><c:min val="0"/></c:scaling>`,
+    `<c:delete val="0"/>`,
+    `<c:axPos val="b"/>`,
+    `<c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>`,
+    `<c:numFmt formatCode="0&quot;%&quot;" sourceLinked="0"/>`,
+    `<c:majorTickMark val="none"/>`,
+    `<c:minorTickMark val="none"/>`,
+    `<c:tickLblPos val="nextTo"/>`,
+    `<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="64748B"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `<c:crossAx val="200001"/>`,
+    `<c:crosses val="autoZero"/>`,
+    `<c:crossBetween val="between"/>`,
+    `<c:majorUnit val="25"/>`,
+    `</c:valAx>`,
+    `<c:spPr><a:solidFill><a:srgbClr val="F8FAFC"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>`,
+    `</c:plotArea>`,
+    `<c:plotVisOnly val="1"/>`,
+    `<c:dispBlanksAs val="gap"/>`,
+    `</c:chart>`,
+    `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr>`,
+    `</c:chartSpace>`,
+  ].join("");
+}
+
+function _buildDrawingXml(chartEntries) {
+  const anchors = chartEntries.map((entry, idx) => {
+    const relId = `rId${idx + 1}`;
+    const cNvId = idx + 2;
+    const pad = 38100; // ~3pt margin inside anchor range
+    return [
+      `<xdr:twoCellAnchor>`,
+      `<xdr:from><xdr:col>${entry.fromCol}</xdr:col><xdr:colOff>${pad}</xdr:colOff><xdr:row>${entry.fromRow}</xdr:row><xdr:rowOff>${pad}</xdr:rowOff></xdr:from>`,
+      `<xdr:to><xdr:col>${entry.toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${entry.toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>`,
+      `<xdr:graphicFrame macro="">`,
+      `<xdr:nvGraphicFramePr><xdr:cNvPr id="${cNvId}" name="${_xmlAttrEsc(entry.name)}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>`,
+      `<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>`,
+      `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${relId}"/></a:graphicData></a:graphic>`,
+      `</xdr:graphicFrame>`,
+      `<xdr:clientData/>`,
+      `</xdr:twoCellAnchor>`,
+    ].join("");
+  }).join("");
+
+  return [
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`,
+    `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">`,
+    anchors,
+    `</xdr:wsDr>`,
+  ].join("");
+}
+
+/**
+ * Post-process an ExcelJS .xlsx Buffer via JSZip to inject native editable
+ * OOXML charts onto Sheet 1 (Summary) with full ECMA-376 compliance.
+ */
+async function _injectNativeChartsIntoXlsx(xlsxBuffer, chartEntries) {
+  if (!Array.isArray(chartEntries) || chartEntries.length === 0) {
+    return Buffer.from(xlsxBuffer);
+  }
+  const zip = await JSZip.loadAsync(xlsxBuffer);
+
+  // 1. Write xl/charts/chart{1..N}.xml and drawing relationships
+  const drawingRels = [];
+  const ctOverrides = [
+    `<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`,
+  ];
+  chartEntries.forEach((entry, idx) => {
+    const n = idx + 1;
+    zip.file(`xl/charts/chart${n}.xml`, entry.chartXml);
+    drawingRels.push(
+      `<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${n}.xml"/>`,
+    );
+    ctOverrides.push(
+      `<Override PartName="/xl/charts/chart${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.chart+xml"/>`,
+    );
+  });
+
+  // 2. Write xl/drawings/drawing1.xml + xl/drawings/_rels/drawing1.xml.rels
+  zip.file("xl/drawings/drawing1.xml", _buildDrawingXml(chartEntries));
+  zip.file(
+    "xl/drawings/_rels/drawing1.xml.rels",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${drawingRels.join("")}</Relationships>`,
+  );
+
+  // 3. Attach drawing1.xml to xl/worksheets/_rels/sheet1.xml.rels
+  const sheetRelsPath = "xl/worksheets/_rels/sheet1.xml.rels";
+  let drawingRelId = "rId1";
+  if (zip.file(sheetRelsPath)) {
+    const existingRels = await zip.file(sheetRelsPath).async("string");
+    const ids = [...existingRels.matchAll(/Id="rId(\d+)"/g)].map((m) => Number(m[1]));
+    const nextId = (ids.length ? Math.max(...ids) : 0) + 1;
+    drawingRelId = `rId${nextId}`;
+    const newRel = `<Relationship Id="${drawingRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>`;
+    zip.file(sheetRelsPath, existingRels.replace("</Relationships>", `${newRel}</Relationships>`));
+  } else {
+    zip.file(
+      sheetRelsPath,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="${drawingRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
+    );
+  }
+
+  // 4. Insert <drawing r:id="..."/> in exact ECMA-376 CT_Worksheet sequence in sheet1.xml
+  const sheetXmlPath = "xl/worksheets/sheet1.xml";
+  let sheetXml = await zip.file(sheetXmlPath).async("string");
+  if (!sheetXml.includes("xmlns:r=")) {
+    sheetXml = sheetXml.replace("<worksheet ", '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ');
+  }
+  const drawingTag = `<drawing r:id="${drawingRelId}"/>`;
+  const insertAnchor = /(<legacyDrawing\b|<legacyDrawingHF\b|<picture\b|<oleObjects\b|<controls\b|<webPublishItems\b|<tableParts\b|<extLst\b|<\/worksheet>)/;
+  sheetXml = sheetXml.replace(insertAnchor, `${drawingTag}$1`);
+  zip.file(sheetXmlPath, sheetXml);
+
+  // 5. Register Content Types in [Content_Types].xml
+  let ctXml = await zip.file("[Content_Types].xml").async("string");
+  ctXml = ctXml.replace("</Types>", `${ctOverrides.join("")}</Types>`);
+  zip.file("[Content_Types].xml", ctXml);
+
+  const outBuf = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  return Buffer.from(outBuf);
+}
+
+/**
+ * 2. Executive 5-Sheet Single-Inverter Health Passport Workbook (.xlsx)
+ *    Closely mirrors the Dashboard Health Passport UI with live native Excel charts:
+ *    - Sheet 1: Summary          (Hero KPI strip, native Historical Health Trend line chart,
+ *                                 Hardware Subsystem table + native Horizontal Bar chart,
+ *                                 Maintenance/PMS/Power Block context, 4-Node Matrix N1-N4,
+ *                                 Findings, Recommended Actions & Spares, External DC Diagnostics)
+ *    - Sheet 2: Trend History    (Chronological ascending data feeding Chart 1)
+ *    - Sheet 3: Nodes (N1-N4)
+ *    - Sheet 4: Critical Alarms
+ *    - Sheet 5: PMS & Spare Parts
  */
 async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   const wb = new ExcelJS.Workbook();
@@ -1889,48 +2255,781 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   const plantName = String(opts?.plantName || "ADSI Solar Plant").trim().toUpperCase();
   const inv = passportData?.inverter || {};
   const invTag = `INV ${String(inv.inverter || "").padStart(2, "0")}`;
-  const generatedPht = _fmtManilaTs(passportData?.generated_at_ms || Date.now());
+  const generatedMs = passportData?.generated_at_ms || Date.now();
+  const generatedPht = _fmtManilaTs(generatedMs);
+  const todayPht = _fmtManilaDate(generatedMs);
   const pillars = Object.values(inv.pillars || {});
+  const hc = inv.historical_context || {};
+  const fp = inv.future_proofing || {};
+  const isPassDecomm = inv.tier === "decommissioned" || Boolean(fp.is_decommissioned);
+  const isPassOos = Boolean(fp.is_out_of_service);
+  const winLabel = passportData?.window_label || "All History";
 
-  // Sheet 1: Summary & Pillars
-  const isPassDecomm = inv.tier === "decommissioned" || Boolean(inv.future_proofing?.is_decommissioned);
-  const isPassOos = Boolean(inv.future_proofing?.is_out_of_service);
-  const sumRows = [
-    { item: `Inverter ${inv.inverter || ""}`, status: inv.tier_label || "Offline", health_pct: isPassDecomm ? "DECOMM" : (isPassOos ? "OFF" : inv.health_pct), detail: inv.top_findings?.[0]?.text || "Normal" },
-    ...pillars.map((p) => ({
-      item: p.label,
-      status: p.tier_label,
-      health_pct: isPassDecomm ? "—" : p.health_pct,
-      detail: (p.findings || []).map((f) => f.text).join("; ") || (isPassDecomm ? "Decommissioned" : "Normal"),
-    })),
-  ];
-  const passStatusSub = isPassDecomm
-    ? `Decommissioned (${inv.future_proofing?.decommissioned_reason || "Retired"} · ${inv.future_proofing?.decommissioned_since || "—"})`
-    : (isPassOos
-        ? `Out of Service (${inv.future_proofing?.out_of_service_reason || "Incident"} · ${inv.future_proofing?.out_of_service_since || "—"} — Pending Replacement / Decommissioning)`
-        : `Active Nodes: ${inv.future_proofing?.configured_stages ?? 0}/4`);
-  _addCleanTableSheet(wb, {
-    name: "Summary",
-    title: `${plantName} — ${invTag} INVERTER HEALTH PASSPORT SUMMARY`,
-    subtitle: `IP: ${inv.ip || "—"} · ${passStatusSub} · Window: ${passportData?.window_label || "All History"} · Generated ${generatedPht} PHT`,
-    tabColor: "FF0F172A",
-    tierColKey: "status",
-    columns: [
-      { key: "item", label: "Subsystem", width: 28 },
-      { key: "status", label: "Status", width: 16, align: "center" },
-      { key: "health_pct", label: "Health %", width: 12, numFmt: "0.0" },
-      { key: "detail", label: "Findings", width: 68, wrap: true },
-    ],
-    rows: sumRows,
+  // ── Prepare deduplicated chronological Trend History points ──────────────
+  const trendByDate = new Map();
+  const rawHist = Array.isArray(passportData?.history) ? passportData.history : [];
+  for (const h of rawHist) {
+    const dStr = _fmtManilaDate(h.timestamp_ms);
+    if (!dStr) continue;
+    const prev = trendByDate.get(dStr);
+    if (!prev || Number(h.timestamp_ms || 0) >= Number(prev.timestamp_ms || 0)) {
+      const hTier = String(h.tier || "offline");
+      trendByDate.set(dStr, {
+        timestamp_ms: Number(h.timestamp_ms || 0),
+        date: dStr,
+        health_pct: h.health_pct != null && Number.isFinite(Number(h.health_pct)) ? Math.round(Number(h.health_pct) * 10) / 10 : null,
+        igbt_risk: h.igbt_risk != null && Number.isFinite(Number(h.igbt_risk)) ? Math.round(Number(h.igbt_risk) * 10) / 10 : null,
+        ac_risk: h.ac_risk != null && Number.isFinite(Number(h.ac_risk)) ? Math.round(Number(h.ac_risk) * 10) / 10 : null,
+        cooling_risk: h.cooling_risk != null && Number.isFinite(Number(h.cooling_risk)) ? Math.round(Number(h.cooling_risk) * 10) / 10 : null,
+        capacity_risk: h.capacity_risk != null && Number.isFinite(Number(h.capacity_risk)) ? Math.round(Number(h.capacity_risk) * 10) / 10 : null,
+        active_stages: h.active_stages != null && Number.isFinite(Number(h.active_stages)) ? Number(h.active_stages) : null,
+        status: hTier === "eol" ? "Urgent" : hTier === "aging" ? "Degraded" : hTier === "watch" ? "Watch" : hTier === "healthy" ? "Healthy" : hTier === "decommissioned" ? "Decommissioned" : "Offline",
+      });
+    }
+  }
+  // Ensure live snapshot is reflected on today's point if active & finite
+  if (todayPht && !isPassDecomm && !isPassOos && inv.health_pct != null && Number.isFinite(Number(inv.health_pct))) {
+    trendByDate.set(todayPht, {
+      timestamp_ms: generatedMs,
+      date: todayPht,
+      health_pct: Math.round(Number(inv.health_pct) * 10) / 10,
+      igbt_risk: inv.pillars?.igbt?.risk != null ? Math.round(Number(inv.pillars.igbt.risk) * 10) / 10 : 0,
+      ac_risk: inv.pillars?.ac_switchgear?.risk != null ? Math.round(Number(inv.pillars.ac_switchgear.risk) * 10) / 10 : 0,
+      cooling_risk: inv.pillars?.cooling?.risk != null ? Math.round(Number(inv.pillars.cooling.risk) * 10) / 10 : 0,
+      capacity_risk: inv.pillars?.capacity?.risk != null ? Math.round(Number(inv.pillars.capacity.risk) * 10) / 10 : 0,
+      active_stages: fp.configured_stages ?? null,
+      status: inv.tier_label || "Healthy",
+    });
+  }
+  const trendRows = [...trendByDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Sheet 1: Summary (Executive Visual Dashboard matching UI Passport)
+  // ═══════════════════════════════════════════════════════════════════════════
+  const wsSum = wb.addWorksheet("Summary", {
+    properties: { tabColor: { argb: "FF0F172A" } },
+    views: [{ showGridLines: true }],
   });
 
-  // Sheet 2: Nodes (N1-N4)
-  const stageRows = (inv.nodes || []).map((st) => ({
-    stage: `N${st.slave}`,
-    status: st.tier === "decommissioned"
+  // 8 crisp columns (A..H) totaling 142 width units — fits A4 landscape cleanly
+  const sumColWidths = [27, 15, 12, 12, 14, 14, 14, 34];
+  sumColWidths.forEach((w, idx) => { wsSum.getColumn(idx + 1).width = w; });
+  const totalCols = sumColWidths.length;
+
+  const passStatusSub = isPassDecomm
+    ? `Decommissioned (${fp.decommissioned_reason || "Retired"} · ${fp.decommissioned_since || "—"})`
+    : (isPassOos
+        ? `Out of Service (${fp.out_of_service_reason || "Incident"} · ${fp.out_of_service_since || "—"} — Pending Replacement / Decommissioning)`
+        : `Active Nodes: ${fp.configured_stages ?? 0}/4 · Lost Capacity: ${fp.lost_capacity_kw ?? 0} kW max`);
+
+  _writeSheetTitleBlock(
+    wsSum,
+    totalCols,
+    `${plantName} — ${invTag} INVERTER HEALTH PASSPORT`,
+    `IP: ${inv.ip || "—"} · ${passStatusSub} · Window: ${winLabel} · Generated ${generatedPht} PHT`,
+  );
+
+  // ── Hero KPI Strip (Rows 4-6) ────────────────────────────────────────────
+  const heroTierKey = String(inv.tier_label || inv.tier || "offline").toLowerCase();
+  const heroTierStyle = TABLE_TIER_STYLE[heroTierKey] || TABLE_TIER_STYLE[String(inv.tier || "offline").toLowerCase()] || TABLE_TIER_STYLE.offline;
+  const heroFillArgb = heroTierStyle.fill.fgColor.argb;
+  const heroTextArgb = heroTierStyle.font.color.argb;
+  const heroScoreVal = isPassDecomm
+    ? "DECOMM"
+    : (isPassOos ? "OFF" : (inv.health_pct != null && Number.isFinite(Number(inv.health_pct)) ? Math.round(Number(inv.health_pct) * 10) / 10 : "—"));
+  const heroScoreFmt = typeof heroScoreVal === "number" ? '0.0"%"' : null;
+  const riskScoreVal = (!isPassDecomm && inv.risk_score != null && Number.isFinite(Number(inv.risk_score)))
+    ? Math.round(Number(inv.risk_score) * 10) / 10
+    : "—";
+  const spareCnt = Number(hc.spare_parts_count || 0);
+  const alarmCnt = Number(inv.critical_alarms?.total_episodes || 0);
+
+  const heroCards = [
+    {
+      c1: 1, c2: 2,
+      label: "OVERALL HEALTH",
+      value: heroScoreVal,
+      numFmt: heroScoreFmt,
+      sub: String(inv.tier_label || inv.tier || "Offline").toUpperCase(),
+      bg: heroFillArgb, fg: heroTextArgb, big: true,
+    },
+    {
+      c1: 3, c2: 3,
+      label: "RISK SCORE",
+      value: riskScoreVal,
+      numFmt: typeof riskScoreVal === "number" ? "0.0" : null,
+      sub: "out of 100",
+      bg: "FFF8FAFC", fg: Number(inv.risk_score || 0) >= 50 ? "FFB91C1C" : (Number(inv.risk_score || 0) >= 25 ? "FFB45309" : "FF0F172A"),
+    },
+    {
+      c1: 4, c2: 4,
+      label: "ACTIVE NODES",
+      value: isPassDecomm ? "DECOMM" : `${fp.configured_stages ?? 0}/4`,
+      sub: "Power Blocks",
+      bg: "FFF8FAFC", fg: (fp.configured_stages ?? 0) < 4 ? "FFC2410C" : "FF15803D",
+    },
+    {
+      c1: 5, c2: 6,
+      label: isPassDecomm ? "RETIRED CAPACITY" : "LOST CAPACITY",
+      value: isPassDecomm ? `${fp.decommissioned_capacity_kw || 997.6} kW max` : `${fp.lost_capacity_kw ?? 0} kW max`,
+      sub: isPassDecomm ? `Since ${fp.decommissioned_since || "2026-08-07"}` : ((fp.missing_stages || 0) > 0 ? `${fp.missing_stages} missing node(s)` : "Full 4-node capacity"),
+      bg: (fp.missing_stages || 0) > 0 ? "FFFFF7ED" : "FFF0FDF4",
+      fg: (fp.missing_stages || 0) > 0 ? "FFC2410C" : "FF15803D",
+    },
+    {
+      c1: 7, c2: 7,
+      label: "LAST PMS",
+      value: hc.last_pms_date || "—",
+      sub: `${hc.pms_count || 0} PMS logged`,
+      bg: "FFF8FAFC", fg: hc.last_pms_date ? "FF15803D" : "FF64748B",
+    },
+    {
+      c1: 8, c2: 8,
+      label: "CMS & HW ALARMS",
+      value: `${spareCnt} ${spareCnt === 1 ? "Spare" : "Spares"} · ${alarmCnt} ${alarmCnt === 1 ? "Alarm" : "Alarms"}`,
+      sub: `${hc.report_days || 0}d history (${hc.report_first_date || "—"} → ${hc.report_last_date || "—"})`,
+      bg: "FFF8FAFC", fg: alarmCnt > 0 ? "FFB91C1C" : "FF0F172A",
+    },
+  ];
+
+  wsSum.getRow(4).height = 16;
+  wsSum.getRow(5).height = 28;
+  wsSum.getRow(6).height = 16;
+  for (const card of heroCards) {
+    for (const rIdx of [4, 5, 6]) {
+      if (card.c2 > card.c1) wsSum.mergeCells(rIdx, card.c1, rIdx, card.c2);
+      for (let col = card.c1; col <= card.c2; col++) {
+        const c = wsSum.getRow(rIdx).getCell(col);
+        c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: card.bg } };
+        c.border = {
+          top:    rIdx === 4 ? { style: "thin", color: { argb: "FFCBD5E1" } } : undefined,
+          bottom: rIdx === 6 ? { style: "thin", color: { argb: "FFCBD5E1" } } : undefined,
+          left:   col === card.c1 ? { style: "thin", color: { argb: "FFCBD5E1" } } : undefined,
+          right:  col === card.c2 ? { style: "thin", color: { argb: "FFCBD5E1" } } : undefined,
+        };
+      }
+    }
+    const cTop = wsSum.getRow(4).getCell(card.c1);
+    cTop.value = card.label;
+    cTop.font = { name: "Calibri", size: 8.5, bold: true, color: { argb: "FF64748B" } };
+    cTop.alignment = { vertical: "middle", horizontal: "center" };
+
+    const cMid = wsSum.getRow(5).getCell(card.c1);
+    cMid.value = typeof card.value === "number" ? card.value : _safeCell(card.value);
+    if (card.numFmt && typeof card.value === "number") cMid.numFmt = card.numFmt;
+    cMid.font = { name: "Calibri", size: card.big ? 20 : 13, bold: true, color: { argb: card.fg } };
+    cMid.alignment = { vertical: "middle", horizontal: "center" };
+
+    const cBot = wsSum.getRow(6).getCell(card.c1);
+    cBot.value = _safeCell(card.sub);
+    cBot.font = { name: "Calibri", size: 8.5, bold: Boolean(card.big), color: { argb: card.big ? card.fg : "FF64748B" } };
+    cBot.alignment = { vertical: "middle", horizontal: "center" };
+  }
+
+  let curRow = 7;
+
+  // Optional Incident / Out-of-Service Banner
+  if (isPassOos || isPassDecomm) {
+    const bannerTxt = isPassDecomm
+      ? `DECOMMISSIONED SINCE ${fp.decommissioned_since || "2026-08-07"} (${fp.decommissioned_reason || "Fire incident"}) — Electrically isolated and excluded from active fleet capacity & ongoing PMS.`
+      : `OUT OF SERVICE SINCE ${fp.out_of_service_since || "2026-08-07"} (${fp.out_of_service_reason || "Fire incident"}) — Not yet decommissioned. Last log: ${fp.out_of_service_last_log || "2026-08-07 12:10 PHT"}. Non-operating & isolated — recommended for full inverter unit replacement or formal decommissioning.`;
+    wsSum.mergeCells(curRow, 1, curRow, totalCols);
+    const bRow = wsSum.getRow(curRow);
+    const bCell = bRow.getCell(1);
+    bCell.value = _safeCell(bannerTxt);
+    bCell.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF991B1B" } };
+    bCell.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
+    for (let c = 1; c <= totalCols; c++) {
+      const ck = bRow.getCell(c);
+      ck.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEE2E2" } };
+      ck.border = {
+        top: { style: "thin", color: { argb: "FFFCA5A5" } },
+        bottom: { style: "thin", color: { argb: "FFFCA5A5" } },
+        left: c === 1 ? { style: "medium", color: { argb: "FFDC2626" } } : undefined,
+        right: c === totalCols ? { style: "thin", color: { argb: "FFFCA5A5" } } : undefined,
+      };
+    }
+    bRow.height = _calcRowHeightFromCells(
+      [{ text: bannerTxt, colW: sumColWidths.reduce((a, b) => a + b, 0), fontSize: 9.5, bold: true }],
+      { minHeight: 24, maxHeight: 64, lineHeight: 14.5, pad: 8 },
+    );
+    curRow++;
+  }
+
+  const _writeSectionHeader = (titleTxt, cStart = 1, cEnd = totalCols) => {
+    if (cEnd > cStart) wsSum.mergeCells(curRow, cStart, curRow, cEnd);
+    const r = wsSum.getRow(curRow);
+    r.height = 22;
+    for (let c = cStart; c <= cEnd; c++) {
+      const ck = r.getCell(c);
+      ck.fill = MATRIX_HDR_FILL;
+      ck.border = THIN_BORDER;
+    }
+    const cell = r.getCell(cStart);
+    cell.value = titleTxt;
+    cell.font = { name: "Calibri", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+    cell.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+    curRow++;
+  };
+
+  wsSum.getRow(curRow).height = 8;
+  curRow++;
+
+  // ── Section 1: Historical Health Trend Chart Band (Native Chart 1) ───────
+  const hasTrendChartData = trendRows.some((r) => r.health_pct != null);
+  let trendChartAnchor = null;
+  if (hasTrendChartData) {
+    _writeSectionHeader(`HISTORICAL HEALTH TREND (${winLabel.toUpperCase()})`);
+    const chartStartRow1Based = curRow;
+    const chartRowCount = 15;
+    for (let i = 0; i < chartRowCount; i++) {
+      wsSum.getRow(curRow).height = 18;
+      curRow++;
+    }
+    trendChartAnchor = {
+      fromCol: 0,
+      fromRow: chartStartRow1Based - 1, // 0-based for OOXML twoCellAnchor
+      toCol: totalCols,
+      toRow: curRow - 1,
+    };
+    wsSum.getRow(curRow).height = 8;
+    curRow++;
+  }
+
+  // ── Section 2: Hardware Subsystem Breakdown + Maintenance Context (Left A-D)
+  //              & Native Horizontal Subsystem Bar Chart (Right E-H) ────────
+  _writeSectionHeader("HARDWARE SUBSYSTEM BREAKDOWN & MAINTENANCE CONTEXT");
+
+  const subBlockTopRow1Based = curRow;
+
+  // Sub-table header (Cols A-D)
+  const subHdr = wsSum.getRow(curRow);
+  subHdr.height = 22;
+  const subHdrLabels = ["Subsystem", "Status", "Health %", "Risk"];
+  subHdrLabels.forEach((lbl, idx) => {
+    const c = subHdr.getCell(idx + 1);
+    c.value = lbl;
+    c.fill = RANK_ROW_FILL;
+    c.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF0F172A" } };
+    c.alignment = { vertical: "middle", horizontal: idx === 0 ? "left" : "center", indent: idx === 0 ? 1 : 0 };
+    c.border = THIN_BORDER;
+  });
+  curRow++;
+
+  const pillarStartRow1Based = curRow;
+  const barChartLabels = [];
+  const barChartValues = [];
+  const barChartColors = [];
+
+  pillars.forEach((p, idx) => {
+    const r = wsSum.getRow(curRow);
+    r.height = 23;
+    const pFill = idx % 2 === 1 ? ZEBRA_ROW_FILL : { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFFFF" } };
+    const pNum = (!isPassDecomm && p.health_pct != null && Number.isFinite(Number(p.health_pct)))
+      ? Math.round(Number(p.health_pct) * 10) / 10
+      : null;
+    const rNum = (!isPassDecomm && p.risk != null && Number.isFinite(Number(p.risk)))
+      ? Math.round(Number(p.risk) * 10) / 10
+      : null;
+    const tStyle = TABLE_TIER_STYLE[String(p.tier_label || p.tier || "offline").toLowerCase()]
+      || TABLE_TIER_STYLE[String(p.tier || "offline").toLowerCase()]
+      || TABLE_TIER_STYLE.offline;
+
+    const c0 = r.getCell(1);
+    c0.value = _safeCell(p.label || "");
+    c0.fill = pFill;
+    c0.font = { name: "Calibri", size: 10, bold: true, color: { argb: "FF0F172A" } };
+    c0.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+    c0.border = THIN_BORDER;
+
+    const c1 = r.getCell(2);
+    c1.value = _safeCell(isPassDecomm ? "Decomm." : (p.tier_label || "Offline"));
+    c1.fill = tStyle.fill;
+    c1.font = { ...tStyle.font, size: 9.5 };
+    c1.alignment = { vertical: "middle", horizontal: "center" };
+    c1.border = THIN_BORDER;
+
+    const c2 = r.getCell(3);
+    if (pNum != null) {
+      c2.value = pNum;
+      c2.numFmt = '0.0"%"';
+      const hcStyle = _healthCellStyleFor(p.tier, pNum);
+      c2.fill = hcStyle.fill;
+      c2.font = hcStyle.font;
+    } else {
+      c2.value = "—";
+      c2.fill = pFill;
+      c2.font = MUTED_DASH_FONT;
+    }
+    c2.alignment = { vertical: "middle", horizontal: "center" };
+    c2.border = THIN_BORDER;
+
+    const c3 = r.getCell(4);
+    if (rNum != null) {
+      c3.value = rNum;
+      c3.numFmt = "0.0";
+      c3.font = { name: "Calibri", size: 9.5, bold: rNum >= 25, color: { argb: rNum >= 50 ? "FFB91C1C" : (rNum >= 25 ? "FFC2410C" : "FF475569") } };
+    } else {
+      c3.value = "—";
+      c3.font = MUTED_DASH_FONT;
+    }
+    c3.fill = pFill;
+    c3.alignment = { vertical: "middle", horizontal: "center" };
+    c3.border = THIN_BORDER;
+
+    barChartLabels.push(String(p.label || ""));
+    barChartValues.push(pNum != null ? pNum : 0);
+    barChartColors.push(_pillarBarHexColor(p.tier, pNum));
+    curRow++;
+  });
+  const pillarEndRow1Based = curRow - 1;
+
+  // Compact spacer row on left before Maintenance / PMS / Power Block Context
+  wsSum.getRow(curRow).height = 7;
+  curRow++;
+
+  // Maintenance, PMS & Power Block Context block (Cols A-D, sits neatly beside the lower half of Chart 2!)
+  const newPbList = Array.isArray(hc.new_power_blocks) ? hc.new_power_blocks : [];
+  const newPbSummary = newPbList.length > 0
+    ? newPbList.map((pb) => {
+        const sfx = pb.verified_by_serial
+          ? `S/N ${pb.observed_serial || "newer"}`
+          : (pb.installed_date || `orig ${pb.original_serial || "—"}`);
+        return `N${pb.slave} (${sfx})`;
+      }).join(", ")
+    : "None logged";
+
+  const maintContextRows = [
+    ["Last PMS Completed", `${hc.last_pms_date || "—"} (${hc.pms_count || 0} logged)`],
+    ["Spare Parts Used", `${hc.spare_parts_count || 0} logged`],
+    ["New Power Blocks", newPbSummary],
+    ["Report History Used", `${hc.report_days || 0} days (${hc.report_first_date || "—"} → ${hc.report_last_date || "—"})`],
+    ["Critical Alarm Policy", "Solar-window hardware faults (>= 5s)"],
+  ];
+
+  // Header bar for Maintenance Context (Cols A-D)
+  wsSum.mergeCells(curRow, 1, curRow, 4);
+  const mcHdr = wsSum.getRow(curRow);
+  mcHdr.height = 20;
+  for (let c = 1; c <= 4; c++) {
+    mcHdr.getCell(c).fill = RANK_ROW_FILL;
+    mcHdr.getCell(c).border = THIN_BORDER;
+  }
+  const mcHdrCell = mcHdr.getCell(1);
+  mcHdrCell.value = "Maintenance, PMS & Power Block Context";
+  mcHdrCell.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF0F172A" } };
+  mcHdrCell.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+  curRow++;
+
+  maintContextRows.forEach(([k, v], idx) => {
+    wsSum.mergeCells(curRow, 2, curRow, 4);
+    const r = wsSum.getRow(curRow);
+    const fill = idx % 2 === 1 ? ZEBRA_ROW_FILL : { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFFFF" } };
+    const ck = r.getCell(1);
+    ck.value = k;
+    ck.fill = TOTAL_ROW_FILL;
+    ck.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF334155" } };
+    ck.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+    ck.border = THIN_BORDER;
+
+    const cv = r.getCell(2);
+    cv.value = _safeCell(v);
+    cv.font = {
+      name: "Calibri",
+      size: 9.5,
+      bold: k === "New Power Blocks" && newPbList.length > 0,
+      color: { argb: k === "New Power Blocks" && newPbList.length > 0 ? "FF15803D" : "FF1E293B" },
+    };
+    cv.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
+    for (let c = 2; c <= 4; c++) {
+      r.getCell(c).fill = fill;
+      r.getCell(c).border = THIN_BORDER;
+    }
+    r.height = _calcRowHeightFromCells(
+      [{ text: v, colW: sumColWidths[1] + sumColWidths[2] + sumColWidths[3], fontSize: 9.5 }],
+      { minHeight: 20, maxHeight: 44, lineHeight: 13.5, pad: 6 },
+    );
+    curRow++;
+  });
+
+  const hasSubBarChart = pillars.length > 0 && !isPassDecomm && pillars.some((p) => p.health_pct != null && Number.isFinite(Number(p.health_pct)));
+  const subBarChartAnchor = hasSubBarChart
+    ? {
+        fromCol: 4, // Col E (0-based)
+        fromRow: subBlockTopRow1Based - 1,
+        toCol: totalCols, // Col H right edge
+        toRow: curRow - 1,
+      }
+    : null;
+
+  wsSum.getRow(curRow).height = 8;
+  curRow++;
+
+  // ── Section 3: 4-Node Matrix (N1-N4) ─────────────────────────────────────
+  _writeSectionHeader("4-NODE MATRIX (N1–N4)");
+  const nmHdr = wsSum.getRow(curRow);
+  nmHdr.height = 22;
+  const nmCols = [
+    { lbl: "Node", align: "left" },
+    { lbl: "Status", align: "center" },
+    { lbl: "Health %", align: "center" },
+    { lbl: "TempCI °C", align: "center" },
+    { lbl: "Peer ΔT °C", align: "center" },
+    { lbl: "Derate (m)", align: "center" },
+    { lbl: "Iac / Vac %", align: "center" },
+    { lbl: "Top Finding", align: "left" },
+  ];
+  nmCols.forEach((col, idx) => {
+    const c = nmHdr.getCell(idx + 1);
+    c.value = col.lbl;
+    c.fill = RANK_ROW_FILL;
+    c.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF0F172A" } };
+    c.alignment = { vertical: "middle", horizontal: col.align, indent: col.align === "left" ? 1 : 0 };
+    c.border = THIN_BORDER;
+  });
+  curRow++;
+
+  (inv.nodes || []).forEach((st, idx) => {
+    const r = wsSum.getRow(curRow);
+    const fill = idx % 2 === 1 ? ZEBRA_ROW_FILL : { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFFFF" } };
+    const pb = st.power_block || null;
+    const nodeLbl = pb?.is_new_power_block ? `N${st.slave} [NEW PB]` : `N${st.slave}`;
+    const nodeStatus = (isPassDecomm || st.tier === "decommissioned")
       ? "Decommissioned"
-      : (st.configured ? (st.tier === "eol" ? "Urgent" : st.tier === "aging" ? "Degraded" : st.tier === "watch" ? "Watch" : st.tier === "healthy" ? "Healthy" : "Offline") : "Disabled"),
-    health_pct: st.health_pct,
+      : (isPassOos
+          ? "Out of Service"
+          : (st.configured
+              ? (st.tier === "eol" ? "Urgent" : st.tier === "aging" ? "Degraded" : st.tier === "watch" ? "Watch" : st.tier === "healthy" ? "Healthy" : "Offline")
+              : "Disabled"));
+    const tStyle = TABLE_TIER_STYLE[nodeStatus.toLowerCase()] || TABLE_TIER_STYLE.offline;
+    const f1 = (v, sfx = "") => (v != null && Number.isFinite(Number(v))) ? `${Number(v).toFixed(1)}${sfx}` : "—";
+    const imbalTxt = (st.iac_imbalance_pct != null || st.vac_imbalance_pct != null)
+      ? `${f1(st.iac_imbalance_pct, "%")} / ${f1(st.vac_imbalance_pct, "%")}`
+      : "—";
+    const issueTxt = (isPassDecomm || st.tier === "decommissioned")
+      ? `Decommissioned (${fp.decommissioned_reason || "Retired"})`
+      : (isPassOos
+          ? `Out of Service (${fp.out_of_service_reason || "Incident"} — Pending Replacement)`
+          : (!st.configured ? "Disabled / Empty Node" : (st.top_issue || "Healthy — no active hardware faults")));
+
+    for (let c = 1; c <= totalCols; c++) {
+      r.getCell(c).fill = fill;
+      r.getCell(c).border = SOFT_BORDER;
+    }
+
+    const cNode = r.getCell(1);
+    cNode.value = _safeCell(nodeLbl);
+    cNode.font = { name: "Calibri", size: 10, bold: true, color: { argb: pb?.is_new_power_block ? "FF15803D" : "FF0F172A" } };
+    cNode.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+
+    const cStat = r.getCell(2);
+    cStat.value = nodeStatus;
+    cStat.fill = tStyle.fill;
+    cStat.font = { ...tStyle.font, size: 9.5 };
+    cStat.alignment = { vertical: "middle", horizontal: "center" };
+
+    const cHlth = r.getCell(3);
+    if (!isPassDecomm && !isPassOos && st.configured && st.health_pct != null && Number.isFinite(Number(st.health_pct))) {
+      const hp = Math.round(Number(st.health_pct) * 10) / 10;
+      const hs = _healthCellStyleFor(st.tier, hp);
+      cHlth.value = hp;
+      cHlth.numFmt = '0.0"%"';
+      cHlth.fill = hs.fill;
+      cHlth.font = hs.font;
+    } else {
+      cHlth.value = "—";
+      cHlth.font = MUTED_DASH_FONT;
+    }
+    cHlth.alignment = { vertical: "middle", horizontal: "center" };
+
+    const cTemp = r.getCell(4);
+    cTemp.value = st.configured && st.temp_ci_c != null ? Math.round(Number(st.temp_ci_c) * 10) / 10 : "—";
+    if (typeof cTemp.value === "number") cTemp.numFmt = '0.0" °C"';
+    cTemp.font = typeof cTemp.value === "number" ? BODY_FONT : MUTED_DASH_FONT;
+    cTemp.alignment = { vertical: "middle", horizontal: "center" };
+
+    const cDt = r.getCell(5);
+    const hasDt = st.configured && st.peer_temp_delta_c != null && Number.isFinite(Number(st.peer_temp_delta_c));
+    cDt.value = hasDt ? Math.round(Number(st.peer_temp_delta_c) * 10) / 10 : "—";
+    if (hasDt) cDt.numFmt = '+0.0" °C";-0.0" °C";0.0" °C"';
+    cDt.font = hasDt ? BODY_FONT : MUTED_DASH_FONT;
+    cDt.alignment = { vertical: "middle", horizontal: "center" };
+
+    const cDer = r.getCell(6);
+    cDer.value = st.configured ? (st.thermal_derate_min ? `${st.thermal_derate_min}m` : "0") : "—";
+    cDer.font = st.configured && st.thermal_derate_min > 0
+      ? { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFC2410C" } }
+      : (st.configured ? BODY_FONT : MUTED_DASH_FONT);
+    cDer.alignment = { vertical: "middle", horizontal: "center" };
+
+    const cImb = r.getCell(7);
+    cImb.value = st.configured ? imbalTxt : "—";
+    cImb.font = st.configured && imbalTxt !== "—" ? BODY_FONT : MUTED_DASH_FONT;
+    cImb.alignment = { vertical: "middle", horizontal: "center" };
+
+    const cIss = r.getCell(8);
+    cIss.value = _safeCell(issueTxt);
+    cIss.font = { name: "Calibri", size: 9.5, color: { argb: st.configured ? "FF1E293B" : "FF64748B" } };
+    cIss.alignment = { vertical: "middle", horizontal: "left", wrapText: true };
+
+    r.height = _calcRowHeightFromCells(
+      [{ text: issueTxt, colW: sumColWidths[7], fontSize: 9.5 }],
+      { minHeight: 22, maxHeight: 72, lineHeight: 14, pad: 7 },
+    );
+    curRow++;
+  });
+
+  wsSum.getRow(curRow).height = 8;
+  curRow++;
+
+  // ── Section 4: Primary Degradation Findings ──────────────────────────────
+  const mergedDetailColW = sumColWidths.slice(1).reduce((a, b) => a + b, 0);
+  _writeSectionHeader("PRIMARY DEGRADATION FINDINGS");
+  const findings = Array.isArray(inv.top_findings) ? inv.top_findings : [];
+  if (findings.length === 0) {
+    wsSum.mergeCells(curRow, 1, curRow, totalCols);
+    const r = wsSum.getRow(curRow);
+    r.height = 22;
+    const c = r.getCell(1);
+    c.value = "No active degradation findings in this window.";
+    c.font = { name: "Calibri", size: 9.5, italic: true, color: { argb: "FF15803D" } };
+    c.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+    for (let col = 1; col <= totalCols; col++) {
+      r.getCell(col).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF0FDF4" } };
+      r.getCell(col).border = SOFT_BORDER;
+    }
+    curRow++;
+  } else {
+    findings.forEach((f, idx) => {
+      wsSum.mergeCells(curRow, 2, curRow, totalCols);
+      const r = wsSum.getRow(curRow);
+      const sev = String(f.severity || "info").toLowerCase();
+      const sevMap = {
+        eol:      { lbl: "URGENT",   bg: "FFFEE2E2", fg: "FFB91C1C" },
+        urgent:   { lbl: "URGENT",   bg: "FFFEE2E2", fg: "FFB91C1C" },
+        aging:    { lbl: "DEGRADED", bg: "FFFFEDD5", fg: "FFC2410C" },
+        degraded: { lbl: "DEGRADED", bg: "FFFFEDD5", fg: "FFC2410C" },
+        watch:    { lbl: "WATCH",    bg: "FFFEF9C3", fg: "FFA16207" },
+        info:     { lbl: "INFO",     bg: "FFF1F5F9", fg: "FF475569" },
+      };
+      const st = sevMap[sev] || sevMap.info;
+      const fill = idx % 2 === 1 ? ZEBRA_ROW_FILL : { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFFFF" } };
+      const cSev = r.getCell(1);
+      cSev.value = st.lbl;
+      cSev.fill = { type: "pattern", pattern: "solid", fgColor: { argb: st.bg } };
+      cSev.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: st.fg } };
+      cSev.alignment = { vertical: "middle", horizontal: "center" };
+      cSev.border = THIN_BORDER;
+
+      const cTxt = r.getCell(2);
+      cTxt.value = _safeCell(f.text || "");
+      cTxt.font = { name: "Calibri", size: 9.5, color: { argb: "FF1E293B" } };
+      cTxt.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
+      for (let col = 2; col <= totalCols; col++) {
+        r.getCell(col).fill = fill;
+        r.getCell(col).border = SOFT_BORDER;
+      }
+      r.height = _calcRowHeightFromCells(
+        [{ text: f.text || "", colW: mergedDetailColW, fontSize: 9.5 }],
+        { minHeight: 22, maxHeight: 72, lineHeight: 14, pad: 7 },
+      );
+      curRow++;
+    });
+  }
+
+  wsSum.getRow(curRow).height = 8;
+  curRow++;
+
+  // ── Section 5: Future-Proofing Actions & Suggested Spares ────────────────
+  _writeSectionHeader("FUTURE-PROOFING ACTIONS & SUGGESTED SPARES");
+  const actions = Array.isArray(inv.recommended_actions) ? inv.recommended_actions : [];
+  if (actions.length === 0) {
+    wsSum.mergeCells(curRow, 1, curRow, totalCols);
+    const r = wsSum.getRow(curRow);
+    r.height = 22;
+    const c = r.getCell(1);
+    c.value = "Continue standard preventive maintenance schedule.";
+    c.font = { name: "Calibri", size: 9.5, italic: true, color: { argb: "FF475569" } };
+    c.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+    for (let col = 1; col <= totalCols; col++) {
+      r.getCell(col).fill = NOTE_ROW_FILL;
+      r.getCell(col).border = SOFT_BORDER;
+    }
+    curRow++;
+  } else {
+    actions.forEach((a, idx) => {
+      wsSum.mergeCells(curRow, 2, curRow, totalCols);
+      const r = wsSum.getRow(curRow);
+      const sev = String(a.severity || "watch").toLowerCase();
+      const actSevMap = {
+        eol:      { lbl: "URGENT",   bg: "FFFEE2E2", fg: "FFB91C1C" },
+        urgent:   { lbl: "URGENT",   bg: "FFFEE2E2", fg: "FFB91C1C" },
+        aging:    { lbl: "DEGRADED", bg: "FFFFEDD5", fg: "FFC2410C" },
+        degraded: { lbl: "DEGRADED", bg: "FFFFEDD5", fg: "FFC2410C" },
+        watch:    { lbl: "WATCH",    bg: "FFFEF9C3", fg: "FFA16207" },
+        info:     { lbl: "INFO",     bg: "FFF1F5F9", fg: "FF475569" },
+      };
+      const ast = actSevMap[sev] || actSevMap.watch;
+      const fill = idx % 2 === 1 ? ZEBRA_ROW_FILL : { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFFFF" } };
+      const cSev = r.getCell(1);
+      cSev.value = ast.lbl;
+      cSev.fill = { type: "pattern", pattern: "solid", fgColor: { argb: ast.bg } };
+      cSev.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: ast.fg } };
+      cSev.alignment = { vertical: "middle", horizontal: "center" };
+      cSev.border = THIN_BORDER;
+
+      const cTxt = r.getCell(2);
+      cTxt.value = _safeCell(a.action || "");
+      cTxt.font = { name: "Calibri", size: 9.5, color: { argb: "FF1E293B" } };
+      cTxt.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
+      for (let col = 2; col <= totalCols; col++) {
+        r.getCell(col).fill = fill;
+        r.getCell(col).border = SOFT_BORDER;
+      }
+      r.height = _calcRowHeightFromCells(
+        [{ text: a.action || "", colW: mergedDetailColW, fontSize: 9.5 }],
+        { minHeight: 22, maxHeight: 72, lineHeight: 14, pad: 7 },
+      );
+      curRow++;
+    });
+  }
+
+  const sparesList = Array.isArray(fp.spares_suggested) ? fp.spares_suggested : [];
+  if (sparesList.length > 0) {
+    wsSum.mergeCells(curRow, 2, curRow, totalCols);
+    const r = wsSum.getRow(curRow);
+    const spTxt = sparesList.join(" · ");
+    const cLbl = r.getCell(1);
+    cLbl.value = "Suggested Spares";
+    cLbl.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEFF6FF" } };
+    cLbl.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF1D4ED8" } };
+    cLbl.alignment = { vertical: "middle", horizontal: "center" };
+    cLbl.border = THIN_BORDER;
+
+    const cVal = r.getCell(2);
+    cVal.value = _safeCell(spTxt);
+    cVal.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF1E3A5F" } };
+    cVal.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
+    for (let col = 2; col <= totalCols; col++) {
+      r.getCell(col).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8FAFC" } };
+      r.getCell(col).border = THIN_BORDER;
+    }
+    r.height = _calcRowHeightFromCells(
+      [{ text: spTxt, colW: mergedDetailColW, fontSize: 9.5, bold: true }],
+      { minHeight: 22, maxHeight: 56, lineHeight: 14, pad: 7 },
+    );
+    curRow++;
+  }
+
+  wsSum.getRow(curRow).height = 8;
+  curRow++;
+
+  // ── Section 6: External DC Field & Diagnostics (Not Scored · 0% Weight) ──
+  _writeSectionHeader("EXTERNAL DC FIELD & DIAGNOSTICS (NOT SCORED · 0% WEIGHT)");
+  const extPairs = [
+    [
+      "DC Ground Impedance (14d Min)",
+      inv.external_diagnostics?.dc_field?.zmin_kohm != null ? `${inv.external_diagnostics.dc_field.zmin_kohm} kΩ` : "—",
+      "Array Peer Yield (14d)",
+      inv.external_diagnostics?.dc_field?.worst_peer_yield_pct != null ? `${inv.external_diagnostics.dc_field.worst_peer_yield_pct}%` : "—",
+    ],
+    [
+      "Firmware",
+      (hc.firmware_versions || []).join(", ") || "Not scanned",
+      "Data Availability (14d / Window)",
+      `${inv.external_diagnostics?.control_comms?.availability_14d_pct ?? "—"}% / ${hc.availability_window_pct ?? "—"}%`,
+    ],
+  ];
+  extPairs.forEach(([k1, v1, k2, v2]) => {
+    wsSum.mergeCells(curRow, 2, curRow, 4);
+    wsSum.mergeCells(curRow, 5, curRow, 6);
+    wsSum.mergeCells(curRow, 7, curRow, 8);
+    const r = wsSum.getRow(curRow);
+    r.height = 21;
+    const setKv = (colStart, colEnd, txt, isKey) => {
+      for (let c = colStart; c <= colEnd; c++) {
+        r.getCell(c).fill = isKey ? TOTAL_ROW_FILL : { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFFFF" } };
+        r.getCell(c).border = THIN_BORDER;
+      }
+      const cell = r.getCell(colStart);
+      cell.value = _safeCell(txt);
+      cell.font = isKey ? { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF334155" } } : BODY_FONT;
+      cell.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
+    };
+    setKv(1, 1, k1, true);
+    setKv(2, 4, v1, false);
+    setKv(5, 6, k2, true);
+    setKv(7, 8, v2, false);
+    r.height = _calcRowHeightFromCells(
+      [
+        { text: k1, colW: sumColWidths[0], fontSize: 9.5, bold: true },
+        { text: v1, colW: sumColWidths[1] + sumColWidths[2] + sumColWidths[3], fontSize: 10 },
+        { text: k2, colW: sumColWidths[4] + sumColWidths[5], fontSize: 9.5, bold: true },
+        { text: v2, colW: sumColWidths[6] + sumColWidths[7], fontSize: 10 },
+      ],
+      { minHeight: 22, maxHeight: 54, lineHeight: 14, pad: 7 },
+    );
+    curRow++;
+  });
+
+  const extNotes = [
+    ...(inv.external_diagnostics?.dc_field?.notes || []),
+    ...(inv.external_diagnostics?.control_comms?.notes || []),
+  ];
+  if (extNotes.length > 0) {
+    wsSum.mergeCells(curRow, 1, curRow, totalCols);
+    const r = wsSum.getRow(curRow);
+    const noteStr = extNotes.map((n) => `• ${n.text}`).join("\n");
+    const c = r.getCell(1);
+    c.value = _safeCell(noteStr);
+    c.font = { name: "Calibri", size: 9, color: { argb: "FF475569" } };
+    c.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
+    for (let col = 1; col <= totalCols; col++) {
+      r.getCell(col).fill = NOTE_ROW_FILL;
+      r.getCell(col).border = SOFT_BORDER;
+    }
+    r.height = _calcRowHeightFromCells(
+      [{ text: noteStr, colW: sumColWidths.reduce((a, b) => a + b, 0), fontSize: 9 }],
+      { minHeight: 20, maxHeight: 96, lineHeight: 13.5, pad: 7 },
+    );
+    curRow++;
+  }
+
+  _applyPrintSetup(wsSum);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Sheet 2: Trend History (Chronological Ascending — Live Data for Chart 1)
+  // ═══════════════════════════════════════════════════════════════════════════
+  _addCleanTableSheet(wb, {
+    name: "Trend History",
+    title: `${plantName} — ${invTag} HISTORICAL HEALTH TREND DATA`,
+    subtitle: "Chronological ascending snapshots · Live data source feeding the Historical Health Trend chart on Summary",
+    tabColor: "FF2563EB",
+    tierColKey: "status",
+    columns: [
+      { key: "date", label: "Date", width: 14, align: "center" },
+      { key: "health_pct", label: "Health %", width: 12, numFmt: "0.0" },
+      { key: "igbt_risk", label: "IGBT Risk", width: 12, numFmt: "0.0" },
+      { key: "ac_risk", label: "AC/K1 Risk", width: 12, numFmt: "0.0" },
+      { key: "cooling_risk", label: "Cooling Risk", width: 13.5, numFmt: "0.0" },
+      { key: "capacity_risk", label: "Capacity Risk", width: 14, numFmt: "0.0" },
+      { key: "active_stages", label: "Active Nodes", width: 13.5, numFmt: "#,##0" },
+      { key: "status", label: "Status", width: 16, align: "center" },
+    ],
+    rows: trendRows,
+  });
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Sheet 3: Nodes (N1-N4)
+  // ═══════════════════════════════════════════════════════════════════════════
+  const stageRows = (inv.nodes || []).map((st) => ({
+    stage: st.power_block?.is_new_power_block ? `N${st.slave} [NEW PB]` : `N${st.slave}`,
+    status: (isPassDecomm || st.tier === "decommissioned")
+      ? "Decommissioned"
+      : (isPassOos
+          ? "Out of Service"
+          : (st.configured ? (st.tier === "eol" ? "Urgent" : st.tier === "aging" ? "Degraded" : st.tier === "watch" ? "Watch" : st.tier === "healthy" ? "Healthy" : "Offline") : "Disabled")),
+    health_pct: isPassDecomm || isPassOos ? null : st.health_pct,
     temp_ci: st.temp_ci_c,
     peer_dt: st.peer_temp_delta_c,
     iac_imbal: st.iac_imbalance_pct,
@@ -1945,7 +3044,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     tabColor: "FF16A34A",
     tierColKey: "status",
     columns: [
-      { key: "stage", label: "Node", width: 9.5, align: "center" },
+      { key: "stage", label: "Node", width: 15, align: "center" },
       { key: "status", label: "Status", width: 16, align: "center" },
       { key: "health_pct", label: "Health %", width: 12, numFmt: "0.0" },
       { key: "temp_ci", label: "TempCI °C", width: 13.5, numFmt: "0.0" },
@@ -1958,7 +3057,9 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     rows: stageRows,
   });
 
-  // Sheet 3: Critical Alarms (newest first)
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Sheet 4: Critical Alarms (newest first)
+  // ═══════════════════════════════════════════════════════════════════════════
   const alRows = (passportData?.recent_critical_alarms || []).map((a) => ({
     ts: _fmtManilaTs(a.ts),
     stage: `N${a.unit}`,
@@ -1984,7 +3085,9 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     rows: alRows,
   });
 
-  // Sheet 4: PMS & Spare Parts (newest first)
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Sheet 5: PMS & Spare Parts (newest first)
+  // ═══════════════════════════════════════════════════════════════════════════
   const passMaintRows = (passportData?.maintenance_log || []).map((m) => ({
     date: _fmtManilaDate(m.performed_at_ms),
     type: _maintTypeLabel(m.record_type),
@@ -2015,8 +3118,49 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     rows: passMaintRows,
   });
 
-  const arrBuf = await wb.xlsx.writeBuffer();
-  return Buffer.from(arrBuf);
+  // ── Serialize ExcelJS workbook & inject native editable OOXML charts ─────
+  const rawBuf = Buffer.from(await wb.xlsx.writeBuffer());
+  const chartEntries = [];
+
+  if (trendChartAnchor && trendRows.length > 0) {
+    // _addCleanTableSheet writes header at Row 4 and data starting at Row 5
+    const trendStartRow = 5;
+    const trendEndRow = 4 + trendRows.length;
+    chartEntries.push({
+      name: `${invTag} Historical Health Trend`,
+      ...trendChartAnchor,
+      chartXml: _buildTrendLineChartXml({
+        title: `${invTag} — Historical Health Trend (${winLabel})`,
+        sheetName: "Trend History",
+        startRow: trendStartRow,
+        endRow: trendEndRow,
+        labels: trendRows.map((r) => r.date),
+        seriesList: [
+          { name: "Health %",     col: "B", color: "16A34A", widthEmu: 28575, dash: null,   values: trendRows.map((r) => r.health_pct) },
+          { name: "IGBT Risk",    col: "C", color: "EF4444", widthEmu: 19050, dash: "dash", values: trendRows.map((r) => r.igbt_risk) },
+          { name: "Cooling Risk", col: "E", color: "F59E0B", widthEmu: 19050, dash: "dash", values: trendRows.map((r) => r.cooling_risk) },
+        ],
+      }),
+    });
+  }
+
+  if (subBarChartAnchor && barChartLabels.length > 0) {
+    chartEntries.push({
+      name: `${invTag} Hardware Subsystem Health`,
+      ...subBarChartAnchor,
+      chartXml: _buildSubsystemBarChartXml({
+        title: "Hardware Subsystem Health (%)",
+        sheetName: "Summary",
+        startRow: pillarStartRow1Based,
+        endRow: pillarEndRow1Based,
+        labels: barChartLabels,
+        values: barChartValues,
+        colors: barChartColors,
+      }),
+    });
+  }
+
+  return _injectNativeChartsIntoXlsx(rawBuf, chartEntries);
 }
 
 /**

@@ -608,13 +608,45 @@ async function run() {
       }
       assert.strictEqual(inv4UiDt, 15, "Fleet Overview INV 04 Downtime must coincide with Downtime sheet");
 
-      // 2. Single-inverter tidy 4-sheet Passport XLSX (also verifies formula neutralization)
+      // 2. Single-inverter visual 5-sheet Passport XLSX with native Excel charts + formula neutralization
+      const JSZip = require("jszip");
       const passBuf = await xlsx.buildSingleInverterPassportXlsx(passport);
       assert.strictEqual(passBuf.slice(0, 2).toString("ascii"), "PK");
       const wbPass = new ExcelJS.Workbook();
       await wbPass.xlsx.load(passBuf);
-      assert.strictEqual(wbPass.worksheets.length, 4, "Passport XLSX must have 4 worksheets");
-      assert.deepStrictEqual(wbPass.worksheets.map((w) => w.name), ["Summary", "Nodes (N1-N4)", "Critical Alarms", "PMS & Spare Parts"]);
+      assert.strictEqual(wbPass.worksheets.length, 5, "Passport XLSX must have 5 worksheets");
+      assert.deepStrictEqual(
+        wbPass.worksheets.map((w) => w.name),
+        ["Summary", "Trend History", "Nodes (N1-N4)", "Critical Alarms", "PMS & Spare Parts"],
+      );
+      const passSumWs = wbPass.getWorksheet("Summary");
+      assert.ok(String(passSumWs.getCell(1, 1).value).includes("HEALTH PASSPORT"), "Summary banner must show HEALTH PASSPORT");
+      assert.strictEqual(passSumWs.getCell(4, 1).value, "OVERALL HEALTH");
+      assert.strictEqual(passSumWs.getCell(4, 3).value, "RISK SCORE");
+      assert.strictEqual(passSumWs.getCell(4, 4).value, "ACTIVE NODES");
+      const passTrendWs = wbPass.getWorksheet("Trend History");
+      assert.ok(passTrendWs.rowCount >= 5, "Trend History sheet must contain header + at least 1 data row");
+      assert.strictEqual(passTrendWs.getCell(4, 1).value, "Date");
+      assert.strictEqual(passTrendWs.getCell(4, 2).value, "Health %");
+
+      // Verify native OOXML charts (Chart 1 = Historical Health Trend line chart, Chart 2 = Hardware Subsystem bar chart)
+      const passZip = await JSZip.loadAsync(passBuf);
+      assert.ok(passZip.file("xl/charts/chart1.xml"), "Passport XLSX must embed native Chart 1 (Trend Line Chart)");
+      assert.ok(passZip.file("xl/charts/chart2.xml"), "Passport XLSX must embed native Chart 2 (Subsystem Bar Chart)");
+      assert.ok(passZip.file("xl/drawings/drawing1.xml"), "Passport XLSX must include drawing1.xml");
+      assert.ok(passZip.file("xl/drawings/_rels/drawing1.xml.rels"), "Passport XLSX must include drawing1.xml.rels");
+      assert.ok(passZip.file("xl/worksheets/_rels/sheet1.xml.rels"), "Passport XLSX must attach drawing to sheet1.xml.rels");
+      const chart1Xml = await passZip.file("xl/charts/chart1.xml").async("string");
+      const chart2Xml = await passZip.file("xl/charts/chart2.xml").async("string");
+      const drawing1Xml = await passZip.file("xl/drawings/drawing1.xml").async("string");
+      const sheet1Xml = await passZip.file("xl/worksheets/sheet1.xml").async("string");
+      const ctXml = await passZip.file("[Content_Types].xml").async("string");
+      assert.ok(chart1Xml.includes("<c:lineChart>") && chart1Xml.includes("'Trend History'!$A$5:"), "Chart 1 must be a live LineChart linked to Trend History");
+      assert.ok(chart2Xml.includes('<c:barDir val="bar"/>') && chart2Xml.includes("'Summary'!$C$"), "Chart 2 must be a horizontal BarChart linked to Summary pillars");
+      assert.ok(!drawing1Xml.includes(">-"), "Drawing anchor offsets must be non-negative for strict Excel compliance");
+      assert.ok(sheet1Xml.includes("<drawing r:id="), "sheet1.xml must reference the embedded drawing");
+      assert.ok(ctXml.includes("/xl/charts/chart1.xml") && ctXml.includes("/xl/charts/chart2.xml") && ctXml.includes("/xl/drawings/drawing1.xml"), "Content_Types must declare drawing & chart parts");
+
       let foundNeutralized = false;
       wbPass.getWorksheet("PMS & Spare Parts").eachRow((row) => {
         row.eachCell((cell) => {

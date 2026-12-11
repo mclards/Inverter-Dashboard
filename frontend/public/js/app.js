@@ -30165,8 +30165,15 @@ async function renderInverterHealthPassport(invNum) {
       ? inv.top_findings.map((f) => `<div class="inv-hl-finding-line sev-${f.severity}" style="padding:3px 0;"><span class="f-dot"></span><span>${escapeHtmlForPe(f.text)}</span></div>`).join("")
       : `<div class="igbt-detail-empty">No active degradation findings in this window.</div>`;
 
+    const _sevLabel = (s) => {
+      const k = String(s || "watch").toLowerCase();
+      if (k === "eol" || k === "urgent") return "URGENT";
+      if (k === "aging" || k === "degraded") return "DEGRADED";
+      if (k === "watch") return "WATCH";
+      return k.toUpperCase();
+    };
     const actionsListHtml = (inv.recommended_actions || []).length > 0
-      ? `<ul class="pe-linked-list">${inv.recommended_actions.map((a) => `<li><b>[${escapeHtmlForPe(a.severity.toUpperCase())}]</b> ${escapeHtmlForPe(a.action)}</li>`).join("")}</ul>`
+      ? `<ul class="pe-linked-list">${inv.recommended_actions.map((a) => `<li><b>[${escapeHtmlForPe(_sevLabel(a.severity))}]</b> ${escapeHtmlForPe(a.action)}</li>`).join("")}</ul>`
       : `<div class="igbt-detail-empty">Continue standard preventive maintenance schedule.</div>`;
 
     const sparesHtml = (inv.future_proofing?.spares_suggested || []).length > 0
@@ -30260,6 +30267,9 @@ async function renderInverterHealthPassport(invNum) {
           <div class="ihp-header-actions">
             <button id="btnExportInvPassportXlsx" class="btn btn-accent btn-xs" type="button">
               <span class="mdi mdi-file-excel-outline"></span><span>Export Passport (.xlsx)</span>
+            </button>
+            <button id="btnPrintInvPassport" class="btn btn-outline btn-xs" type="button" title="Open visual Passport with live graph for Print / Save as PDF">
+              <span class="mdi mdi-printer-outline"></span><span>Print / PDF</span>
             </button>
           </div>
         </div>
@@ -30458,6 +30468,13 @@ async function renderInverterHealthPassport(invNum) {
         });
       }
 
+      const printBtn = $("btnPrintInvPassport");
+      if (printBtn) {
+        printBtn.addEventListener("click", () => {
+          printInverterHealthPassport(data);
+        });
+      }
+
       let passportMaintMode = "cms";
       const modeBar = $("ihpMaintModeBar");
       if (modeBar) {
@@ -30617,6 +30634,401 @@ function renderInverterPassportChart(historyRows) {
       },
     },
   });
+}
+
+function printInverterHealthPassport(data) {
+  if (!data || !data.inverter) return;
+  const inv = data.inverter;
+  const invNum = String(inv.inverter).padStart(2, "0");
+  const fp = inv.future_proofing || {};
+  const hc = inv.historical_context || {};
+  const isPassDecomm = inv.tier === "decommissioned" || Boolean(fp.is_decommissioned);
+  const isPassOos = Boolean(fp.is_out_of_service);
+  const esc = escapeHtmlForPe;
+
+  // Capture the exact live Chart.js canvas as a high-DPI PNG snapshot
+  let chartImgDataUrl = "";
+  try {
+    const canvas = document.getElementById("invPassportHistoryChart");
+    if (canvas && canvas.width > 0 && canvas.height > 0) {
+      chartImgDataUrl = canvas.toDataURL("image/png", 1.0);
+    }
+  } catch (_) {}
+
+  const tierColor = (tier) => {
+    const t = String(tier || "").toLowerCase();
+    if (t === "healthy") return "#22c55e";
+    if (t === "watch") return "#eab308";
+    if (t === "aging" || t === "degraded") return "#f97316";
+    if (t === "eol" || t === "urgent" || t === "out of service") return "#ef4444";
+    return "#94a3b8";
+  };
+  const sevLbl = (s) => {
+    const k = String(s || "watch").toLowerCase();
+    if (k === "eol" || k === "urgent") return "URGENT";
+    if (k === "aging" || k === "degraded") return "DEGRADED";
+    if (k === "watch") return "WATCH";
+    return k.toUpperCase();
+  };
+  const fmtManila = (ms) => {
+    if (!Number.isFinite(Number(ms))) return "—";
+    const d = new Date(Number(ms) + 8 * 3600 * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} PHT`;
+  };
+  const fmtDate = (ms) => {
+    if (!Number.isFinite(Number(ms))) return "—";
+    const d = new Date(Number(ms) + 8 * 3600 * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
+  };
+
+  const scoreText = isPassDecomm ? "DECOMM" : (isPassOos ? "OFF" : (inv.health_pct != null ? `${Number(inv.health_pct).toFixed(1)}%` : "—"));
+  const badgeColor = tierColor(isPassOos ? "out of service" : inv.tier);
+  const metaLine = isPassDecomm
+    ? `Status: <b>Permanently Retired</b> · Retired Capacity: <b>${esc(fp.decommissioned_capacity_kw || 997.6)} kW max (4 nodes)</b> · Since: <b>${esc(fp.decommissioned_since || "2026-08-07")}</b>`
+    : `Risk Score: <b>${esc(inv.risk_score ?? "—")}</b> · Active Nodes: <b>${esc(fp.configured_stages ?? 0)}/4</b> · Lost Capacity: <b>${esc(fp.lost_capacity_kw ?? 0)} kW max</b>`;
+
+  const incidentHtml = isPassDecomm
+    ? `<div class="alert-box"><b>Decommissioned since ${esc(fp.decommissioned_since || "2026-08-07")}</b> — ${esc(fp.decommissioned_reason || "Fire incident")}. Electrically isolated and excluded from active fleet capacity &amp; ongoing PMS.</div>`
+    : (isPassOos
+        ? `<div class="alert-box"><b>Out of Service since ${esc(fp.out_of_service_since || "2026-08-07")} (${esc(fp.out_of_service_reason || "Fire incident")}) — Not Yet Decommissioned.</b> Last log: ${esc(fp.out_of_service_last_log || "2026-08-07 12:10 PHT")}. Non-operating &amp; isolated — recommended for <b>full inverter unit replacement</b> or formal decommissioning.</div>`
+        : "");
+
+  const pillarsRowsHtml = Object.values(inv.pillars || {}).map((p) => {
+    const pct = p.health_pct != null && Number.isFinite(Number(p.health_pct)) ? Math.max(0, Math.min(100, Number(p.health_pct))) : 0;
+    const col = tierColor(p.tier);
+    return `
+      <div class="bar-row">
+        <div class="bar-top">
+          <span class="bar-lbl">${esc(p.label)}</span>
+          <span class="bar-val"><b>${p.health_pct != null ? Number(p.health_pct).toFixed(1) + "%" : "—"}</b> <span class="muted">(risk ${esc(p.risk ?? "—")})</span></span>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${col}"></div></div>
+      </div>`;
+  }).join("");
+
+  const f1 = (v, sfx = "") => (v != null && Number.isFinite(Number(v))) ? `${Number(v).toFixed(1)}${sfx}` : "—";
+  const nodeRowsHtml = (inv.nodes || []).map((st) => {
+    if (isPassDecomm || st.tier === "decommissioned") {
+      return `<tr class="dim"><td><b>N${st.slave}</b></td><td colspan="7" style="text-align:center">Decommissioned (${esc(fp.decommissioned_reason || "Retired")})</td></tr>`;
+    }
+    if (isPassOos) {
+      return `<tr class="dim"><td><b>N${st.slave}</b></td><td colspan="7" style="text-align:center">Out of Service (${esc(fp.out_of_service_reason || "Incident")} — Pending Replacement)</td></tr>`;
+    }
+    if (!st.configured) {
+      return `<tr class="dim"><td><b>N${st.slave}</b></td><td colspan="7" style="text-align:center">Disabled / Empty Node</td></tr>`;
+    }
+    const dtStr = st.peer_temp_delta_c != null ? `${st.peer_temp_delta_c >= 0 ? "+" : ""}${Number(st.peer_temp_delta_c).toFixed(1)}°` : "—";
+    const pbTag = st.power_block?.is_new_power_block ? ` <span class="pb-tag">NEW PB</span>` : "";
+    return `
+      <tr>
+        <td><b>N${st.slave}</b>${pbTag}</td>
+        <td style="color:${tierColor(st.tier)};font-weight:700">${f1(st.health_pct, "%")}</td>
+        <td>${f1(st.temp_ci_c, "°")}</td>
+        <td>${dtStr}</td>
+        <td>${st.thermal_derate_min ? st.thermal_derate_min + "m" : "0"}</td>
+        <td>${f1(st.iac_imbalance_pct, "%")}</td>
+        <td>${f1(st.vac_imbalance_pct, "%")}</td>
+        <td class="col-left">${esc(st.top_issue || "Healthy — no active hardware faults")}</td>
+      </tr>`;
+  }).join("");
+
+  const findingsHtml = (inv.top_findings || []).length > 0
+    ? (inv.top_findings || []).map((f) => `<div class="finding-item"><span class="dot" style="background:${tierColor(f.severity)}"></span><span>${esc(f.text)}</span></div>`).join("")
+    : `<div class="muted">No active degradation findings in this window.</div>`;
+
+  const actionsHtml = (inv.recommended_actions || []).length > 0
+    ? `<ul class="act-list">${inv.recommended_actions.map((a) => `<li><b style="color:${tierColor(a.severity)}">[${esc(sevLbl(a.severity))}]</b> ${esc(a.action)}</li>`).join("")}</ul>`
+    : `<div class="muted">Continue standard preventive maintenance schedule.</div>`;
+
+  const sparesLine = (fp.spares_suggested || []).length > 0
+    ? `<div class="spares-line"><b>Suggested Spares:</b> ${esc(fp.spares_suggested.join(" · "))}</div>`
+    : "";
+
+  const newPbList = Array.isArray(hc.new_power_blocks) ? hc.new_power_blocks : [];
+  const newPbTxt = newPbList.length > 0
+    ? newPbList.map((pb) => `N${pb.slave} (${pb.verified_by_serial ? `S/N ${pb.observed_serial || "newer"}` : (pb.installed_date || `orig ${pb.original_serial || "—"}`)})`).join(", ")
+    : "None logged";
+
+  const extNotes = [
+    ...(inv.external_diagnostics?.dc_field?.notes || []),
+    ...(inv.external_diagnostics?.control_comms?.notes || []),
+  ];
+  const extNotesHtml = extNotes.length
+    ? `<div class="ext-notes">${extNotes.map((n) => `<div>• ${esc(n.text)}</div>`).join("")}</div>`
+    : "";
+
+  const alarms = (data.recent_critical_alarms || []).slice(0, 12);
+  const alarmsSectionHtml = alarms.length > 0
+    ? `<table class="data-tbl"><thead><tr><th>Date / Time</th><th>Node</th><th>Code</th><th class="col-left">Critical Alarm</th><th>Duration</th></tr></thead><tbody>${alarms.map((a) => `
+        <tr>
+          <td>${esc(fmtManila(a.ts).replace(" PHT", ""))}</td>
+          <td><b>N${a.unit}</b></td>
+          <td><code>${esc(a.alarm_hex)}</code></td>
+          <td class="col-left">${esc((a.critical_labels || []).join(" + "))}</td>
+          <td>${a.live ? '<b style="color:#ef4444">LIVE</b>' : `${a.duration_s ?? 0}s`}</td>
+        </tr>`).join("")}</tbody></table>`
+    : `<div class="muted">No critical hardware-fault alarms in this window.</div>`;
+
+  const maintLogs = (data.maintenance_log || []).slice(0, 14);
+  const maintSectionHtml = maintLogs.length > 0
+    ? `<table class="data-tbl"><thead><tr><th>Date</th><th>Type</th><th>Node</th><th class="col-left">Action / Replacement</th><th class="col-left">Notes</th></tr></thead><tbody>${maintLogs.map((m) => {
+        const rt = m.record_type || "maintenance";
+        const tag = rt === "spare_part" ? "CMS·SPARE" : (rt === "pms" ? "PMS" : "CMS");
+        return `
+          <tr>
+            <td>${esc(fmtDate(m.performed_at_ms))}</td>
+            <td><span class="mtag mtag-${rt}">${tag}</span></td>
+            <td>${m.slave ? `N${m.slave}` : "All"}</td>
+            <td class="col-left"><b>${esc(m.action_type)}</b>${m.part_code ? ` <span class="muted">(${esc(m.part_code)})</span>` : ""}</td>
+            <td class="col-left muted">${esc((m.notes || "").slice(0, 140))}</td>
+          </tr>`;
+      }).join("")}</tbody></table>`
+    : `<div class="muted">No PMS or CMS records logged yet.</div>`;
+
+  const docHtml = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Inverter ${invNum} · Health Passport — ADSI Solar Plant</title>
+<style>
+  @page { size: A4 portrait; margin: 10mm; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+  :root {
+    --bg: #110b10;
+    --card: #1a1117;
+    --card-border: #33232e;
+    --text: #f3f4f6;
+    --text2: #cbd5e1;
+    --muted: #94a3b8;
+    --accent: #f43f5e;
+    --track: #2b1d26;
+    --tbl-head: #241720;
+    --tbl-line: #2e1f29;
+  }
+  body.theme-light {
+    --bg: #ffffff;
+    --card: #f8fafc;
+    --card-border: #cbd5e1;
+    --text: #0f172a;
+    --text2: #334155;
+    --muted: #64748b;
+    --accent: #be123c;
+    --track: #e2e8f0;
+    --tbl-head: #e2e8f0;
+    --tbl-line: #e2e8f0;
+  }
+  body {
+    margin: 0; padding: 18px 20px;
+    font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: var(--bg); color: var(--text);
+    font-size: 11.5px; line-height: 1.4;
+  }
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin: 0 auto 14px; max-width: 920px;
+    padding: 9px 14px; border-radius: 10px;
+    background: #1e293b; color: #f8fafc; border: 1px solid #334155;
+  }
+  .toolbar-actions { display: flex; gap: 8px; }
+  .tb-btn {
+    border: 1px solid #475569; background: #0f172a; color: #f8fafc;
+    padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .tb-btn.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+  .sheet { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 11px; }
+  .top-bar {
+    display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px;
+    border-bottom: 1px solid var(--card-border); padding-bottom: 7px;
+  }
+  .top-title { font-size: 16px; font-weight: 700; letter-spacing: 0.2px; }
+  .top-meta { font-size: 10.5px; color: var(--muted); }
+  .card {
+    background: var(--card); border: 1px solid var(--card-border);
+    border-radius: 10px; padding: 12px 14px; page-break-inside: avoid; break-inside: avoid;
+  }
+  .sec-title {
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase;
+    color: var(--accent); margin-bottom: 9px;
+  }
+  .hero-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .hero-score { font-size: 32px; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  .tier-pill {
+    display: inline-block; padding: 3px 11px; border-radius: 999px;
+    font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
+    border: 1.5px solid currentColor;
+  }
+  .hero-meta { margin-top: 6px; font-size: 11.5px; color: var(--text2); }
+  .alert-box {
+    margin-top: 9px; padding: 8px 10px; border-radius: 7px;
+    background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45);
+    color: #fca5a5; font-size: 11px;
+  }
+  body.theme-light .alert-box { background: #fee2e2; border-color: #f87171; color: #991b1b; }
+  .chart-frame {
+    background: #140d12; border: 1px solid #2e1f29; border-radius: 8px;
+    padding: 8px 10px; text-align: center;
+  }
+  .chart-frame img { width: 100%; height: auto; max-height: 205px; object-fit: contain; display: block; margin: 0 auto; }
+  .bar-row { margin-bottom: 9px; }
+  .bar-row:last-child { margin-bottom: 0; }
+  .bar-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; font-size: 11.5px; }
+  .bar-lbl { font-weight: 600; }
+  .bar-track { height: 7px; background: var(--track); border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 999px; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
+  .kv-row { display: flex; justify-content: space-between; gap: 10px; padding: 3.5px 0; border-bottom: 1px solid var(--tbl-line); font-size: 11px; }
+  .kv-row:last-child { border-bottom: none; }
+  .kv-k { color: var(--muted); }
+  .kv-v { font-weight: 600; text-align: right; }
+  .data-tbl { width: 100%; border-collapse: collapse; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .data-tbl th, .data-tbl td { padding: 5px 6px; border-bottom: 1px solid var(--tbl-line); text-align: right; }
+  .data-tbl th { background: var(--tbl-head); color: var(--text2); font-weight: 700; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.3px; }
+  .data-tbl th:first-child, .data-tbl td:first-child, .data-tbl .col-left { text-align: left; }
+  .data-tbl tr.dim { opacity: 0.58; }
+  .pb-tag { display: inline-block; padding: 1px 5px; border-radius: 4px; font-size: 9px; font-weight: 700; background: rgba(16,185,129,0.2); color: #34d399; border: 1px solid rgba(16,185,129,0.4); }
+  body.theme-light .pb-tag { background: #dcfce7; color: #15803d; border-color: #86efac; }
+  .finding-item { display: flex; align-items: flex-start; gap: 7px; padding: 3px 0; font-size: 11px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 4px; flex: 0 0 8px; }
+  .act-list { margin: 0; padding-left: 16px; font-size: 11px; }
+  .act-list li { margin-bottom: 4px; }
+  .spares-line { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--card-border); font-size: 11px; color: var(--text2); }
+  .ext-notes { margin-top: 6px; font-size: 10.5px; color: var(--muted); }
+  .muted { color: var(--muted); }
+  .mtag { display: inline-block; padding: 1px 5px; border-radius: 4px; font-size: 9px; font-weight: 700; }
+  .mtag-pms { background: rgba(13,148,136,0.25); color: #2dd4bf; }
+  .mtag-spare_part { background: rgba(245,158,11,0.22); color: #fbbf24; }
+  .mtag-maintenance { background: rgba(59,130,246,0.22); color: #60a5fa; }
+  body.theme-light .mtag-pms { background: #ccfbf1; color: #0f766e; }
+  body.theme-light .mtag-spare_part { background: #fef3c7; color: #b45309; }
+  body.theme-light .mtag-maintenance { background: #dbeafe; color: #1d4ed8; }
+  @media print {
+    body { padding: 0; }
+    .no-print { display: none !important; }
+    .sheet { max-width: none; }
+  }
+</style>
+</head>
+<body>
+  <div class="toolbar no-print">
+    <div><b>Inverter ${invNum} · Health Passport</b> — Visual Export Preview</div>
+    <div class="toolbar-actions">
+      <button type="button" class="tb-btn" id="btnToggleTheme">Switch to Light Print</button>
+      <button type="button" class="tb-btn primary" id="btnDoPrint">Print / Save as PDF</button>
+      <button type="button" class="tb-btn" id="btnCloseWin">Close</button>
+    </div>
+  </div>
+  <div class="sheet">
+    <div class="top-bar">
+      <div class="top-title">Inverter ${invNum} · Health Passport</div>
+      <div class="top-meta">IP: ${esc(inv.ip || "—")} · Window: ${esc(data.window_label || "All History")} · Generated: ${esc(fmtManila(data.generated_at_ms || Date.now()))}</div>
+    </div>
+
+    <div class="card">
+      <div class="hero-row">
+        <div class="hero-score">${esc(scoreText)}</div>
+        <span class="tier-pill" style="color:${badgeColor};background:${badgeColor}20">${esc(inv.tier_label || inv.tier || "Offline")}</span>
+      </div>
+      <div class="hero-meta">${metaLine}</div>
+      ${incidentHtml}
+    </div>
+
+    <div class="card">
+      <div class="sec-title">Historical Health Trend (${esc(data.window_label || "All History")})</div>
+      ${chartImgDataUrl
+        ? `<div class="chart-frame"><img src="${chartImgDataUrl}" alt="Historical Health Trend Graph" /></div>`
+        : `<div class="muted">No historical snapshots available for graph rendering.</div>`}
+    </div>
+
+    <div class="card">
+      <div class="sec-title">Hardware Subsystem Breakdown</div>
+      ${pillarsRowsHtml}
+    </div>
+
+    <div class="card">
+      <div class="sec-title">4-Node Matrix (N1–N4)</div>
+      <table class="data-tbl">
+        <thead><tr><th>Node</th><th>Hlth</th><th>Temp</th><th>ΔT</th><th>Derate</th><th>Iac%</th><th>Vac%</th><th class="col-left">Top Finding</th></tr></thead>
+        <tbody>${nodeRowsHtml}</tbody>
+      </table>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="sec-title">Primary Degradation Findings</div>
+        ${findingsHtml}
+      </div>
+      <div class="card">
+        <div class="sec-title">Future-Proofing Actions &amp; Spares</div>
+        ${actionsHtml}
+        ${sparesLine}
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="sec-title">Maintenance, PMS &amp; Power Block Context</div>
+        <div class="kv-row"><span class="kv-k">Last PMS</span><span class="kv-v">${esc(hc.last_pms_date || "—")} (${hc.pms_count || 0} logged)</span></div>
+        <div class="kv-row"><span class="kv-k">Spare Parts Used</span><span class="kv-v">${hc.spare_parts_count || 0} logged</span></div>
+        <div class="kv-row"><span class="kv-k">New Power Blocks</span><span class="kv-v">${esc(newPbTxt)}</span></div>
+        <div class="kv-row"><span class="kv-k">Report History Used</span><span class="kv-v">${hc.report_days || 0}d (${esc(hc.report_first_date || "—")} → ${esc(hc.report_last_date || "—")})</span></div>
+        <div class="kv-row"><span class="kv-k">Critical Alarm Policy</span><span class="kv-v">Solar-window hardware faults (≥5s)</span></div>
+      </div>
+      <div class="card">
+        <div class="sec-title">External DC Field &amp; Diagnostics (Not Scored · 0%)</div>
+        <div class="kv-row"><span class="kv-k">DC Ground Impedance (14d Min)</span><span class="kv-v">${inv.external_diagnostics?.dc_field?.zmin_kohm != null ? esc(inv.external_diagnostics.dc_field.zmin_kohm) + " kΩ" : "—"}</span></div>
+        <div class="kv-row"><span class="kv-k">Array Peer Yield (14d)</span><span class="kv-v">${inv.external_diagnostics?.dc_field?.worst_peer_yield_pct != null ? esc(inv.external_diagnostics.dc_field.worst_peer_yield_pct) + "%" : "—"}</span></div>
+        <div class="kv-row"><span class="kv-k">Firmware</span><span class="kv-v">${esc((hc.firmware_versions || []).join(", ") || "Not scanned")}</span></div>
+        <div class="kv-row"><span class="kv-k">Data Availability (14d / Window)</span><span class="kv-v">${esc(inv.external_diagnostics?.control_comms?.availability_14d_pct ?? "—")}% / ${esc(hc.availability_window_pct ?? "—")}%</span></div>
+        ${extNotesHtml}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sec-title">Critical Alarms (${inv.critical_alarms?.total_episodes || 0} episodes)</div>
+      ${alarmsSectionHtml}
+    </div>
+
+    <div class="card">
+      <div class="sec-title">Recent PMS &amp; CMS Log (${(data.maintenance_log || []).length} total)</div>
+      ${maintSectionHtml}
+    </div>
+  </div>
+</body>
+</html>`;
+
+  const win = window.open("", "_blank", "width=980,height=1120");
+  if (win) {
+    win.document.open();
+    win.document.write(docHtml);
+    win.document.close();
+    const doPrintBtn = win.document.getElementById("btnDoPrint");
+    const closeBtn = win.document.getElementById("btnCloseWin");
+    const themeBtn = win.document.getElementById("btnToggleTheme");
+    if (doPrintBtn) doPrintBtn.addEventListener("click", () => win.print());
+    if (closeBtn) closeBtn.addEventListener("click", () => win.close());
+    if (themeBtn) {
+      themeBtn.addEventListener("click", () => {
+        const light = win.document.body.classList.toggle("theme-light");
+        themeBtn.textContent = light ? "Switch to Dashboard Dark" : "Switch to Light Print";
+      });
+    }
+    win.focus();
+    return;
+  }
+  // Popup-blocker fallback: hidden iframe print
+  const iframe = document.createElement("iframe");
+  iframe.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+  document.body.appendChild(iframe);
+  const idoc = iframe.contentDocument || iframe.contentWindow.document;
+  idoc.open();
+  idoc.write(docHtml);
+  idoc.close();
+  setTimeout(() => {
+    try { iframe.contentWindow.focus(); iframe.contentWindow.print(); } catch (_) {}
+    setTimeout(() => { try { iframe.remove(); } catch (_) {} }, 1500);
+  }, 250);
 }
 
 // ─── Fleet PMS & CMS Separate Workbenches ───────────────────────────────────

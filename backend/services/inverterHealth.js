@@ -1164,6 +1164,8 @@ function computeInverterHealth(inputs = {}) {
     const recK1Al    = computeFaultRecencyFactor(alarms.by_bit[11]?.last_ts, now);
     const recChatter = computeFaultRecencyFactor(n.chatter_last_ts ?? alarms.by_bit[11]?.last_ts, now);
     const recBit8    = computeFaultRecencyFactor(alarms.by_bit[8]?.last_ts, now);
+    const recBit10   = computeFaultRecencyFactor(alarms.by_bit[10]?.last_ts, now);
+    const recBit14   = computeFaultRecencyFactor(alarms.by_bit[14]?.last_ts, now);
     const recVar     = computeFaultRecencyFactor(stopLastTs.varistors, now);
 
     const isOnline = Boolean(peer.is_online_now ?? n.is_online_now);
@@ -1183,6 +1185,7 @@ function computeInverterHealth(inputs = {}) {
         invCriticalAlarmBreakdown[a.bit] = {
           bit: a.bit, hex: a.hex, label: a.label, severity: a.severity,
           pillars: a.pillars, episodes: 0, live_active: false, nodes: [],
+          last_ts: null,
           action: a.action, spare: a.spare,
         };
       }
@@ -1190,6 +1193,7 @@ function computeInverterHealth(inputs = {}) {
       dst.episodes += a.episodes;
       if (a.live_active) dst.live_active = true;
       if (!dst.nodes.includes(slave)) dst.nodes.push(slave);
+      dst.last_ts = _maxTs(dst.last_ts, a.last_ts);
     }
 
     // ── Pillar 1: Power Stages / IGBT (node-level) ──
@@ -1263,12 +1267,39 @@ function computeInverterHealth(inputs = {}) {
         "IGBT Module",
       ));
     }
-    if (extraOvercurrentStops > 0 && Number(stops.iac_rms || 0) > 0) {
+    if (bit4 > 0 || Number(stops.iac_rms || 0) > 0) {
+      const rmsCnt = Math.max(bit4, Number(stops.iac_rms || 0));
       findings.push(_finding(
-        _decaySeverity("watch", recIacRms.band), "igbt", slave,
-        _formatRecencyText(`N${slave} RMS Overcurrent Trip (×${stops.iac_rms})`, recIacRms),
-        "Verify AC phase balance and inspect DC bus stability.",
+        _decaySeverity(rmsCnt >= 3 ? "degraded" : "watch", recIacRms.band), "igbt", slave,
+        _formatRecencyText(`N${slave} RMS Overcurrent (0x0010 ×${rmsCnt})`, recIacRms),
+        "Verify AC phase balance, current transducers, and DC bus stability.",
         "IGBT Module / Current Sensor",
+      ));
+    }
+    if (bit2 > 0) {
+      findings.push(_finding(
+        _decaySeverity(bit2 >= 3 ? "degraded" : "watch", recBit2.band), "igbt", slave,
+        _formatRecencyText(`N${slave} Current Control Fault (0x0004 ×${bit2})`, recBit2),
+        "Inspect current-control loop, internal J4/J5/J21 connectors, and output inductors.",
+        "Measuring Board / Electronic Block",
+      ));
+    }
+    const bit10 = alarms.by_bit[10]?.episodes || 0;
+    if (bit10 > 0) {
+      findings.push(_finding(
+        _decaySeverity(bit10 >= 2 ? "degraded" : "watch", recBit10.band), "igbt", slave,
+        _formatRecencyText(`N${slave} Internal Power Supply / Driver Fault (0x0400 ×${bit10})`, recBit10),
+        "Inspect internal +15 V / 24 V auxiliary power supplies and IGBT gate-driver rail.",
+        "Auxiliary Power Supply / Driver Board",
+      ));
+    }
+    const bit14 = alarms.by_bit[14]?.episodes || 0;
+    if (bit14 > 0) {
+      findings.push(_finding(
+        _decaySeverity(bit14 >= 2 ? "degraded" : "watch", recBit14.band), "igbt", slave,
+        _formatRecencyText(`N${slave} Internal Hardware / Bus Fault (0x4000 ×${bit14})`, recBit14),
+        "Inspect power stage busbars, internal wiring harness, and control boards.",
+        "Electronic Block / Power Block",
       ));
     }
 
@@ -1358,6 +1389,13 @@ function computeInverterHealth(inputs = {}) {
         _decaySeverity(k1c >= 3 ? "degraded" : "watch", recK1Stop.band), "ac_switchgear", slave,
         _formatRecencyText(`N${slave} AC Contactor (K1) Trip (×${k1c})`, recK1Stop),
         "Inspect K1 main contacts, auxiliary feedback contact, and Q4 breaker mechanism.",
+        "AC Contactor (K1)",
+      ));
+    } else if (rawK1Alarms > 0 && rawChatter === 0) {
+      findings.push(_finding(
+        _decaySeverity(rawK1Alarms >= 3 ? "degraded" : "watch", recK1Al.band), "ac_switchgear", slave,
+        _formatRecencyText(`N${slave} AC Contactor (K1) Fault (0x0800 ×${rawK1Alarms})`, recK1Al),
+        "Inspect K1 main contacts, auxiliary feedback contact, and coil +15 V supply.",
         "AC Contactor (K1)",
       ));
     }
@@ -1452,6 +1490,15 @@ function computeInverterHealth(inputs = {}) {
         `N${slave} Thermal Power Derating (${derateMin} min in last 14d)`,
         "Clean cabinet air filters and verify cooling fan airflow.",
         "Cabinet Air Filter / Cooling Fan",
+      ));
+    }
+    if (bit5 > 0 || thermalStops > 0) {
+      const otCnt = Math.max(bit5, thermalStops);
+      findings.push(_finding(
+        _decaySeverity(otCnt >= 5 ? "degraded" : "watch", recThermal.band), "cooling", slave,
+        _formatRecencyText(`N${slave} Overtemperature >80 °C (0x0020 ×${otCnt})`, recThermal),
+        "Clean cabinet filters & heatsinks, verify cooling fan RPM, and inspect thermal airflow.",
+        "Cooling Fan / Air Filter",
       ));
     }
     if (peer.open_ntc_fault) {
@@ -1871,10 +1918,20 @@ function computeInverterHealth(inputs = {}) {
       total_episodes: totalCriticalAlarms,
       live_mask: liveCriticalMask,
       live_labels: [...liveCriticalLabels],
-      breakdown: Object.values(invCriticalAlarmBreakdown).sort((a, b) => b.episodes - a.episodes),
+      breakdown: Object.values(invCriticalAlarmBreakdown)
+        .map((item) => {
+          const rec = computeFaultRecencyFactor(item.last_ts, now);
+          return {
+            ...item,
+            nodes: [...item.nodes].sort((a, b) => a - b),
+            days_since: rec.days_since,
+            recency_band: item.live_active ? "active" : rec.band,
+          };
+        })
+        .sort((a, b) => b.episodes - a.episodes),
       excluded_non_critical_bits: [...NON_CRITICAL_ALARM_BITS, ...EXTERNAL_DIAGNOSTIC_ALARM_BITS].sort((a, b) => a - b),
     },
-    top_findings: findings.slice(0, 8),
+    top_findings: findings.slice(0, 10),
     recommended_actions: recommendedActions.slice(0, 8),
     future_proofing: {
       is_out_of_service: isOutOfService,

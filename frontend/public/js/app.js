@@ -30050,7 +30050,13 @@ function renderInverterHealthGrid(data) {
     const stagesCount = isDecomm ? "DECOMM" : `${inv.future_proofing?.configured_stages ?? 0}/4`;
 
     const critCount = inv.critical_alarms?.total_episodes || 0;
-    const primaryFinding = inv.top_findings?.[0]?.text || "Healthy — no active hardware faults";
+    const alarmBd = Array.isArray(inv.critical_alarms?.breakdown) ? inv.critical_alarms.breakdown : [];
+    const alarmSummaryShort = (!isDecomm && !isOos && critCount > 0 && alarmBd.length > 0)
+      ? `HW Alarms (${critCount}): ${alarmBd.slice(0, 3).map((b) => `${b.label} ×${b.episodes}${Array.isArray(b.nodes) && b.nodes.length ? ` (${b.nodes.map((n) => `N${n}`).join(",")})` : ""}`).join("; ")}${alarmBd.length > 3 ? ` +${alarmBd.length - 3} more` : ""}`
+      : "";
+    const primaryBase = inv.top_findings?.[0]?.text || "Healthy — no active hardware faults";
+    const primaryFinding = alarmSummaryShort ? `${primaryBase} · ${alarmSummaryShort}` : primaryBase;
+    const primaryTooltip = alarmSummaryShort ? `${primaryBase}\n${alarmSummaryShort}` : primaryBase;
     const primarySev = inv.top_findings?.[0]?.severity || "ok";
 
     tr.innerHTML = `
@@ -30078,8 +30084,8 @@ function renderInverterHealthGrid(data) {
       ${pillarCell(inv, "igbt")}
       ${pillarCell(inv, "ac_switchgear")}
       ${pillarCell(inv, "cooling")}
-      <td class="col-num ${critCount > 0 ? "p-alarms" : "p-muted"}">${critCount}</td>
-      <td class="col-issue sev-${primarySev}" title="${escapeHtmlForPe(primaryFinding)}">${escapeHtmlForPe(primaryFinding)}</td>
+      <td class="col-num ${critCount > 0 ? "p-alarms" : "p-muted"}" title="${escapeHtmlForPe(alarmSummaryShort || "No solar-window hardware alarms")}">${critCount}</td>
+      <td class="col-issue sev-${primarySev}" title="${escapeHtmlForPe(primaryTooltip)}">${escapeHtmlForPe(primaryFinding)}</td>
     `;
 
     tr.addEventListener("click", () => {

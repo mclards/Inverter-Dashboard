@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "4j"; // v4j: AAV2013IQE01 manual alignment (0800H Branch Fault, 7FFFH Fatal Error, 1000H subtraction)
+const HEALTH_MODEL_VERSION = "4k"; // v4k: Updated 4-pillar weights (30% Capacity, 28% IGBTs, 22% AC Contactors, 20% Cooling) + executive report alignment
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000; // inverter_5min_param updates every 5 min
 const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;     // 2-min TTL for live fleet assessments
 

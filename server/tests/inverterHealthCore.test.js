@@ -704,5 +704,28 @@ test("Manual AAV2013IQE01 alignment: stripManualStopMask, 0800H Branch Fault (ig
   assert.ok(invRes.top_findings.some((f) => /Fatal Error.*0x7FFF/i.test(f.text)));
 });
 
+test("4-pillar hardware weights sum to 1.00 (30% Capacity, 28% IGBTs, 22% AC Contactors, 20% Cooling) with aligned labels", () => {
+  const pw = ih.PILLAR_WEIGHTS;
+  assert.strictEqual(pw.capacity_redundancy, 0.30);
+  assert.strictEqual(pw.igbt, 0.28);
+  assert.strictEqual(pw.ac_switchgear, 0.22);
+  assert.strictEqual(pw.cooling, 0.20);
+  assert.strictEqual(pw.dc_insulation, 0.00);
+  assert.strictEqual(pw.control_comms, 0.00);
+  const sum = Math.round((pw.capacity_redundancy + pw.igbt + pw.ac_switchgear + pw.cooling) * 1000) / 1000;
+  assert.strictEqual(sum, 1.0);
+
+  const now = Date.UTC(2026, 6, 15, 4, 0, 0);
+  const invRes = ih.computeInverterHealth({
+    inverter: 1, ip: "192.168.1.101", configured_slaves: [1, 2, 3, 4],
+    nodes: [1, 2, 3, 4].map((s) => makeHealthyNode(s, now)),
+    now,
+  });
+  assert.strictEqual(invRes.pillars.capacity_redundancy.label, "Inverter Capacity");
+  assert.strictEqual(invRes.pillars.igbt.label, "Power Module IGBTs");
+  assert.strictEqual(invRes.pillars.ac_switchgear.label, "AC Contactors (K1)");
+  assert.strictEqual(invRes.pillars.cooling.label, "Cooling & Thermal");
+});
+
 console.log(`\n[inverterHealthCore.test.js] ${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);

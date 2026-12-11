@@ -16159,11 +16159,10 @@ app.get("/api/inverter-health/fleet.xlsx", async (req, res) => {
     const buf = await inverterHealthXlsx.buildFleetInverterHealthXlsx(fleetData, {
       plantName: getSetting("plantName", "ADSI Solar Plant"),
     });
-    const dateStr = new Date().toISOString().split("T")[0];
-    const winTag = fleetData.all_history ? "all-history" : `${fleetData.rolling_window_days}d`;
+    const fileName = inverterHealthXlsx.formatExecutiveReportFilename(fleetData.generated_at_ms);
     res.set({
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "Content-Disposition": `attachment; filename="adsi-inverter-health-fleet-${winTag}-${dateStr}.xlsx"`,
+      "Content-Disposition": `attachment; filename="${fileName}"`,
     });
     res.send(buf);
   } catch (err) {

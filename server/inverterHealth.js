@@ -279,10 +279,10 @@ const HARDWARE_PILLAR_KEYS = Object.freeze([
 ]);
 
 const PILLAR_WEIGHTS = Object.freeze({
-  capacity_redundancy: 0.34,
-  igbt:                0.33,
-  ac_switchgear:       0.23,
-  cooling:             0.10,
+  capacity_redundancy: 0.30,
+  igbt:                0.28,
+  ac_switchgear:       0.22,
+  cooling:             0.20,
   dc_insulation:       0.00,
   control_comms:       0.00,
 });
@@ -1926,11 +1926,11 @@ function computeInverterHealth(inputs = {}) {
       prev_health_pct_7d: prevRisk7d != null ? _round1(100 - prevRisk7d) : null,
     },
     pillars: {
-      igbt: mkPillar("igbt", "Power Nodes (IGBT)", isOutOfService ? null : igbtPillarRisk, {
+      igbt: mkPillar("igbt", "Power Module IGBTs", isOutOfService ? null : igbtPillarRisk, {
         worst_node_risk: igbtNodeRisks.length ? _round1(Math.max(...igbtNodeRisks)) : null,
         max_imbalance_pct: _round2(Math.max(0, ...stageSummaries.map((s) => s.iac_imbalance_pct || 0))) || null,
       }),
-      ac_switchgear: mkPillar("ac_switchgear", "AC Switchgear (K1/Q4)", isOutOfService ? null : acPillarRisk, {
+      ac_switchgear: mkPillar("ac_switchgear", "AC Contactors (K1)", isOutOfService ? null : acPillarRisk, {
         worst_node_risk: acNodeRisks.length ? _round1(Math.max(...acNodeRisks)) : null,
         max_vac_spread_pct: _round2(Math.max(0, ...stageSummaries.map((s) => s.vac_imbalance_pct || 0))) || null,
       }),
@@ -1940,7 +1940,7 @@ function computeInverterHealth(inputs = {}) {
         hot_cabinet_nodes: hotCabinetNodes,
         hot_heatsink_nodes: hotHeatsinkNodes,
       }),
-      capacity_redundancy: mkPillar("capacity_redundancy", "Capacity & Redundancy", capacityPillarRisk, {
+      capacity_redundancy: mkPillar("capacity_redundancy", "Inverter Capacity", capacityPillarRisk, {
         configured_stages: configuredCount,
         total_bays: totalBaysForAsset,
         online_stages: onlineStageCount,

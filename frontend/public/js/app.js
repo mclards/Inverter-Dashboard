@@ -29699,12 +29699,14 @@ function attachInverterHealthControls() {
       const tab = getActivePeTab();
       const winParam = getInverterHealthWindowParam();
       const winTag = winParam === "all" ? "all-history" : `${winParam}d`;
-      const todayIso = new Date().toISOString().split("T")[0];
+      const nowDt = new Date();
+      const todayIso = nowDt.toISOString().split("T")[0];
+      const mmddyyyy = `${String(nowDt.getMonth() + 1).padStart(2, "0")}-${String(nowDt.getDate()).padStart(2, "0")}${nowDt.getFullYear()}`;
       if (tab === "inverter" || tab === "pms" || tab === "cms") {
         triggerHealthXlsxDownload(
           xlsxBtn,
           `/api/inverter-health/fleet.xlsx?days=${encodeURIComponent(winParam)}`,
-          `adsi-inverter-health-fleet-${winTag}-${todayIso}.xlsx`,
+          `${mmddyyyy} Executive Inverter Health Report.xlsx`,
         );
       } else if (tab === "contactor") {
         triggerHealthXlsxDownload(
@@ -34211,7 +34213,13 @@ function attachExportListeners() {
         fallback = `adsi-contactor-fleet-${winTag}-${today()}.${fmt}`;
       } else {
         url = `/api/inverter-health/fleet.${fmt}?days=${encodeURIComponent(w)}`;
-        fallback = `adsi-inverter-health-fleet-${winTag}-${today()}.${fmt}`;
+        if (fmt === "xlsx") {
+          const d = new Date();
+          const mmddyyyy = `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}${d.getFullYear()}`;
+          fallback = `${mmddyyyy} Executive Inverter Health Report.xlsx`;
+        } else {
+          fallback = `adsi-inverter-health-fleet-${winTag}-${today()}.${fmt}`;
+        }
       }
 
       triggerHealthXlsxDownload(invExportBtn, url, fallback, $("expIgbtFleetResult"), invCancelBtn);

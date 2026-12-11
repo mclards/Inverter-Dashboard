@@ -1054,7 +1054,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       inv.recommended_actions?.[0]?.action ||
       (isDecomm
         ? "Decommissioned — electrically isolated; no restoration or PMS required."
-        : (isOff ? "Inspect offline inverter / restore spare Power Blocks" : "Continue routine quarterly PMS"));
+        : (isOff ? "Inspect offline inverter / restore spare Power Blocks." : "Continue routine quarterly PMS."));
     const recLines = [recBase];
     if (!isOff && !isDecomm) {
       const secondRec = (inv.recommended_actions || [])
@@ -1064,8 +1064,9 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         recLines.push(secondRec.action);
       } else if (hwCnt > 0 && Array.isArray(inv.critical_alarms?.breakdown) && inv.critical_alarms.breakdown.length > 0) {
         const topAl = inv.critical_alarms.breakdown[0];
-        if (topAl?.action && !recBase.toLowerCase().includes(String(topAl.label || "").toLowerCase().slice(0, 12))) {
-          recLines.push(`Alarm check (${topAl.label}): ${topAl.action}`);
+        const cleanLbl = String(topAl?.label || "").replace(/[()]/g, "").trim();
+        if (topAl?.action && !recBase.toLowerCase().includes(cleanLbl.toLowerCase().slice(0, 12))) {
+          recLines.push(`Alarm check (${cleanLbl}): ${topAl.action}`);
         }
       }
     }

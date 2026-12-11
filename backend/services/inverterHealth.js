@@ -113,7 +113,7 @@ const HEALTH_ALARM_CATALOG = Object.freeze([
     label: "Current Control Fault",
     pillars: Object.freeze(["igbt"]),
     weightPerEpisode: 18, singleFloor: 20, recurringFloor: 45,
-    action: "Inspect current-control loop, internal J4/J5/J21 connectors, and output inductors.",
+    action: "Check Power Block control wiring, loose internal connectors, and AC current sensors.",
     spare: "Measuring Board / Electronic Block",
   }),
   Object.freeze({
@@ -121,23 +121,23 @@ const HEALTH_ALARM_CATALOG = Object.freeze([
     label: "RMS Overcurrent",
     pillars: Object.freeze(["igbt"]),
     weightPerEpisode: 22, singleFloor: 25, recurringFloor: 55,
-    action: "Inspect IGBT bridge loading, AC current sensors, and check co-occurrence with DC fault (0x0210 precursor).",
-    spare: "IGBT module / Current transducer",
+    action: "Check AC output phases for high or uneven current, verify current sensors, and inspect Power Block connections.",
+    spare: "IGBT Module / Current Sensor",
   }),
   Object.freeze({
     bit: 5, mask: 0x0020, hex: "0020", severity: "fault",
     label: "Overtemperature (>80 °C)",
     pillars: Object.freeze(["cooling", "igbt"]),
     weightPerEpisode: 25, singleFloor: 28, recurringFloor: 60,
-    action: "Clean cabinet filters & heatsinks, verify cooling fan RPM, and inspect IGBT thermal paste / airflow.",
-    spare: "Cooling fan / Air filter / TIM",
+    action: "Clean cabinet air filters and heatsinks, check cooling fan operation, and verify airflow.",
+    spare: "Cooling Fan / Air Filter",
   }),
   Object.freeze({
     bit: 7, mask: 0x0080, hex: "0080", severity: "fault",
     label: "Instantaneous Overcurrent",
     pillars: Object.freeze(["igbt"]),
     weightPerEpisode: 35, singleFloor: 35, recurringFloor: 70,
-    action: "High-stress peak current trip — inspect IGBT gate drive, output inductors, and AC bus insulation immediately.",
+    action: "Check Power Block IGBT module, AC output cables, and busbar insulation for short-circuit or wear.",
     spare: "IGBT Power Block",
   }),
   Object.freeze({
@@ -145,16 +145,16 @@ const HEALTH_ALARM_CATALOG = Object.freeze([
     label: "AC Protection Fault",
     pillars: Object.freeze(["ac_switchgear"]),
     weightPerEpisode: 35, singleFloor: 35, recurringFloor: 65,
-    action: "Inspect AC surge arresters (RVAC), phase fuses (FAC), and Q2/Q4/Qac breakers.",
-    spare: "AC Surge Arrester (RVAC) / Phase Fuses / Q4 Breaker",
+    action: "Check AC surge arresters, phase fuses, and AC breakers (Q2/Q4) for trips or damage.",
+    spare: "AC Surge Arrester / Phase Fuses / AC Breaker",
   }),
   Object.freeze({
     bit: 11, mask: 0x0800, hex: "0800", severity: "critical",
     label: "Contactor Fault (K1)",
     pillars: Object.freeze(["ac_switchgear"]),
     weightPerEpisode: 25, singleFloor: 28, recurringFloor: 58,
-    action: "Inspect AC contactor K1 contacts for pitting/welding, auxiliary feedback contact, and coil supply.",
-    spare: "AC Contactor K1",
+    action: "Check AC Contactor (K1) main contacts for burning or wear, auxiliary switch, and control coil power.",
+    spare: "AC Contactor (K1)",
   }),
 ]);
 
@@ -1227,7 +1227,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         imbalPct >= 10 ? "degraded" : "watch", "igbt", slave,
         `N${slave} Phase-Current Imbalance ${imbalPct.toFixed(1)}% (7d median)`,
-        "Inspect IGBT phase legs, AC current sensors, and K1 contact resistance.",
+        "Check AC phase currents for imbalance, verify current sensors, and check AC Contactor (K1) contacts.",
         "IGBT Module / Current Sensor",
       ));
     }
@@ -1240,7 +1240,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity("urgent", recFatal.band), "igbt", slave,
         _formatRecencyText(`N${slave} Fatal Hardware Trip (×${fatalStops})`, recFatal),
-        "Inspect Power Block electronics immediately before re-energizing.",
+        "Inspect Power Block hardware thoroughly before turning the unit back on.",
         "Power Block / IGBT Module",
       ));
     }
@@ -1254,7 +1254,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity(cnt >= 2 ? "degraded" : "watch", recIacInst.band), "igbt", slave,
         _formatRecencyText(`N${slave} Instantaneous Overcurrent (0x0080 ×${cnt})`, recIacInst),
-        "Inspect IGBT gate drive, output inductors, and AC bus insulation.",
+        "Check Power Block IGBT module, AC output cables, and busbar insulation for short-circuit or wear.",
         "Power Block (IGBT)",
       ));
     }
@@ -1263,7 +1263,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity(fc >= 3 ? "urgent" : fc >= 2 ? "degraded" : "watch", recFrama.band), "igbt", slave,
         _formatRecencyText(`N${slave} IGBT Branch Fault / FRAMA (×${fc})`, recFrama),
-        "Inspect IGBT branch driver, freewheel diodes, and AC Contactor (K1).",
+        "Inspect Power Block IGBT module, driver board, and AC Contactor (K1) for fault damage.",
         "IGBT Module",
       ));
     }
@@ -1272,7 +1272,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity(rmsCnt >= 3 ? "degraded" : "watch", recIacRms.band), "igbt", slave,
         _formatRecencyText(`N${slave} RMS Overcurrent (0x0010 ×${rmsCnt})`, recIacRms),
-        "Verify AC phase balance, current transducers, and DC bus stability.",
+        "Check AC output phases for high or uneven current, verify current sensors, and inspect Power Block connections.",
         "IGBT Module / Current Sensor",
       ));
     }
@@ -1280,7 +1280,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity(bit2 >= 3 ? "degraded" : "watch", recBit2.band), "igbt", slave,
         _formatRecencyText(`N${slave} Current Control Fault (0x0004 ×${bit2})`, recBit2),
-        "Inspect current-control loop, internal J4/J5/J21 connectors, and output inductors.",
+        "Check Power Block control wiring, loose internal connectors, and AC current sensors.",
         "Measuring Board / Electronic Block",
       ));
     }
@@ -1289,7 +1289,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity(bit10 >= 2 ? "degraded" : "watch", recBit10.band), "igbt", slave,
         _formatRecencyText(`N${slave} Internal Power Supply / Driver Fault (0x0400 ×${bit10})`, recBit10),
-        "Inspect internal +15 V / 24 V auxiliary power supplies and IGBT gate-driver rail.",
+        "Check internal auxiliary power supply (+15V / 24V) and Power Block driver board.",
         "Auxiliary Power Supply / Driver Board",
       ));
     }
@@ -1298,7 +1298,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity(bit14 >= 2 ? "degraded" : "watch", recBit14.band), "igbt", slave,
         _formatRecencyText(`N${slave} Internal Hardware / Bus Fault (0x4000 ×${bit14})`, recBit14),
-        "Inspect power stage busbars, internal wiring harness, and control boards.",
+        "Check internal power busbars, wiring connections, and control boards.",
         "Electronic Block / Power Block",
       ));
     }
@@ -1355,8 +1355,8 @@ function computeInverterHealth(inputs = {}) {
         _decaySeverity(normRate(bit8) >= 5 ? "urgent" : normRate(bit8) >= 2 ? "degraded" : "watch", recBit8.band),
         "ac_switchgear", slave,
         _formatRecencyText(`N${slave} AC Protection Fault (0x0100 ×${bit8})`, recBit8),
-        "Inspect AC surge arresters (RVAC), phase fuses (FAC), and Q2/Q4 breakers.",
-        "AC Surge Arrester (RVAC) / Phase Fuses",
+        "Check AC surge arresters, phase fuses, and AC breakers (Q2/Q4) for trips or damage.",
+        "AC Surge Arrester / Phase Fuses",
       ));
     }
     if (varistorStops > 0) {
@@ -1367,8 +1367,8 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity(varistorStops >= 2 ? "urgent" : "degraded", recVar.band), "ac_switchgear", slave,
         _formatRecencyText(`N${slave} Surge Varistor Failure (×${varistorStops})`, recVar),
-        "Replace tripped AC/DC surge protection varistors before re-energizing.",
-        "AC/DC Surge Varistors (RVAC/RVDC)",
+        "Replace damaged AC/DC surge arresters (varistors) before turning the unit back on.",
+        "AC/DC Surge Arresters (Varistors)",
       ));
     }
     if (rawChatter > 0) {
@@ -1379,7 +1379,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity(rawChatter >= 2 ? "degraded" : "watch", recChatter.band), "ac_switchgear", slave,
         _formatRecencyText(`N${slave} AC Contactor (K1) Chatter (×${rawChatter} short cycles <60 s)`, recChatter),
-        "Inspect K1 main contacts and coil +15 V supply to prevent IGBT stress.",
+        "Check AC Contactor (K1) contacts and control coil power to stop rapid on/off chattering.",
         "AC Contactor (K1)",
       ));
     }
@@ -1388,14 +1388,14 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity(k1c >= 3 ? "degraded" : "watch", recK1Stop.band), "ac_switchgear", slave,
         _formatRecencyText(`N${slave} AC Contactor (K1) Trip (×${k1c})`, recK1Stop),
-        "Inspect K1 main contacts, auxiliary feedback contact, and Q4 breaker mechanism.",
+        "Check AC Contactor (K1) main contacts, auxiliary switch, and AC breaker mechanism.",
         "AC Contactor (K1)",
       ));
     } else if (rawK1Alarms > 0 && rawChatter === 0) {
       findings.push(_finding(
         _decaySeverity(rawK1Alarms >= 3 ? "degraded" : "watch", recK1Al.band), "ac_switchgear", slave,
         _formatRecencyText(`N${slave} AC Contactor (K1) Fault (0x0800 ×${rawK1Alarms})`, recK1Al),
-        "Inspect K1 main contacts, auxiliary feedback contact, and coil +15 V supply.",
+        "Check AC Contactor (K1) main contacts for burning or wear, auxiliary switch, and control coil power.",
         "AC Contactor (K1)",
       ));
     }
@@ -1404,15 +1404,15 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         vacImbalPct >= 5 ? "degraded" : "watch", "ac_switchgear", slave,
         `N${slave} Phase-Voltage Imbalance ${vacImbalPct.toFixed(1)}% (under load)`,
-        "Measure contact drop across K1 poles and tighten AC output busbar lugs.",
-        "AC Contactor (K1) / Busbar Lugs",
+        "Check AC Contactor (K1) contact resistance and tighten AC output terminal connections.",
+        "AC Contactor (K1) / Terminal Lugs",
       ));
     }
     if (typeof n.cycle_rate_per_day === "number" && n.cycle_rate_per_day >= 5.0) {
       findings.push(_finding(
         n.cycle_rate_per_day >= 12 ? "degraded" : "watch", "ac_switchgear", slave,
         `N${slave} High AC Contactor (K1) Cycling (${n.cycle_rate_per_day.toFixed(1)} cycles/day)`,
-        "Investigate repeated connect/disconnect cycling (grid instability, curtailment, or K1 coil).",
+        "Check cause of frequent start/stop cycling (grid voltage swings, curtailment, or K1 contactor coil).",
         "AC Contactor (K1)",
       ));
     }
@@ -1475,8 +1475,8 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         "watch", "cooling", slave,
         `N${slave} running +${peerDt.toFixed(1)} °C hotter than peers${clippingHeadroomC > 0 ? " (well above clipping margin)" : ""}`,
-        "Inspect N" + slave + " cooling fan, clean heatsink fins, and check thermal interface paste.",
-        "IGBT cooling fan / Thermal paste",
+        `Check N${slave} cooling fan operation and clean heatsink fins to improve cooling.`,
+        "Cooling Fan / Thermal Paste",
       ));
     }
     if ((tempIntP95 != null && tempIntP95 >= 74) || (adjPeerIntDt != null && adjPeerIntDt >= 9.0)) {
@@ -1488,7 +1488,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         derateMin >= 180 ? "degraded" : "watch", "cooling", slave,
         `N${slave} Thermal Power Derating (${derateMin} min in last 14d)`,
-        "Clean cabinet air filters and verify cooling fan airflow.",
+        "Clean cabinet air filters and check cooling fan airflow.",
         "Cabinet Air Filter / Cooling Fan",
       ));
     }
@@ -1497,7 +1497,7 @@ function computeInverterHealth(inputs = {}) {
       findings.push(_finding(
         _decaySeverity(otCnt >= 5 ? "degraded" : "watch", recThermal.band), "cooling", slave,
         _formatRecencyText(`N${slave} Overtemperature >80 °C (0x0020 ×${otCnt})`, recThermal),
-        "Clean cabinet filters & heatsinks, verify cooling fan RPM, and inspect thermal airflow.",
+        "Clean cabinet air filters and heatsinks, check cooling fan operation, and verify airflow.",
         "Cooling Fan / Air Filter",
       ));
     }
@@ -1505,9 +1505,9 @@ function computeInverterHealth(inputs = {}) {
       coolRisk = Math.max(coolRisk, 35);
       findings.push(_finding(
         "watch", "cooling", slave,
-        `N${slave} Heatsink Temperature Sensor Fault (open NTC)`,
-        `Inspect N${slave} heatsink NTC sensor wiring to restore thermal protection.`,
-        "NTC Temperature Sensor",
+        `N${slave} Heatsink Temperature Sensor Fault (open sensor)`,
+        `Check N${slave} heatsink temperature sensor wiring so overheating protection stays active.`,
+        "Temperature Sensor (NTC)",
       ));
     }
     coolNodeRisks.push(coolRisk);
@@ -1701,7 +1701,7 @@ function computeInverterHealth(inputs = {}) {
       liveOfflineConfigured === configuredCount ? "urgent" : "degraded",
       "capacity_redundancy", 0,
       `${liveOfflineConfigured}/${configuredCount} configured node${liveOfflineConfigured > 1 ? "s" : ""} offline during daytime generation`,
-      "Verify inverter breaker/Q2/Q4 status, Modbus reachability, and active fault latches.",
+      "Check AC/DC breakers, network connection, and any tripped alarms on the inverter.",
       null,
     ));
   }
@@ -1720,8 +1720,8 @@ function computeInverterHealth(inputs = {}) {
       "capacity_redundancy", 0,
       `${configuredCount}/${TOTAL_STAGE_BAYS_PER_INVERTER} active nodes (${missingBays} Power Block${missingBays > 1 ? "s" : ""} missing · -${Math.round(lostCapacityKw)} kW max)`,
       missingBays >= 2
-        ? `Install ${pbLabel} to restore full 4-node capacity and redundancy.`
-        : `Install ${pbLabel} to restore full 4-node capacity and N+1 redundancy.`,
+        ? `Install ${pbLabel} to restore full 4-node capacity.`
+        : `Install ${pbLabel} to restore full 4-node capacity and backup margin.`,
       "Power Block (249 kW max)",
     ));
   }

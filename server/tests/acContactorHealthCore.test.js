@@ -140,6 +140,16 @@ function run() {
     assert.strictEqual(detectChatter(rows), 2);
   });
 
+  test("detectChatter & countContactorAlarmEpisodes reject 0x7FFF/0xFFFF Modbus read glitches", () => {
+    const glitchRows = [
+      { ts: 1_000_000, cleared_ts: 1_025_000, alarm_value: 0x7FFF }, // 15-bit glitch
+      { ts: 1_100_000, cleared_ts: 1_130_000, alarm_value: 0xFFFF }, // 16-bit glitch
+      { ts: 1_200_000, cleared_ts: 1_220_000, alarm_value: 0x0800 }, // genuine K1 chatter
+    ];
+    assert.strictEqual(countContactorAlarmEpisodes(glitchRows), 1);
+    assert.strictEqual(detectChatter(glitchRows), 1);
+  });
+
   test("detectChatter: custom duration window works", () => {
     const rows = [
       { ts: 100, cleared_ts: 150, alarm_value: 0x0800 }, // 50 ms

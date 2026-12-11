@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "4f"; // v4f: Reset-baseline-aware backfill + Ingeteam DIGOS 226.73kW/78C clipping-aware thermal derating + pure 4-pillar hardware health
+const HEALTH_MODEL_VERSION = "4g"; // v4g: Glitch-free chatter/0x2240 + 15d/30d/60d fault recency decay + reset-aware backfill + DIGOS clipping calibration
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000; // inverter_5min_param updates every 5 min
 const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;     // 2-min TTL for live fleet assessments
 
@@ -479,28 +479,44 @@ function _countStopsForNode(events, cutoffBySubsystem) {
     fus_dc: 0,
     dsp: 0,
     total_critical: 0,
+    last_ts: {
+      thermal: null,
+      frama: null,
+      pi_ana: null,
+      iac_rms: null,
+      iac_inst: null,
+      error_fatal: null,
+      contactor: null,
+      varistors: null,
+    },
   };
   if (!Array.isArray(events)) return counts;
+
+  const bumpTs = (key, ts) => {
+    if (ts > 0 && (counts.last_ts[key] == null || ts > counts.last_ts[key])) {
+      counts.last_ts[key] = ts;
+    }
+  };
 
   for (const e of events) {
     const c = Number(e.motive_code);
     const ts = Number(e.read_at_ms || 0);
     if ((c === 7 || c === 21) && ts >= cutoffBySubsystem.cooling) {
-      counts.thermal++; counts.total_critical++;
+      counts.thermal++; counts.total_critical++; bumpTs("thermal", ts);
     } else if ((c === 13 || c === 29 || c === 30) && ts >= cutoffBySubsystem.igbt) {
-      counts.frama++; counts.total_critical++;
+      counts.frama++; counts.total_critical++; bumpTs("frama", ts);
     } else if (c === 26 && ts >= cutoffBySubsystem.igbt) {
-      counts.pi_ana++; counts.total_critical++;
+      counts.pi_ana++; counts.total_critical++; bumpTs("pi_ana", ts);
     } else if (c === 6 && ts >= cutoffBySubsystem.igbt) {
-      counts.iac_rms++; counts.total_critical++;
+      counts.iac_rms++; counts.total_critical++; bumpTs("iac_rms", ts);
     } else if (c === 14 && ts >= cutoffBySubsystem.igbt) {
-      counts.iac_inst++; counts.total_critical++;
+      counts.iac_inst++; counts.total_critical++; bumpTs("iac_inst", ts);
     } else if (c === 28 && ts >= cutoffBySubsystem.igbt) {
-      counts.error_fatal++; counts.total_critical++;
+      counts.error_fatal++; counts.total_critical++; bumpTs("error_fatal", ts);
     } else if ((c === 22 || c === 23 || c === 24) && ts >= cutoffBySubsystem.ac_switchgear) {
-      counts.contactor++; counts.total_critical++;
+      counts.contactor++; counts.total_critical++; bumpTs("contactor", ts);
     } else if (c === 4 && ts >= cutoffBySubsystem.ac_switchgear) {
-      counts.varistors++; counts.total_critical++;
+      counts.varistors++; counts.total_critical++; bumpTs("varistors", ts);
     } else if (c === 1 && ts >= cutoffBySubsystem.dc_insulation) {
       counts.vin++; counts.total_critical++;
     } else if (c === 5 && ts >= cutoffBySubsystem.dc_insulation) {
@@ -512,6 +528,35 @@ function _countStopsForNode(events, cutoffBySubsystem) {
     }
   }
   return counts;
+}
+
+function _popcount16(v) {
+  let x = (Number(v) | 0) & 0xFFFF;
+  x = x - ((x >> 1) & 0x5555);
+  x = (x & 0x3333) + ((x >> 2) & 0x3333);
+  x = (x + (x >> 4)) & 0x0F0F;
+  return ((x * 0x0101) >> 8) & 0xFF;
+}
+
+function _extractChatterStats(alarmRows, cutoffMs) {
+  const validRows = [];
+  let lastTs = null;
+  for (const r of alarmRows || []) {
+    const ts = Number(r?.ts || 0);
+    const cleared = r?.cleared_ts != null ? Number(r.cleared_ts) : NaN;
+    const v = Number(r?.alarm_value);
+    if (!Number.isFinite(v) || ts < cutoffMs) continue;
+    if (_popcount16(v) > 8) continue; // reject 0x7FFF / 0xFFFF Modbus read glitches
+    if ((v & 0x0800) === 0) continue;
+    if (!Number.isFinite(cleared) || cleared <= ts) continue;
+    if (!inverterHealth.overlapsSolarWindow(ts, cleared)) continue;
+    validRows.push(r);
+    if ((cleared - ts) <= 60_000 && (lastTs == null || ts > lastTs)) lastTs = ts;
+  }
+  return {
+    count: acContactor.detectChatter(validRows),
+    last_ts: lastTs,
+  };
 }
 
 /**
@@ -871,8 +916,8 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       });
 
       const acCutoff = getResetCutoff(inv, slave, "ac_switchgear", cutoffMs);
-      const acAlarmRows = rawNodeAlarms.filter((r) => Number(r.ts || 0) >= acCutoff);
-      const chatterCount = acContactor.detectChatter(acAlarmRows);
+      const chatterStats = _extractChatterStats(rawNodeAlarms, acCutoff);
+      const chatterCount = chatterStats.count;
 
       const cutoffBySub = {
         igbt: getResetCutoff(inv, slave, "igbt", cutoffMs),
@@ -919,7 +964,9 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         peer,
         critical_alarms: critAlarmSummary,
         stop_counts: stopCounts,
+        stop_last_ts: stopCounts.last_ts,
         chatter_count: chatterCount,
+        chatter_last_ts: chatterStats.last_ts,
         contactor_alarm_episodes: critAlarmSummary.by_bit[11]?.episodes || 0,
         conex_lifetime: conexLast,
         cycle_rate_per_day: safeCycleRate,
@@ -2013,7 +2060,7 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
           cutoffMs: alarmCutoff,
           plantWideBuckets,
         });
-        const acAlarms = rawAlarms.filter((a) => Number(a.ts || 0) >= acCutoff);
+        const bfChatter = _extractChatterStats(rawAlarms, acCutoff);
         const stops = (allStopsByNode.get(`${ip}|${slave}`) || [])
           .filter((e) => e.read_at_ms <= dayEndMs && e.read_at_ms >= winStartMs);
         const stopCounts = _countStopsForNode(stops, {
@@ -2031,7 +2078,9 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
           peer: { ...peer, is_online_now: peer.sample_count > 0 || reportsByInvDate.has(`${inv}|${dateStr}`) },
           critical_alarms: critAlarms,
           stop_counts: stopCounts,
-          chatter_count: acContactor.detectChatter(acAlarms),
+          stop_last_ts: stopCounts.last_ts,
+          chatter_count: bfChatter.count,
+          chatter_last_ts: bfChatter.last_ts,
           is_online_now: peer.sample_count > 0 || reportsByInvDate.has(`${inv}|${dateStr}`),
           last_param_ts_ms: peer.last_param_ts_ms ?? (reportsByInvDate.has(`${inv}|${dateStr}`) ? dayEndMs : null),
         });

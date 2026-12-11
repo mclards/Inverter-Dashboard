@@ -75,6 +75,10 @@ const CRITICAL_PATTERNS = Object.freeze([
     key: "DC_SUBSTRATE_BREACH",
     mask: 0x0240,
     hex: "0x0240",
+    // Exclude bit 13 (0x2000 Configuration / Sunrise Wake-Up Init):
+    // 0x2240 (0x2000 | 0x0200 | 0x0040) fires every morning at 05:20–06:00 PHT
+    // during normal INGECON SUN PMax pre-dawn startup and is NOT a substrate breach.
+    exclude_mask: 0x2000,
     severity_rank: 4,  // worst — catastrophic IGBT explosion + K1 weld + QAC/GFCI trip
     bits: Object.freeze([6, 9]),
     bit_labels: Object.freeze(["ADC / Sync Error", "DC Protection Fault"]),

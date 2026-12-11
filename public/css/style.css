@@ -21068,6 +21068,11 @@ body.mode-transition-active {
   color: var(--text);
   font-weight: 500;
 }
+.inv-hl-table td.col-issue.sev-info {
+  color: var(--text3);
+  background: transparent;
+  font-style: italic;
+}
 
 /* Plain-English finding lines inside Passport panel */
 .inv-hl-finding-line {
@@ -21077,6 +21082,10 @@ body.mode-transition-active {
   display: flex;
   align-items: flex-start;
   gap: 6px;
+}
+.inv-hl-finding-line.sev-info {
+  color: var(--text3);
+  background: transparent;
 }
 .inv-hl-finding-line .f-dot {
   width: 6px;

@@ -218,6 +218,21 @@ function run() {
     }
   });
 
+  test("evaluateCriticalPatterns: rejects 0x2240 pre-dawn sunrise wake-up init (bit 13 excluded)", () => {
+    const now = 1_000_000_000;
+    const oneHour = 3_600_000;
+    const rows = [
+      { ts: now - 1 * oneHour, alarm_value: 0x2240 },
+      { ts: now - 3 * oneHour, alarm_value: 0x2240 },
+      { ts: now - 5 * oneHour, alarm_value: 0x2240 },
+      { ts: now - 7 * oneHour, alarm_value: 0x7FFF }, // Modbus glitch
+    ];
+    const res = evaluateCriticalPatterns(rows, { now });
+    const breach = res.find((r) => r.key === "DC_SUBSTRATE_BREACH");
+    assert.strictEqual(breach.count_in_window, 0, "0x2240 wake-up init and 0x7FFF glitches must NOT trigger 0x0240");
+    assert.strictEqual(breach.severity, "ok");
+  });
+
   test("evaluateCriticalPatterns: 0x0240 (bits 6+9) fires only on its own pattern", () => {
     const now = 1_000_000_000;
     const oneHour = 3_600_000;

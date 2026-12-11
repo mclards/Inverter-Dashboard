@@ -439,6 +439,59 @@ test("Clipping headroom & Ingeteam DIGOS 226.73kW/78C spec keep Pmax-clipping <4
   assert.ok(res.pillars.cooling.risk <= 22, `Passive clipping heat must stay Healthy (<=22 risk), got ${res.pillars.cooling.risk}`);
 });
 
+test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved faults decay to Healthy/info and missing nodes never decay", () => {
+  const now = Date.UTC(2026, 11, 11, 4, 0, 0);
+  // Verify recency factor bands
+  assert.strictEqual(ih.computeFaultRecencyFactor(now - 3 * 86_400_000, now).band, "active");
+  assert.strictEqual(ih.computeFaultRecencyFactor(now - 3 * 86_400_000, now).factor, 1.0);
+  assert.strictEqual(ih.computeFaultRecencyFactor(now - 22 * 86_400_000, now).band, "monitoring");
+  assert.strictEqual(ih.computeFaultRecencyFactor(now - 22 * 86_400_000, now).factor, 0.60);
+  assert.strictEqual(ih.computeFaultRecencyFactor(now - 45 * 86_400_000, now).band, "stabilizing");
+  assert.strictEqual(ih.computeFaultRecencyFactor(now - 45 * 86_400_000, now).factor, 0.35);
+  assert.strictEqual(ih.computeFaultRecencyFactor(now - 90 * 86_400_000, now).band, "historical");
+  assert.strictEqual(ih.computeFaultRecencyFactor(now - 90 * 86_400_000, now).factor, 0.18);
+
+  // Active fault (3 days ago) on 4-node inverter -> Degraded
+  const activeN1 = makeHealthyNode(1, now);
+  activeN1.stop_counts.iac_inst = 4;
+  activeN1.stop_last_ts = { iac_inst: now - 3 * 86_400_000 };
+  const activeRes = ih.computeInverterHealth({
+    inverter: 14, ip: "192.168.1.114", configured_slaves: [1, 2, 3, 4],
+    nodes: [activeN1, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    now,
+  });
+  assert.ok(activeRes.nodes[0].igbt_risk >= 68, `Active 3d-old fault must score >=68 node IGBT risk, got ${activeRes.nodes[0].igbt_risk}`);
+  assert.ok(activeRes.pillars.igbt.risk >= 50, `Active 3d-old fault must keep inverter IGBT pillar Degraded (>=50), got ${activeRes.pillars.igbt.risk}`);
+  assert.strictEqual(activeRes.top_findings[0].severity, "degraded");
+
+  // Same fault count, but last occurred 80 days ago (quiet for 80d -> resolved) -> Healthy & info severity
+  const staleN1 = makeHealthyNode(1, now);
+  staleN1.stop_counts.iac_inst = 4;
+  staleN1.stop_last_ts = { iac_inst: now - 80 * 86_400_000 };
+  const staleRes = ih.computeInverterHealth({
+    inverter: 17, ip: "192.168.1.137", configured_slaves: [1, 2, 3, 4],
+    nodes: [staleN1, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    now,
+  });
+  assert.ok(staleRes.pillars.igbt.risk < 25, `80d-clean resolved fault must decay below Watch (<25), got ${staleRes.pillars.igbt.risk}`);
+  assert.strictEqual(staleRes.tier, "healthy", `4-node inverter clean for 80d must be Healthy, got ${staleRes.tier}`);
+  assert.strictEqual(staleRes.top_findings[0].severity, "info");
+  assert.ok(/resolved · 80d clean/i.test(staleRes.top_findings[0].text), `Expected resolved recency tag, got: ${staleRes.top_findings[0].text}`);
+
+  // Incomplete 2/4 inverter with 90d-old fault: missing Power Block capacity MUST stay Primary Issue & never decay!
+  const capN3 = makeHealthyNode(3, now);
+  capN3.stop_counts.iac_inst = 3;
+  capN3.stop_last_ts = { iac_inst: now - 90 * 86_400_000 };
+  const capRes = ih.computeInverterHealth({
+    inverter: 23, ip: "192.168.1.133", configured_slaves: [3, 4],
+    nodes: [capN3, makeHealthyNode(4, now)],
+    now,
+  });
+  assert.strictEqual(capRes.pillars.capacity_redundancy.risk, 68, "Missing nodes capacity risk must NEVER decay");
+  assert.ok(/2\/4 nodes active/i.test(capRes.top_findings[0].text), `Missing nodes must outrank 90d-old resolved fault, got: ${capRes.top_findings[0].text}`);
+  assert.ok(/Replenish\/replace/i.test(capRes.recommended_actions[0].action), "Missing nodes replenishment must be top action");
+});
+
 test("Worst-pillar dominance prevents 3 healthy stages from masking 1 dying IGBT stage", () => {
   const now = Date.now();
   const dyingN3 = makeHealthyNode(3, now);

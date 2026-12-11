@@ -921,6 +921,93 @@ function _finding(severity, pillar, node, text, action, spare = null) {
 }
 
 /**
+ * computeFaultRecencyFactor(lastEventTsMs, nowMs) → { factor, band, ageDays, label }
+ *
+ * Discrete historical faults (alarms, stop reasons, K1 chatter) decay in active
+ * urgency the longer an inverter runs cleanly without recurrence:
+ *   •  0–15 days clean  → factor 1.00 ("active")      — active / recent fault
+ *   • 16–30 days clean  → factor 0.60 ("monitoring")  — cooling off; monitor to confirm resolution
+ *   • 31–60 days clean  → factor 0.35 ("stabilizing") — >1 month clean; likely resolved
+ *   •  >60 days clean   → factor 0.18 ("historical")  — resolved historical wear memory only
+ *
+ * Structural/live metrics (missing Power Blocks, 7d Iac/Vac imbalance, 14d thermal
+ * derating/peer ΔT, open NTC, live alarms) NEVER decay because they reflect right now.
+ * Returns factor 1.0 ("active") when no timestamp is supplied (unit-test compatibility).
+ */
+const FAULT_RECENCY_ACTIVE_DAYS = 15;
+const FAULT_RECENCY_MONITOR_DAYS = 30;
+const FAULT_RECENCY_STABILIZE_DAYS = 60;
+
+function computeFaultRecencyFactor(lastEventTsMs, nowMs = Date.now()) {
+  const ts = Number(lastEventTsMs);
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  if (!Number.isFinite(ts) || ts <= 0) {
+    return { factor: 1.0, band: "active", ageDays: null, label: "" };
+  }
+  const ageDays = Math.max(0, Math.round((now - ts) / 86_400_000));
+  if (ageDays <= FAULT_RECENCY_ACTIVE_DAYS) {
+    return {
+      factor: 1.0,
+      band: "active",
+      ageDays,
+      label: ageDays <= 1 ? "last 24h" : `last ${ageDays}d ago`,
+    };
+  }
+  if (ageDays <= FAULT_RECENCY_MONITOR_DAYS) {
+    return {
+      factor: 0.60,
+      band: "monitoring",
+      ageDays,
+      label: `last ${ageDays}d ago · monitoring`,
+    };
+  }
+  if (ageDays <= FAULT_RECENCY_STABILIZE_DAYS) {
+    return {
+      factor: 0.35,
+      band: "stabilizing",
+      ageDays,
+      label: `quiet ${ageDays}d · likely resolved`,
+    };
+  }
+  return {
+    factor: 0.18,
+    band: "historical",
+    ageDays,
+    label: `resolved · ${ageDays}d clean`,
+  };
+}
+
+function _maxTs(...vals) {
+  let mx = null;
+  for (const v of vals) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0 && (mx == null || n > mx)) mx = n;
+  }
+  return mx;
+}
+
+function _decaySeverity(baseSev, band) {
+  if (band === "active") return baseSev;
+  if (band === "monitoring") {
+    if (baseSev === "urgent") return "degraded";
+    if (baseSev === "degraded") return "watch";
+    return "watch";
+  }
+  if (band === "stabilizing") {
+    return baseSev === "urgent" ? "watch" : "info";
+  }
+  return "info";
+}
+
+function _formatRecencyText(baseText, rec) {
+  if (!rec || !rec.label) return baseText;
+  if (rec.band === "stabilizing" || rec.band === "historical") {
+    return `Historical: ${baseText} (${rec.label})`;
+  }
+  return `${baseText} (${rec.label})`;
+}
+
+/**
  * computeInverterHealth(inputs) → holistic whole-inverter health assessment
  *
  * @param {Object} inputs
@@ -1019,7 +1106,22 @@ function computeInverterHealth(inputs = {}) {
     const peer = n.peer || {};
     const alarms = n.critical_alarms || classifyCriticalAlarms(n.alarm_rows || []);
     const stops = n.stop_counts || {};
+    const stopLastTs = n.stop_last_ts || stops.last_ts || {};
     const critPatterns = Array.isArray(n.critical_patterns) ? n.critical_patterns : [];
+
+    // Compute per-fault-category recency factors (active <=15d, monitoring 16–30d, stabilizing 31–60d, historical >60d)
+    const recThermal = computeFaultRecencyFactor(_maxTs(stopLastTs.thermal, alarms.by_bit[5]?.last_ts), now);
+    const recFrama   = computeFaultRecencyFactor(stopLastTs.frama, now);
+    const recPiAna   = computeFaultRecencyFactor(stopLastTs.pi_ana, now);
+    const recIacInst = computeFaultRecencyFactor(_maxTs(alarms.by_bit[7]?.last_ts, stopLastTs.iac_inst), now);
+    const recIacRms  = computeFaultRecencyFactor(_maxTs(alarms.by_bit[4]?.last_ts, stopLastTs.iac_rms), now);
+    const recBit2    = computeFaultRecencyFactor(alarms.by_bit[2]?.last_ts, now);
+    const recFatal   = computeFaultRecencyFactor(stopLastTs.error_fatal, now);
+    const recK1Stop  = computeFaultRecencyFactor(stopLastTs.contactor, now);
+    const recK1Al    = computeFaultRecencyFactor(alarms.by_bit[11]?.last_ts, now);
+    const recChatter = computeFaultRecencyFactor(n.chatter_last_ts ?? alarms.by_bit[11]?.last_ts, now);
+    const recBit8    = computeFaultRecencyFactor(alarms.by_bit[8]?.last_ts, now);
+    const recVar     = computeFaultRecencyFactor(stopLastTs.varistors, now);
 
     const isOnline = Boolean(peer.is_online_now ?? n.is_online_now);
     if (isOnline) {
@@ -1048,11 +1150,12 @@ function computeInverterHealth(inputs = {}) {
     }
 
     // ── Pillar 1: Power Stages / IGBT (node-level) ──
+    // Discrete historical stops/alarms decay cleanly when quiet >15d; live 7d Iac imbalance & YoY drift NEVER decay.
     const imbalPct = peer.iac_imbalance_7d_pct ?? n.imbalance_pct ?? null;
     const baseIgbt = igbtHealth.computeHealthScore({
-      thermal_count: Number(stops.thermal || 0),
-      frama_count:   Number(stops.frama || 0),
-      pi_ana_count:  Number(stops.pi_ana || 0),
+      thermal_count: Number(stops.thermal || 0) * recThermal.factor,
+      frama_count:   Number(stops.frama || 0) * recFrama.factor,
+      pi_ana_count:  Number(stops.pi_ana || 0) * recPiAna.factor,
       imbalance_pct: imbalPct,
       yoy_drift_c:   n.yoy_drift_c ?? null,
     });
@@ -1064,14 +1167,14 @@ function computeInverterHealth(inputs = {}) {
     const bit4 = alarms.by_bit[4]?.episodes || 0;
     const bit7 = alarms.by_bit[7]?.episodes || 0;
 
-    // Include Inverter Hardware IGBT fault alarms & stop motives (rate-normalized for >90d windows)
+    // Include Inverter Hardware IGBT fault alarms & stop motives (rate-normalized & recency-weighted)
     const igbtAlarmBoost =
-      Math.min(45, normRate(bit7) * 20 + normRate(stops.iac_inst) * 22) +
-      Math.min(35, normRate(bit4) * 12 + normRate(stops.iac_rms) * 14) +
-      Math.min(25, normRate(bit2) * 8);
+      Math.min(45, (normRate(bit7) * 20 + normRate(stops.iac_inst) * 22) * recIacInst.factor) +
+      Math.min(35, (normRate(bit4) * 12 + normRate(stops.iac_rms) * 14) * recIacRms.factor) +
+      Math.min(25, normRate(bit2) * 8 * recBit2.factor);
     igbtRisk = _clamp(Math.max(igbtRisk, igbtRisk + igbtAlarmBoost * 0.45));
 
-    // Single-factor Watch/Urgent promotion rules (fixes the imbalance <=20 ceiling!)
+    // Single-factor Watch/Urgent promotion rules (live imbalance stays at 100% weight!)
     if (typeof imbalPct === "number" && imbalPct >= 5.0) {
       igbtRisk = Math.max(igbtRisk, imbalPct >= 10.0 ? 52 : 28);
       findings.push(_finding(
@@ -1082,21 +1185,28 @@ function computeInverterHealth(inputs = {}) {
       ));
     }
     if (fatalStops > 0) {
-      igbtRisk = Math.max(igbtRisk, 78);
-      hardVetoFloor = Math.max(hardVetoFloor, 78);
+      const fatalFloor = recFatal.band === "active" ? 78
+        : recFatal.band === "monitoring" ? 45
+        : recFatal.band === "stabilizing" ? 26 : 16;
+      igbtRisk = Math.max(igbtRisk, fatalFloor);
+      if (recFatal.band === "active") hardVetoFloor = Math.max(hardVetoFloor, 78);
       findings.push(_finding(
-        "urgent", "igbt", slave,
-        `N${slave} Power Electronics Fatal Stop (MOTIVO_PARO_ERROR_FATAL ×${fatalStops})`,
+        _decaySeverity("urgent", recFatal.band), "igbt", slave,
+        _formatRecencyText(`N${slave} Power Electronics Fatal Stop (MOTIVO_PARO_ERROR_FATAL ×${fatalStops})`, recFatal),
         "Inspect electronic power block immediately before re-energizing (TrinPM03/04).",
         "Electronic Power Block / IGBT",
       ));
     }
     if (bit7 > 0 || Number(stops.iac_inst || 0) > 0) {
       const cnt = Math.max(bit7, Number(stops.iac_inst || 0));
-      igbtRisk = Math.max(igbtRisk, cnt >= 2 ? 68 : 35);
+      const iacFloor = recIacInst.band === "active" ? (cnt >= 2 ? 68 : 35)
+        : recIacInst.band === "monitoring" ? (cnt >= 2 ? 38 : 26)
+        : recIacInst.band === "stabilizing" ? (cnt >= 2 ? 22 : 14)
+        : (cnt >= 2 ? 12 : 7);
+      igbtRisk = Math.max(igbtRisk, iacFloor);
       findings.push(_finding(
-        cnt >= 2 ? "degraded" : "watch", "igbt", slave,
-        `N${slave} Instantaneous Overcurrent (0x0080 / peak fault ×${cnt})`,
+        _decaySeverity(cnt >= 2 ? "degraded" : "watch", recIacInst.band), "igbt", slave,
+        _formatRecencyText(`N${slave} Instantaneous Overcurrent (0x0080 / peak fault ×${cnt})`, recIacInst),
         "Inspect IGBT gate-drive, output inductors, and AC bus short-circuit margins.",
         "IGBT Power Block",
       ));
@@ -1104,22 +1214,22 @@ function computeInverterHealth(inputs = {}) {
     if (Number(stops.frama || 0) > 0) {
       const fc = Number(stops.frama);
       findings.push(_finding(
-        fc >= 3 ? "urgent" : fc >= 2 ? "degraded" : "watch", "igbt", slave,
-        `N${slave} FRAMA branch fault ×${fc}`,
+        _decaySeverity(fc >= 3 ? "urgent" : fc >= 2 ? "degraded" : "watch", recFrama.band), "igbt", slave,
+        _formatRecencyText(`N${slave} FRAMA branch fault ×${fc}`, recFrama),
         "Check IGBT branch driver & freewheel diodes; correlate with K1 chatter.",
         "IGBT module",
       ));
     }
     if (extraOvercurrentStops > 0 && Number(stops.iac_rms || 0) > 0) {
       findings.push(_finding(
-        "watch", "igbt", slave,
-        `N${slave} RMS Overcurrent stop ×${stops.iac_rms}`,
+        _decaySeverity("watch", recIacRms.band), "igbt", slave,
+        _formatRecencyText(`N${slave} RMS Overcurrent stop ×${stops.iac_rms}`, recIacRms),
         "Verify AC phase load balance and check for paired DC disturbances (0x0210).",
         "IGBT module / Current sensor",
       ));
     }
 
-    // Critical multi-bit precursors (0x0240 / 0x0210)
+    // Critical multi-bit precursors (0x0240 / 0x0210 — 48h window, always active when matched)
     for (const p of critPatterns) {
       if (p.severity === "critical") {
         igbtRisk = Math.max(igbtRisk, p.key === "DC_SUBSTRATE_BREACH" ? 90 : 80);
@@ -1144,11 +1254,14 @@ function computeInverterHealth(inputs = {}) {
     igbtNodeRisks.push(igbtRisk);
 
     // ── Pillar 2: AC Switchgear & Contactors (node-level) ──
+    // Discrete K1 stops/alarms/chatter decay when quiet >15d; live 7d Vac/Iac imbalance & 30d Conex cycle rate stay 100%.
     const vacImbalPct = peer.vac_imbalance_7d_pct ?? n.vac_imbalance_pct ?? null;
+    const rawK1Alarms = alarms.by_bit[11]?.episodes || Number(n.contactor_alarm_episodes || 0);
+    const rawChatter = Number(n.chatter_count || 0);
     const baseAc = acContactor.computeContactorScore({
-      stop_count:          Number(stops.contactor || 0),
-      alarm_episode_count: alarms.by_bit[11]?.episodes || Number(n.contactor_alarm_episodes || 0),
-      chatter_count:       Number(n.chatter_count || 0),
+      stop_count:          Number(stops.contactor || 0) * recK1Stop.factor,
+      alarm_episode_count: rawK1Alarms * recK1Al.factor,
+      chatter_count:       rawChatter * recChatter.factor,
       vac_imbalance_pct:   vacImbalPct,
       iac_imbalance_pct:   imbalPct,
       cycle_rate_per_day:  n.cycle_rate_per_day ?? null,
@@ -1158,31 +1271,50 @@ function computeInverterHealth(inputs = {}) {
     const bit8 = alarms.by_bit[8]?.episodes || 0; // AC Protection Fault (critical)
     const varistorStops = Number(stops.varistors || 0);
     if (bit8 > 0) {
-      const bit8Rate = normRate(bit8);
+      const bit8Rate = normRate(bit8) * recBit8.factor;
       const acProtScore = _clamp(bit8Rate * 14);
-      acRisk = _clamp(Math.max(acRisk + Math.min(35, bit8Rate * 12), acProtScore, bit8Rate >= 3 ? 55 : bit8Rate >= 1 ? 26 : 15));
+      const bit8Floor = recBit8.band === "active" ? (bit8Rate >= 3 ? 55 : bit8Rate >= 1 ? 26 : 15)
+        : recBit8.band === "monitoring" ? (bit8Rate >= 2 ? 32 : 20)
+        : recBit8.band === "stabilizing" ? 16 : 8;
+      acRisk = _clamp(Math.max(acRisk + Math.min(35, bit8Rate * 12), acProtScore, bit8Floor));
       findings.push(_finding(
-        bit8Rate >= 5 ? "urgent" : bit8Rate >= 2 ? "degraded" : "watch", "ac_switchgear", slave,
-        `N${slave} AC Protection Fault (0x0100 ×${bit8})`,
+        _decaySeverity(normRate(bit8) >= 5 ? "urgent" : normRate(bit8) >= 2 ? "degraded" : "watch", recBit8.band),
+        "ac_switchgear", slave,
+        _formatRecencyText(`N${slave} AC Protection Fault (0x0100 ×${bit8})`, recBit8),
         "Inspect RVAC surge arresters (check red flag), FAC phase fuses, and Q2/Q4 breakers (TrinPM10).",
         "RVAC SPD / FAC fuses",
       ));
     }
     if (varistorStops > 0) {
-      acRisk = Math.max(acRisk, varistorStops >= 2 ? 75 : 52);
+      const varFloor = recVar.band === "active" ? (varistorStops >= 2 ? 75 : 52)
+        : recVar.band === "monitoring" ? 34
+        : recVar.band === "stabilizing" ? 20 : 10;
+      acRisk = Math.max(acRisk, varFloor);
       findings.push(_finding(
-        varistorStops >= 2 ? "urgent" : "degraded", "ac_switchgear", slave,
-        `N${slave} Protection Varistor Failure (MOTIVO_PARO_VARISTORES ×${varistorStops})`,
+        _decaySeverity(varistorStops >= 2 ? "urgent" : "degraded", recVar.band), "ac_switchgear", slave,
+        _formatRecencyText(`N${slave} Protection Varistor Failure (MOTIVO_PARO_VARISTORES ×${varistorStops})`, recVar),
         "Replace triggered AC/DC surge protection varistors before re-energizing (TrinPM10).",
         "AC/DC Surge Varistors (RVAC/RVDC)",
       ));
     }
-    if (Number(n.chatter_count || 0) > 0) {
-      acRisk = Math.max(acRisk, Number(n.chatter_count) >= 2 ? 55 : 32);
+    if (rawChatter > 0) {
+      const chFloor = recChatter.band === "active" ? (rawChatter >= 2 ? 55 : 32)
+        : recChatter.band === "monitoring" ? (rawChatter >= 2 ? 34 : 24)
+        : recChatter.band === "stabilizing" ? 18 : 10;
+      acRisk = Math.max(acRisk, chFloor);
       findings.push(_finding(
-        Number(n.chatter_count) >= 2 ? "degraded" : "watch", "ac_switchgear", slave,
-        `N${slave} K1 contactor chatter ×${n.chatter_count} (<60 s short cycles)`,
+        _decaySeverity(rawChatter >= 2 ? "degraded" : "watch", recChatter.band), "ac_switchgear", slave,
+        _formatRecencyText(`N${slave} K1 contactor chatter ×${rawChatter} (<60 s short cycles)`, recChatter),
         "Inspect K1 main contacts & coil +15 V supply; chatter triggers IGBT FRAMA spikes.",
+        "AC Contactor K1",
+      ));
+    }
+    if (Number(stops.contactor || 0) > 0 && rawChatter === 0) {
+      const k1c = Number(stops.contactor);
+      findings.push(_finding(
+        _decaySeverity(k1c >= 3 ? "degraded" : "watch", recK1Stop.band), "ac_switchgear", slave,
+        _formatRecencyText(`N${slave} AC Contactor / K1 stop ×${k1c}`, recK1Stop),
+        "Inspect K1 contactor contacts, auxiliary feedback, and Q4 breaker mechanism.",
         "AC Contactor K1",
       ));
     }
@@ -1232,11 +1364,10 @@ function computeInverterHealth(inputs = {}) {
     const tempIntPeerScore = _remap(adjPeerIntDt, 5.0, 15.0);
     const tempIntScore = Math.max(tempIntAbsScore, tempIntPeerScore);
     const derateScore = _remap(derateMin, 30, 240);                // sustained derating only
-    const tripScore = _clamp(Math.max(normRate(thermalStops) * 24, normRate(bit5) * 22));
+    const tripScore = _clamp(Math.max(normRate(thermalStops) * 24, normRate(bit5) * 22) * recThermal.factor);
 
     const hasThermalFault = (
-      thermalStops > 0 ||
-      bit5 > 0 ||
+      ((thermalStops > 0 || bit5 > 0) && (recThermal.band === "active" || recThermal.band === "monitoring")) ||
       derateMin >= 90 ||
       Boolean(peer.open_ntc_fault) ||
       (tempIntP95 != null && tempIntP95 >= 74)
@@ -1589,6 +1720,9 @@ function computeInverterHealth(inputs = {}) {
     return (sevRank[b.severity] || 0) - (sevRank[a.severity] || 0);
   });
   for (const f of actionsSorted) {
+    // Resolved historical ("info") findings stay in top_findings/Passport for traceability
+    // but do NOT push urgent corrective maintenance actions onto otherwise healthy inverters.
+    if (f.severity === "info") continue;
     if (f.action && !actionSeen.has(f.action)) {
       actionSeen.add(f.action);
       recommendedActions.push({ severity: f.severity, pillar: f.pillar, action: f.action });
@@ -1734,6 +1868,7 @@ module.exports = {
   SOLAR_WINDOW_START_MIN,
   SOLAR_WINDOW_END_MIN,
   // Pure functions
+  computeFaultRecencyFactor,
   overlapsSolarWindow,
   buildPlantWideEventBuckets,
   filterHardwareAlarmRow,

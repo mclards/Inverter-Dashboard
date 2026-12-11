@@ -591,7 +591,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     wsUi,
     uiCols.length,
     `${plantName} — INVERTER FLEET HEALTH OVERVIEW`,
-    `4-pillar hardware model (Capacity 34%, IGBT 33%, AC/K1 23%, Clipping-Adjusted Cooling 10%) · Live-linked to all history sheets · ${spanStr} · Generated ${generatedPht} PHT`,
+    `4-pillar hardware model (Capacity 34%, IGBT 33%, AC/K1 23%, Clipping-Adjusted Cooling 10% · <=15d active / >15d recency decay) · Live-linked · ${spanStr} · Generated ${generatedPht} PHT`,
   );
 
   // Rows 4–5: Executive 2-Row KPI Metric Cards (live Excel formulas!)
@@ -883,10 +883,10 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
     const primaryText = _safeCell(inv.top_findings?.[0]?.text || "Nominal across all 4 hardware pillars");
     const primarySev = inv.top_findings?.[0]?.severity || "ok";
-    const issueClr = primarySev === "urgent" ? "FFB91C1C" : (primarySev === "degraded" ? "FFC2410C" : (primarySev === "watch" ? "FF92400E" : "FF475569"));
+    const issueClr = primarySev === "urgent" ? "FFB91C1C" : (primarySev === "degraded" ? "FFC2410C" : (primarySev === "watch" ? "FF92400E" : "FF64748B"));
     setC(20, primaryText, {
       wrapText: true,
-      font: { name: "Calibri", size: 9.5, color: { argb: issueClr } },
+      font: { name: "Calibri", size: 9.5, italic: primarySev === "info", color: { argb: issueClr } },
     });
 
     const recAction = _safeCell(inv.recommended_actions?.[0]?.action || (isOff ? "Inspect offline inverter / restore spare Power Blocks" : "Continue routine quarterly PMS"));

@@ -196,12 +196,23 @@ function countContactorStops(stopReasonRows) {
  *
  * so this function just sums them up. Safe on null.
  */
+function _popcount16(v) {
+  let x = (Number(v) | 0) & 0xFFFF;
+  x = x - ((x >> 1) & 0x5555);
+  x = (x & 0x3333) + ((x >> 2) & 0x3333);
+  x = (x + (x >> 4)) & 0x0F0F;
+  return ((x * 0x0101) >> 8) & 0xFF;
+}
+
+const MAX_PLAUSIBLE_ALARM_BITS = 8; // Rejects 0x7FFF / 0xFFFF commboard glitches
+
 function countContactorAlarmEpisodes(alarmRows) {
   if (!Array.isArray(alarmRows) || alarmRows.length === 0) return 0;
   let count = 0;
   for (const row of alarmRows) {
     const v = Number(row?.alarm_value);
-    if (Number.isFinite(v) && (v & ALARM_BIT_CONTACTOR_MASK) !== 0) count++;
+    if (!Number.isFinite(v) || _popcount16(v) > MAX_PLAUSIBLE_ALARM_BITS) continue;
+    if ((v & ALARM_BIT_CONTACTOR_MASK) !== 0) count++;
   }
   return count;
 }
@@ -216,8 +227,8 @@ function countContactorAlarmEpisodes(alarmRows) {
  * contactor will toggle quickly.
  *
  * Rows must include `ts` and `cleared_ts` (cleared_ts null = still
- * raised = NOT chatter, NOT counted). Rows with bit 11 not set are
- * ignored.
+ * raised = NOT chatter, NOT counted). Rows with bit 11 not set or
+ * Modbus/comm glitches (>8 bits set, e.g. 0x7FFF / 0xFFFF) are ignored.
  *
  * @param {Array} alarmRows — alarms rows (need ts, cleared_ts, alarm_value)
  * @param {Object} [opts]
@@ -230,7 +241,8 @@ function detectChatter(alarmRows, opts) {
   let count = 0;
   for (const row of alarmRows) {
     const v = Number(row?.alarm_value);
-    if (!Number.isFinite(v) || (v & ALARM_BIT_CONTACTOR_MASK) === 0) continue;
+    if (!Number.isFinite(v) || _popcount16(v) > MAX_PLAUSIBLE_ALARM_BITS) continue;
+    if ((v & ALARM_BIT_CONTACTOR_MASK) === 0) continue;
     const ts = Number(row?.ts);
     const cleared = Number(row?.cleared_ts);
     if (!Number.isFinite(ts) || !Number.isFinite(cleared) || cleared <= ts) continue;

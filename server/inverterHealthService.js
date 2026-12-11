@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "4e"; // v4e: Ingeteam DIGOS 226.73kW/78C clipping-aware thermal derating + pure 4-pillar hardware health
+const HEALTH_MODEL_VERSION = "4f"; // v4f: Reset-baseline-aware backfill + Ingeteam DIGOS 226.73kW/78C clipping-aware thermal derating + pure 4-pillar hardware health
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000; // inverter_5min_param updates every 5 min
 const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;     // 2-min TTL for live fleet assessments
 
@@ -1871,6 +1871,39 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
     list.push(r);
   }
 
+  // Load maintenance baseline-reset events once so historical backfill snapshots
+  // respect reset_baseline=1 cutoffs (e.g. new Power Block installs & major repairs)
+  // for any backfill date on/after the intervention timestamp.
+  const resetEventsByKey = new Map();
+  const resetRows = _safeAll(db, `
+    SELECT inverter, slave, subsystem, performed_at_ms
+      FROM inverter_maintenance_log
+     WHERE reset_baseline = 1 AND performed_at_ms IS NOT NULL
+  `);
+  for (const r of resetRows) {
+    const key = `${Number(r.inverter)}|${Number(r.slave || 0)}|${String(r.subsystem || "all")}`;
+    let list = resetEventsByKey.get(key);
+    if (!list) { list = []; resetEventsByKey.set(key, list); }
+    list.push(Number(r.performed_at_ms));
+  }
+  const getBackfillResetCutoff = (inv, slave, subsystem, baseCutoffMs, asOfMs) => {
+    let eff = Number(baseCutoffMs) || 0;
+    const keys = [
+      `${inv}|0|all`,
+      `${inv}|0|${subsystem}`,
+      `${inv}|${slave}|all`,
+      `${inv}|${slave}|${subsystem}`,
+    ];
+    for (const k of keys) {
+      const list = resetEventsByKey.get(k);
+      if (!list) continue;
+      for (const ts of list) {
+        if (ts <= asOfMs && ts > eff) eff = ts;
+      }
+    }
+    return eff;
+  };
+
   // Sample weekly for dates older than 30 days and daily for the most recent 30 days.
   // Crucially, treat any older date (<30d ago) as ALREADY covered if an existing snapshot
   // falls within ±6 days, so weekly-sampled history is truly idempotent across restarts!
@@ -1967,6 +2000,8 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
       let invDspStops = 0;
 
       for (const slave of configuredSlaves) {
+        const alarmCutoff = getBackfillResetCutoff(inv, slave, "all", winStartMs, dayEndMs);
+        const acCutoff = getBackfillResetCutoff(inv, slave, "ac_switchgear", winStartMs, dayEndMs);
         const rawAlarms = (alarmsByInvUnit.get(`${inv}|${slave}`) || [])
           .filter((a) => Number(a.ts || 0) <= dayEndMs && Number(a.ts || 0) >= winStartMs)
           .map((a) => ({
@@ -1975,14 +2010,18 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
             cleared_ts: a.cleared_ts != null && Number(a.cleared_ts) <= dayEndMs ? a.cleared_ts : dayEndMs,
           }));
         const critAlarms = inverterHealth.classifyCriticalAlarms(rawAlarms, {
-          cutoffMs: winStartMs,
+          cutoffMs: alarmCutoff,
           plantWideBuckets,
         });
+        const acAlarms = rawAlarms.filter((a) => Number(a.ts || 0) >= acCutoff);
         const stops = (allStopsByNode.get(`${ip}|${slave}`) || [])
           .filter((e) => e.read_at_ms <= dayEndMs && e.read_at_ms >= winStartMs);
         const stopCounts = _countStopsForNode(stops, {
-          igbt: winStartMs, cooling: winStartMs, ac_switchgear: winStartMs,
-          dc_insulation: winStartMs, control_comms: winStartMs,
+          igbt: getBackfillResetCutoff(inv, slave, "igbt", winStartMs, dayEndMs),
+          cooling: getBackfillResetCutoff(inv, slave, "cooling", winStartMs, dayEndMs),
+          ac_switchgear: acCutoff,
+          dc_insulation: getBackfillResetCutoff(inv, slave, "dc_insulation", winStartMs, dayEndMs),
+          control_comms: getBackfillResetCutoff(inv, slave, "control_comms", winStartMs, dayEndMs),
         });
         invDspStops += stopCounts.dsp;
         const peer = peerMap.get(`${ip}|${slave}`) || {};
@@ -1992,7 +2031,7 @@ function backfillInverterHealthHistory(ctx, opts = {}) {
           peer: { ...peer, is_online_now: peer.sample_count > 0 || reportsByInvDate.has(`${inv}|${dateStr}`) },
           critical_alarms: critAlarms,
           stop_counts: stopCounts,
-          chatter_count: acContactor.detectChatter(rawAlarms),
+          chatter_count: acContactor.detectChatter(acAlarms),
           is_online_now: peer.sample_count > 0 || reportsByInvDate.has(`${inv}|${dateStr}`),
           last_param_ts_ms: peer.last_param_ts_ms ?? (reportsByInvDate.has(`${inv}|${dateStr}`) ? dayEndMs : null),
         });
@@ -2330,7 +2369,7 @@ function updateMaintenanceLog(db, id, payload = {}) {
     : String(existing.notes || "");
   const performedBy = payload.performed_by != null && String(payload.performed_by).trim()
     ? String(payload.performed_by).trim().slice(0, 80)
-    : String(existing.performed_by || "OPERATOR");
+    : String(existing.performed_by || "Inverter Engineer");
   const performedAtMs = _parsePerformedAtMs(payload, Number(existing.performed_at_ms || Date.now()));
   const resetBaseline = payload.reset_baseline !== undefined
     ? (payload.reset_baseline === false || Number(payload.reset_baseline) === 0 ? 0 : 1)

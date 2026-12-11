@@ -495,11 +495,19 @@ async function run() {
       assert.strictEqual(uiWs.getCell(10, 20).value, "Primary Issue");
       assert.strictEqual(uiWs.getCell(10, 21).value, "Recommended Action");
       assert.strictEqual(uiWs.rowCount, 10 + fleet.inverters.length + 1, "Fleet Overview must have headers + all inverters + Fleet totals footer");
-      // Cross-sheet formula links present on Fleet Overview data rows
+      // Cross-sheet formula links & zero-clip text wrapping on Fleet Overview data rows
       assert.ok(String(uiWs.getCell(11, 16).value?.formula || "").startsWith("'Alarms History'!"), "HW Alarms must link to Alarms History");
       assert.ok(String(uiWs.getCell(11, 17).value?.formula || "").startsWith("Downtime!"), "Downtime must link to Downtime sheet");
       assert.ok(String(uiWs.getCell(11, 18).value?.formula || "").startsWith("'PMS History'!"), "Last PMS must link to PMS History");
       assert.ok(String(uiWs.getCell(11, 19).value?.formula || "").startsWith("'CMS History'!"), "CMS must link to CMS History");
+      assert.strictEqual(uiWs.getCell(11, 20).alignment?.wrapText, true, "Primary Issue must enable wrapText to avoid mid-word clipping");
+      assert.strictEqual(uiWs.getCell(11, 21).alignment?.wrapText, true, "Recommended Action must enable wrapText to avoid mid-word clipping");
+      let sawTallWrappedRow = false;
+      for (let r = 11; r <= 10 + fleet.inverters.length; r++) {
+        const recTxt = String(uiWs.getCell(r, 21).value || "");
+        if (recTxt.length > 65 && (uiWs.getRow(r).height || 0) >= 34) sawTallWrappedRow = true;
+      }
+      assert.strictEqual(sawTallWrappedRow, true, "Long Recommended Action rows must auto-expand row height for wrapped lines");
 
       // Sheet 2: Health Summary — NEWEST AT TOP -> OLDEST AT BOTTOM + cross-linked to Fleet Overview
       const hsWs = wbFleet.getWorksheet("Health Summary");
@@ -613,41 +621,72 @@ async function run() {
       });
       assert.strictEqual(foundNeutralized, true, "Expected leading apostrophe formula neutralization on Passport sheet");
 
-      // 3. IGBT Fleet XLSX
+      // 3. IGBT Fleet XLSX — verify BOTH live flat API shape AND legacy nested shape populate metrics cleanly
       const igbtBuf = await xlsx.buildIgbtFleetXlsx({
         generated_at_ms: now,
-        rolling_window_days: 90,
-        nodes: [{
-          inverter: 1, slave: 1, inverter_ip: "192.168.1.101",
-          health_score: 64.2, tier: "aging",
-          counts: { frama: 3, thermal: 2, pi_sat: 0 },
-          current_state: { temp_c: 68, iac_imbalance_pct: 5.5, temp_delta_yoy_c: 4.1 },
-          last_event: { motive_label: "FRAMA1", read_at_ms: now - 3600_000 },
-          data_quality_flags: [],
-        }],
-      });
+        rolling_window_days: 0,
+        nodes: [
+          {
+            inverter: 1, slave: 1, ip: "192.168.1.101",
+            health_score: 64.2, tier: "aging",
+            frama_total: 4, thermal_trips: 2, pi_ana_trips: 1,
+            temp_pe_now_c: 68.5, imbalance_pct: 5.5, yoy_drift_c: 4.1,
+            last_event_motive_name: "MOTIVO_PARO_FRAMA1",
+          },
+          {
+            inverter: 2, slave: 2, inverter_ip: "192.168.1.102",
+            health_score: 20, tier: "healthy",
+            counts: { frama: 1, thermal: 0, pi_sat: 0 },
+            current_state: { temp_c: 55, iac_imbalance_pct: 1.2, temp_delta_yoy_c: 0.4 },
+            last_event: { motive_label: "FRAMA1", read_at_ms: now - 3600_000 },
+          },
+        ],
+      }, { plantName: "ADSI Digos Plant" });
       assert.strictEqual(igbtBuf.slice(0, 2).toString("ascii"), "PK");
       const wbIgbt = new ExcelJS.Workbook();
       await wbIgbt.xlsx.load(igbtBuf);
       assert.strictEqual(wbIgbt.worksheets.length, 1);
+      const igbtWs = wbIgbt.getWorksheet("IGBT Modules");
+      assert.ok(String(igbtWs.getCell(2, 1).value).includes("All History"), "rolling_window_days=0 must label All History");
+      assert.strictEqual(igbtWs.getCell(5, 5).value, 4, "Flat API frama_total must map to FRAMA column");
+      assert.strictEqual(igbtWs.getCell(5, 8).value, 68.5, "Flat API temp_pe_now_c must map to TempCI column");
+      assert.strictEqual(igbtWs.getCell(5, 9).value, 5.5, "Flat API imbalance_pct must map to Iac Imbal column");
+      assert.strictEqual(igbtWs.getCell(5, 11).value, "MOTIVO_PARO_FRAMA1", "Flat API last_event_motive_name must map to Last Event");
+      assert.strictEqual(igbtWs.getCell(6, 5).value, 1, "Legacy nested counts.frama fallback must still work");
 
-      // 4. AC Contactor (K1) Fleet XLSX
+      // 4. AC Contactor (K1) Fleet XLSX — verify BOTH live flat API shape AND legacy nested shape populate metrics cleanly
       const ctBuf = await xlsx.buildContactorFleetXlsx({
         generated_at_ms: now,
-        rolling_window_days: 90,
-        nodes: [{
-          inverter: 1, slave: 1, inverter_ip: "192.168.1.101",
-          health_score: 42.5, tier: "watch",
-          counts: { contactor: 1, ac_prot: 0, chatter: 2 },
-          current_state: { vac_imbalance_pct: 1.4, conexiones_total: 12400, conexiones_30d: 42 },
-          last_event: { motive_label: "CONTACTOR", read_at_ms: now - 7200_000 },
-          data_quality_flags: [],
-        }],
-      });
+        rolling_window_days: 0,
+        nodes: [
+          {
+            inverter: 1, slave: 1, ip: "192.168.1.101",
+            health_score: 42.5, tier: "watch",
+            stop_count: 3, chatter_count: 2,
+            vac_imbalance_pct: 1.89, conex_lifetime: 26511,
+            last_event_motive_name: "MOTIVO_PARO_CONTACTOR",
+          },
+          {
+            inverter: 2, slave: 2, inverter_ip: "192.168.1.102",
+            health_score: 10, tier: "healthy",
+            counts: { contactor: 1, chatter: 0 },
+            current_state: { vac_imbalance_pct: 0.9, conexiones_total: 12400 },
+            last_event: { motive_label: "CONTACTOR", read_at_ms: now - 7200_000 },
+          },
+        ],
+      }, { plantName: "ADSI Digos Plant" });
       assert.strictEqual(ctBuf.slice(0, 2).toString("ascii"), "PK");
       const wbCt = new ExcelJS.Workbook();
       await wbCt.xlsx.load(ctBuf);
       assert.strictEqual(wbCt.worksheets.length, 1);
+      const ctWs = wbCt.getWorksheet("AC Contactor (K1)");
+      assert.ok(String(ctWs.getCell(2, 1).value).includes("All History"), "rolling_window_days=0 must label All History");
+      assert.strictEqual(ctWs.getCell(5, 5).value, 3, "Flat API stop_count must map to K1 Stops column");
+      assert.strictEqual(ctWs.getCell(5, 6).value, 2, "Flat API chatter_count must map to Chatter column");
+      assert.strictEqual(ctWs.getCell(5, 7).value, 1.89, "Flat API vac_imbalance_pct must map to Vac Imbal column");
+      assert.strictEqual(ctWs.getCell(5, 8).value, 26511, "Flat API conex_lifetime must map to Conex Lifetime column");
+      assert.strictEqual(ctWs.getCell(5, 9).value, "MOTIVO_PARO_CONTACTOR", "Flat API last_event_motive_name must map to Last Event");
+      assert.strictEqual(ctWs.getCell(6, 8).value, 12400, "Legacy nested conexiones_total fallback must still work");
     });
 
     await test("deleteMaintenanceLog removes entry and restores pre-reset risk score", () => {
@@ -792,6 +831,36 @@ async function run() {
       });
       assert.strictEqual(loggedNew.status, "verified_new");
       assert.strictEqual(loggedNew.verified_by_serial, true);
+    });
+
+    await test("backfillInverterHealthHistory respects reset_baseline=1 maintenance logs on/after intervention date", () => {
+      // Clear snapshots & seed a baseline reset on INV 1 at -36h (after -2d alarm, before yesterday EOD)
+      db.prepare(`DELETE FROM inverter_health_snapshot`).run();
+      const resetTs = now - 36 * 3600_000;
+      const entry = svc.addMaintenanceLog(db, {
+        inverter: 1,
+        slave: 0,
+        subsystem: "all",
+        record_type: "maintenance",
+        action_type: "Major Overhaul Baseline Reset",
+        performed_by: "Inverter Engineer",
+        performed_at_ms: resetTs,
+        reset_baseline: true,
+      });
+      const bf = svc.backfillInverterHealthHistory(ctx, { now, maxDays: 30 });
+      assert.ok(bf.rows_inserted > 0, "Expected backfill to write snapshots");
+      const snaps = db.prepare(`
+        SELECT timestamp_ms, critical_alarm_count, igbt_risk, health_pct
+          FROM inverter_health_snapshot
+         WHERE inverter = 1
+         ORDER BY timestamp_ms ASC
+      `).all();
+      assert.ok(snaps.length >= 2, "Expected pre-reset and post-reset INV 1 snapshots");
+      const preSnap = snaps[0];
+      const postSnap = snaps[snaps.length - 1];
+      assert.ok(preSnap.critical_alarm_count >= 3, "Pre-reset backfill snapshot must retain historical alarms");
+      assert.strictEqual(postSnap.critical_alarm_count, 0, "Post-reset backfill snapshot must exclude pre-reset alarms");
+      svc.deleteMaintenanceLog(db, entry.id);
     });
   } finally {
     env.cleanup();

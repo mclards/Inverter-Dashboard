@@ -86,6 +86,56 @@ function _pmsPeriodRank(period) {
   return yr * 10 + (order[m[2].toUpperCase()] || 0);
 }
 
+/**
+ * Estimate wrapped line count and safe row height (points) for one or more text cells
+ * so Excel never clips proportional Calibri text horizontally or vertically.
+ */
+function _estimateWrappedLines(text, colWidth, fontSize = 10, bold = false) {
+  const s = String(text ?? "");
+  if (!s) return 1;
+  // Conservative usable characters per line in Excel Calibri (accounts for cell padding + word boundaries)
+  const scale = (Number(fontSize) / 10) * (bold ? 1.1 : 1.0) * 1.12;
+  const usableChars = Math.max(6, Math.floor((Math.max(6, Number(colWidth || 12)) - 2.2) / scale));
+  let totalLines = 0;
+  for (const rawLine of s.split(/\r?\n/)) {
+    if (!rawLine) {
+      totalLines += 1;
+      continue;
+    }
+    // Simulate word wrapping so long words near right edge count accurately
+    const words = rawLine.split(/\s+/);
+    let curLen = 0;
+    let lines = 1;
+    for (const w of words) {
+      if (!w) continue;
+      if (w.length > usableChars) {
+        if (curLen > 0) { lines++; curLen = 0; }
+        lines += Math.ceil(w.length / usableChars) - 1;
+        curLen = w.length % usableChars || usableChars;
+      } else if (curLen === 0) {
+        curLen = w.length;
+      } else if (curLen + 1 + w.length <= usableChars) {
+        curLen += 1 + w.length;
+      } else {
+        lines++;
+        curLen = w.length;
+      }
+    }
+    totalLines += Math.max(1, lines);
+  }
+  return Math.max(1, totalLines);
+}
+
+function _calcRowHeightFromCells(specs, { minHeight = 22, maxHeight = 390, lineHeight = 14.5, pad = 8 } = {}) {
+  let maxLines = 1;
+  for (const sp of specs) {
+    if (!sp || sp.text == null || sp.text === "") continue;
+    const lines = _estimateWrappedLines(sp.text, sp.colW, sp.fontSize || 10, Boolean(sp.bold));
+    if (lines > maxLines) maxLines = lines;
+  }
+  return Math.min(maxHeight, Math.max(minHeight, Math.round((maxLines * lineHeight + pad) * 10) / 10));
+}
+
 // ─── Shared Executive Palette & Borders ──────────────────────────────────────
 
 const THIN_BORDER = {
@@ -250,12 +300,12 @@ function _writeInverterHeaderRow(ws, rowIdx, firstColLabel, invNumbers, colWidth
 
 function _writeCompactLegendRow(ws, rowIdx, items, totalCols) {
   const row = ws.getRow(rowIdx);
-  row.height = 22;
+  row.height = 24;
   const lbl = row.getCell(1);
   lbl.value = "LEGEND";
   lbl.fill = RANK_ROW_FILL;
   lbl.font = { name: "Calibri", size: 9, bold: true, color: { argb: "FF334155" } };
-  lbl.alignment = { vertical: "middle", horizontal: "center" };
+  lbl.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
   lbl.border = THIN_BORDER;
 
   let col = 2;
@@ -279,7 +329,7 @@ function _writeCompactLegendRow(ws, rowIdx, items, totalCols) {
     const c = row.getCell(col);
     c.value = item.label;
     c.font = item.font || { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF1E293B" } };
-    c.alignment = { vertical: "middle", horizontal: "center" };
+    c.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
     col = endCol + 1;
   }
 }
@@ -295,44 +345,55 @@ function _addCleanTableSheet(wb, { name, title, subtitle, tabColor, columns, row
   }
 
   const hdrRow = ws.getRow(hdrRowIdx);
-  hdrRow.height = 24;
+  hdrRow.height = 26;
   columns.forEach((col, i) => {
     const cell = hdrRow.getCell(i + 1);
     cell.value = col.label;
     cell.fill = MATRIX_HDR_FILL;
     cell.font = MATRIX_HDR_FONT;
     cell.border = THIN_BORDER;
-    cell.alignment = { vertical: "middle", horizontal: col.align || "center" };
+    cell.alignment = { vertical: "middle", horizontal: col.align || "center", wrapText: true };
     ws.getColumn(i + 1).width = col.width || 14;
   });
 
   rows.forEach((rowObj, rIdx) => {
     const r = ws.getRow(hdrRowIdx + 1 + rIdx);
-    r.height = 20;
     const zebra = rIdx % 2 === 1 ? ZEBRA_ROW_FILL : null;
+    const wrapSpecs = [];
     columns.forEach((col, cIdx) => {
       const cell = r.getCell(cIdx + 1);
       const raw = rowObj[col.key];
-      cell.value = _safeCell(raw);
+      const safeVal = _safeCell(raw);
+      cell.value = safeVal;
       cell.font = BODY_FONT;
       cell.border = SOFT_BORDER;
       if (zebra) cell.fill = zebra;
       if (col.numFmt && typeof raw === "number" && Number.isFinite(raw)) {
         cell.numFmt = col.numFmt;
       }
+      const colW = col.width || 14;
+      const isStr = typeof safeVal === "string" && safeVal.length > 0;
+      const shouldWrap = Boolean(col.wrap) || (isStr && (safeVal.includes("\n") || safeVal.length > Math.max(10, colW - 3)));
       cell.alignment = {
         vertical: "middle",
         horizontal: col.align || (typeof raw === "number" ? "right" : "left"),
+        ...(shouldWrap ? { wrapText: true } : {}),
       };
+      if (shouldWrap && isStr) {
+        wrapSpecs.push({ text: safeVal, colW, fontSize: 10, bold: false });
+      }
       if (tierColKey && col.key === tierColKey && raw) {
         const st = TABLE_TIER_STYLE[String(raw).toLowerCase()];
         if (st) {
           cell.fill = st.fill;
           cell.font = st.font;
-          cell.alignment = { vertical: "middle", horizontal: "center" };
+          cell.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
         }
       }
     });
+    r.height = wrapSpecs.length > 0
+      ? _calcRowHeightFromCells(wrapSpecs, { minHeight: 21, maxHeight: 380, lineHeight: 14.8, pad: 7 })
+      : 21;
   });
 
   ws.views = [{ state: "frozen", xSplit: 1, ySplit: hdrRowIdx }];
@@ -502,27 +563,27 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   // ═══════════════════════════════════════════════════════════════════════════
   const wsUi = wb.addWorksheet("Fleet Overview", { properties: { tabColor: { argb: "FF0F172A" } } });
   const uiCols = [
-    { key: "rank",    label: "#",                  width: 6.5,  align: "center" },
-    { key: "inv",     label: "Inverter",           width: 10.5, align: "left"   },
-    { key: "comm",    label: "Comm",               width: 8,    align: "center" },
-    { key: "ip",      label: "IP Address",         width: 14.5, align: "center" },
-    { key: "status",  label: "Status",             width: 11.5, align: "center" },
-    { key: "health",  label: "Health %",           width: 10.5, align: "center" },
-    { key: "trend",   label: "7d Δ",               width: 7.5,  align: "center" },
-    { key: "nodes",   label: "Nodes",              width: 8.5,  align: "center" },
-    { key: "n1",      label: "N1",                 width: 8,    align: "center" },
-    { key: "n2",      label: "N2",                 width: 8,    align: "center" },
-    { key: "n3",      label: "N3",                 width: 8,    align: "center" },
-    { key: "n4",      label: "N4",                 width: 8,    align: "center" },
-    { key: "igbt",    label: "IGBT",               width: 9,    align: "center" },
-    { key: "ac",      label: "AC / K1",            width: 9.5,  align: "center" },
-    { key: "cool",    label: "Cooling",            width: 9.5,  align: "center" },
-    { key: "alarms",  label: "HW Alarms",          width: 11,   align: "center" },
-    { key: "dt",      label: "Downtime",           width: 11.5, align: "center" },
-    { key: "pms",     label: "Last PMS",           width: 12,   align: "center" },
-    { key: "cms",     label: "CMS",                width: 7.5,  align: "center" },
-    { key: "issue",   label: "Primary Issue",      width: 48,   align: "left"   },
-    { key: "action",  label: "Recommended Action", width: 46,   align: "left"   },
+    { key: "rank",    label: "#",                  width: 8.5,  align: "center" },
+    { key: "inv",     label: "Inverter",           width: 11,   align: "left"   },
+    { key: "comm",    label: "Comm",               width: 8.5,  align: "center" },
+    { key: "ip",      label: "IP Address",         width: 15,   align: "center" },
+    { key: "status",  label: "Status",             width: 12.5, align: "center" },
+    { key: "health",  label: "Health %",           width: 11,   align: "center" },
+    { key: "trend",   label: "7d Δ",               width: 8,    align: "center" },
+    { key: "nodes",   label: "Nodes",              width: 9,    align: "center" },
+    { key: "n1",      label: "N1",                 width: 8.5,  align: "center" },
+    { key: "n2",      label: "N2",                 width: 8.5,  align: "center" },
+    { key: "n3",      label: "N3",                 width: 8.5,  align: "center" },
+    { key: "n4",      label: "N4",                 width: 8.5,  align: "center" },
+    { key: "igbt",    label: "IGBT",               width: 9.5,  align: "center" },
+    { key: "ac",      label: "AC / K1",            width: 10,   align: "center" },
+    { key: "cool",    label: "Cooling",            width: 10,   align: "center" },
+    { key: "alarms",  label: "HW Alarms",          width: 13,   align: "center" },
+    { key: "dt",      label: "Downtime",           width: 12.5, align: "center" },
+    { key: "pms",     label: "Last PMS",           width: 12.5, align: "center" },
+    { key: "cms",     label: "CMS",                width: 8.5,  align: "center" },
+    { key: "issue",   label: "Primary Issue",      width: 56,   align: "left"   },
+    { key: "action",  label: "Recommended Action", width: 62,   align: "left"   },
   ];
   uiCols.forEach((col, i) => { wsUi.getColumn(i + 1).width = col.width; });
 
@@ -538,8 +599,8 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const dataEndRow = dataStartRow + Math.max(0, invertersByUrgency.length - 1);
   const kpiLabelRow = wsUi.getRow(4);
   const kpiValRow = wsUi.getRow(5);
-  kpiLabelRow.height = 17;
-  kpiValRow.height = 25;
+  kpiLabelRow.height = 18;
+  kpiValRow.height = 28;
 
   const urgentCnt   = invertersByUrgency.filter((i) => i.tier === "eol").length;
   const degradedCnt = invertersByUrgency.filter((i) => i.tier === "aging").length;
@@ -630,12 +691,12 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     const lc = kpiLabelRow.getCell(card.c1);
     lc.value = card.label;
     lc.font = { name: "Calibri", size: 8.5, bold: true, color: { argb: card.lblClr } };
-    lc.alignment = { vertical: "bottom", horizontal: "center" };
+    lc.alignment = { vertical: "bottom", horizontal: "center", wrapText: true };
 
     const vc = kpiValRow.getCell(card.c1);
     vc.value = card.val;
     vc.font = { name: "Calibri", size: card.valSize || 13, bold: true, color: { argb: card.valClr } };
-    vc.alignment = { vertical: "middle", horizontal: "center" };
+    vc.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
     if (card.numFmt) vc.numFmt = card.numFmt;
   }
 
@@ -699,13 +760,13 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
   // Row 10: Crisp Navy Column Headers (Zero AutoFilter Arrows Clipping Text)
   const uiHdr = wsUi.getRow(10);
-  uiHdr.height = 25;
+  uiHdr.height = 26;
   uiCols.forEach((col, i) => {
     const cell = uiHdr.getCell(i + 1);
     cell.value = col.label;
     cell.fill = MATRIX_HDR_FILL;
     cell.font = MATRIX_HDR_FONT;
-    cell.alignment = { vertical: "middle", horizontal: col.align };
+    cell.alignment = { vertical: "middle", horizontal: col.align, wrapText: true };
     cell.border = THIN_BORDER;
   });
 
@@ -718,7 +779,6 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
   invertersByUrgency.forEach((inv, idx) => {
     const r = wsUi.getRow(dataStartRow + idx);
-    r.height = 21;
     const invNum = Number(inv.inverter);
     const invCol = invColByNum.get(invNum) || _colLetter(1 + invNum);
     const isOff = inv.tier === "offline" || (inv.future_proofing?.configured_stages ?? 0) === 0;
@@ -728,7 +788,11 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       const c = r.getCell(colIdx);
       c.value = val;
       c.border = SOFT_BORDER;
-      c.alignment = { vertical: "middle", horizontal: cellOpts.align || uiCols[colIdx - 1].align };
+      c.alignment = {
+        vertical: "middle",
+        horizontal: cellOpts.align || uiCols[colIdx - 1].align,
+        ...(cellOpts.wrapText ? { wrapText: true } : {}),
+      };
       c.font = cellOpts.font || BODY_FONT;
       if (cellOpts.fill) c.fill = cellOpts.fill;
       else if (rowBg) c.fill = rowBg;
@@ -817,29 +881,39 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       font: { name: "Calibri", size: 9.5, bold: cmsCnt >= 5, color: { argb: cmsCnt > 0 ? "FF334155" : "FF94A3B8" } },
     });
 
-    const primaryText = inv.top_findings?.[0]?.text || "Nominal across all 4 hardware pillars";
+    const primaryText = _safeCell(inv.top_findings?.[0]?.text || "Nominal across all 4 hardware pillars");
     const primarySev = inv.top_findings?.[0]?.severity || "ok";
     const issueClr = primarySev === "urgent" ? "FFB91C1C" : (primarySev === "degraded" ? "FFC2410C" : (primarySev === "watch" ? "FF92400E" : "FF475569"));
-    setC(20, _safeCell(primaryText), {
+    setC(20, primaryText, {
+      wrapText: true,
       font: { name: "Calibri", size: 9.5, color: { argb: issueClr } },
     });
 
-    const recAction = inv.recommended_actions?.[0]?.action || (isOff ? "Inspect offline inverter / restore spare Power Blocks" : "Continue routine quarterly PMS");
-    setC(21, _safeCell(recAction), {
+    const recAction = _safeCell(inv.recommended_actions?.[0]?.action || (isOff ? "Inspect offline inverter / restore spare Power Blocks" : "Continue routine quarterly PMS"));
+    setC(21, recAction, {
+      wrapText: true,
       font: { name: "Calibri", size: 9.5, color: { argb: "FF334155" } },
     });
+
+    // Dynamic height so Primary Issue & Recommended Action never clip mid-sentence
+    r.height = _calcRowHeightFromCells(
+      [
+        { text: primaryText, colW: uiCols[19].width, fontSize: 9.5 },
+        { text: recAction,   colW: uiCols[20].width, fontSize: 9.5 },
+      ],
+      { minHeight: 22, maxHeight: 160, lineHeight: 14.2, pad: 8 },
+    );
   });
 
   // Fleet Totals / Averages Footer Row
   const footerRowIdx = dataStartRow + invertersByUrgency.length;
   const fRow = wsUi.getRow(footerRowIdx);
-  fRow.height = 23;
   for (let col = 1; col <= uiCols.length; col++) {
     const fc = fRow.getCell(col);
     fc.fill = FOOTER_FILL;
     fc.font = FOOTER_FONT;
     fc.border = THIN_BORDER;
-    fc.alignment = { vertical: "middle", horizontal: uiCols[col - 1].align };
+    fc.alignment = { vertical: "middle", horizontal: uiCols[col - 1].align, wrapText: col >= 20 };
   }
   fRow.getCell(1).value = "Σ";
   fRow.getCell(2).value = `FLEET (${invCount})`;
@@ -876,8 +950,17 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     fRow.getCell(19).value = { formula: `SUM(S${dataStartRow}:S${dataEndRow})`, result: totalCmsFleet };
     fRow.getCell(19).numFmt = "#,##0";
   }
-  fRow.getCell(20).value = `${urgentCnt} Urgent · ${degradedCnt} Degraded · ${watchCnt} Watch · ${healthyCnt} Healthy · ${offlineCnt} Offline`;
-  fRow.getCell(21).value = `Lost Capacity: -${lostMwStr} MW  ·  Total Downtime: ${(totalDtMinFleet / 60).toFixed(1)} hrs`;
+  const footerSummaryTxt = `${urgentCnt} Urgent · ${degradedCnt} Degraded · ${watchCnt} Watch · ${healthyCnt} Healthy · ${offlineCnt} Offline`;
+  const footerCapTxt = `Lost Capacity: -${lostMwStr} MW  ·  Total Downtime: ${(totalDtMinFleet / 60).toFixed(1)} hrs`;
+  fRow.getCell(20).value = footerSummaryTxt;
+  fRow.getCell(21).value = footerCapTxt;
+  fRow.height = _calcRowHeightFromCells(
+    [
+      { text: footerSummaryTxt, colW: uiCols[19].width, fontSize: 10, bold: true },
+      { text: footerCapTxt,     colW: uiCols[20].width, fontSize: 10, bold: true },
+    ],
+    { minHeight: 24, maxHeight: 60, lineHeight: 14.5, pad: 8 },
+  );
 
   wsUi.views = [{ state: "frozen", xSplit: 2, ySplit: 10 }];
   _applyPrintSetup(wsUi, "9:10");
@@ -1058,7 +1141,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   rNodesAvg.border = THIN_BORDER;
 
   // Row 10: Date | Inv. #1 .. Inv. #N | Fleet Avg
-  _writeInverterHeaderRow(wsHealth, 10, "Date", invNumbers, 10.5, { label: "Fleet Avg", width: 12.5 });
+  _writeInverterHeaderRow(wsHealth, 10, "Date", invNumbers, 10.5, { label: "Fleet Avg", width: 16 });
 
   // Rows 11+: Daily Health matrix — NEWEST AT TOP -> OLDEST AT BOTTOM
   dailyDates.forEach((dStr, rIdx) => {
@@ -1318,7 +1401,8 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   });
 
   // Row 8: Date | Inv. #1 .. Inv. #N
-  _writeInverterHeaderRow(wsCms, 8, "Date", invNumbers, 28);
+  const CMS_COL_W = 34;
+  _writeInverterHeaderRow(wsCms, 8, "Date", invNumbers, CMS_COL_W);
 
   // Rows 9+: Non-empty CMS Dates NEWEST AT TOP -> OLDEST AT BOTTOM
   cmsDates.forEach((dStr, rIdx) => {
@@ -1331,7 +1415,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     dc.border = THIN_BORDER;
 
     const dayObj = cmsCells[dStr] || {};
-    let maxWrappedLines = 1;
+    const rowWrapSpecs = [];
     invNumbers.forEach((invNum, cIdx) => {
       const cell = row.getCell(2 + cIdx);
       cell.border = SOFT_BORDER;
@@ -1343,15 +1427,14 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         cell.fill = isNewPb ? CMS_NEWPB_FILL : CMS_EVENT_FILL;
         cell.font = { name: "Calibri", size: 9.5, color: { argb: isNewPb ? "FF065F46" : "FF1E293B" } };
         cell.alignment = { vertical: "top", horizontal: "left", wrapText: true };
-        const estLines = cleanTxt.split("\n").reduce((acc, ln) => acc + Math.max(1, Math.ceil(ln.length / 30)), 0);
-        if (estLines > maxWrappedLines) maxWrappedLines = estLines;
+        rowWrapSpecs.push({ text: cleanTxt, colW: CMS_COL_W, fontSize: 9.5 });
       } else {
         cell.value = "—";
         cell.font = MUTED_DASH_FONT;
         cell.alignment = { vertical: "middle", horizontal: "center" };
       }
     });
-    row.height = Math.min(200, Math.max(20, maxWrappedLines * 14.5 + 6));
+    row.height = _calcRowHeightFromCells(rowWrapSpecs, { minHeight: 22, maxHeight: 380, lineHeight: 14.5, pad: 8 });
   });
 
   wsCms.views = [{ state: "frozen", xSplit: 1, ySplit: 8 }];
@@ -1362,7 +1445,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   // ═══════════════════════════════════════════════════════════════════════════
   const alTotalCols = 1 + invCount;
   const wsAlarms = wb.addWorksheet("Alarms History", { properties: { tabColor: { argb: "FFDC2626" } } });
-  wsAlarms.getColumn(1).width = 21;
+  wsAlarms.getColumn(1).width = 24;
 
   _writeSheetTitleBlock(
     wsAlarms,
@@ -1470,9 +1553,10 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   });
 
   // Row 10: Date | Inv. #1 .. Inv. #N
-  _writeInverterHeaderRow(wsAlarms, 10, "Date", invNumbers, 15.5);
+  const ALARM_COL_W = 19;
+  _writeInverterHeaderRow(wsAlarms, 10, "Date", invNumbers, ALARM_COL_W);
 
-  const MAX_ALARM_LINES = 30;
+  const MAX_ALARM_LINES = 24;
   const RED_ALARM_FONT  = { name: "Calibri", size: 9, bold: true, color: { argb: "FFB91C1C" } };
   const STD_ALARM_FONT  = { name: "Calibri", size: 9, color: { argb: "FF374151" } };
   const MORE_ALARM_FONT = { name: "Calibri", size: 8.5, italic: true, color: { argb: "FF6B7280" } };
@@ -1488,7 +1572,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     dc.border = THIN_BORDER;
 
     const dayObj = alarmsCells[dStr] || {};
-    let maxLines = 1;
+    const rowWrapSpecs = [];
     invNumbers.forEach((invNum, cIdx) => {
       const cell = row.getCell(2 + cIdx);
       cell.border = SOFT_BORDER;
@@ -1508,26 +1592,29 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
       const slice = list.slice(0, MAX_ALARM_LINES);
       const runs = [];
+      const plainLines = [];
       slice.forEach((item, i) => {
         const prefix = i === 0 ? "" : "\n";
         const nodeSfx = item.unit ? ` (N${item.unit})` : "";
+        const lineTxt = `- ${item.hex}${nodeSfx}`;
+        plainLines.push(lineTxt);
         runs.push({
-          text: `${prefix}- ${item.hex}${nodeSfx}`,
+          text: `${prefix}${lineTxt}`,
           font: item.degrading ? RED_ALARM_FONT : STD_ALARM_FONT,
         });
       });
-      let lineCount = slice.length;
       if (count > MAX_ALARM_LINES) {
+        const moreTxt = `... (+${count - MAX_ALARM_LINES} more)`;
+        plainLines.push(moreTxt);
         runs.push({
-          text: `\n... (+${count - MAX_ALARM_LINES} more)`,
+          text: `\n${moreTxt}`,
           font: MORE_ALARM_FONT,
         });
-        lineCount += 1;
       }
       cell.value = { richText: runs };
-      if (lineCount > maxLines) maxLines = lineCount;
+      rowWrapSpecs.push({ text: plainLines.join("\n"), colW: ALARM_COL_W, fontSize: 9, bold: true });
     });
-    row.height = Math.min(260, Math.max(19, maxLines * 13 + 6));
+    row.height = _calcRowHeightFromCells(rowWrapSpecs, { minHeight: 20, maxHeight: 390, lineHeight: 14.0, pad: 8 });
   });
 
   wsAlarms.views = [{ state: "frozen", xSplit: 1, ySplit: 10 }];
@@ -1713,11 +1800,13 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
  *    - Sheet 3: Critical Alarms
  *    - Sheet 4: PMS & Spare Parts
  */
-async function buildSingleInverterPassportXlsx(passportData) {
+async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   const wb = new ExcelJS.Workbook();
   wb.creator = "ADSI Inverter Dashboard";
   wb.created = new Date();
+  wb.calcProperties.fullCalcOnLoad = true;
 
+  const plantName = String(opts?.plantName || "ADSI Solar Plant").trim().toUpperCase();
   const inv = passportData?.inverter || {};
   const invTag = `INV ${String(inv.inverter || "").padStart(2, "0")}`;
   const generatedPht = _fmtManilaTs(passportData?.generated_at_ms || Date.now());
@@ -1735,15 +1824,15 @@ async function buildSingleInverterPassportXlsx(passportData) {
   ];
   _addCleanTableSheet(wb, {
     name: "Summary",
-    title: `${invTag} — INVERTER HEALTH PASSPORT SUMMARY`,
+    title: `${plantName} — ${invTag} INVERTER HEALTH PASSPORT SUMMARY`,
     subtitle: `IP: ${inv.ip || "—"} · Active Nodes: ${inv.future_proofing?.configured_stages ?? 0}/4 · Window: ${passportData?.window_label || "All History"} · Generated ${generatedPht} PHT`,
     tabColor: "FF0F172A",
     tierColKey: "status",
     columns: [
-      { key: "item", label: "Subsystem", width: 26 },
-      { key: "status", label: "Status", width: 12, align: "center" },
-      { key: "health_pct", label: "Health %", width: 11, numFmt: "0.0" },
-      { key: "detail", label: "Findings", width: 58 },
+      { key: "item", label: "Subsystem", width: 28 },
+      { key: "status", label: "Status", width: 13, align: "center" },
+      { key: "health_pct", label: "Health %", width: 12, numFmt: "0.0" },
+      { key: "detail", label: "Findings", width: 68, wrap: true },
     ],
     rows: sumRows,
   });
@@ -1762,20 +1851,20 @@ async function buildSingleInverterPassportXlsx(passportData) {
   }));
   _addCleanTableSheet(wb, {
     name: "Nodes (N1-N4)",
-    title: `${invTag} — POWER NODES BREAKDOWN (N1–N4)`,
+    title: `${plantName} — ${invTag} POWER NODES BREAKDOWN (N1–N4)`,
     subtitle: "Per-node thermal delta, current/voltage imbalance, scored hardware alarms & top finding",
     tabColor: "FF16A34A",
     tierColKey: "status",
     columns: [
-      { key: "stage", label: "Node", width: 9, align: "center" },
-      { key: "status", label: "Status", width: 12, align: "center" },
-      { key: "health_pct", label: "Health %", width: 11, numFmt: "0.0" },
-      { key: "temp_ci", label: "TempCI °C", width: 11, numFmt: "0.0" },
-      { key: "peer_dt", label: "Peer ΔT °C", width: 11, numFmt: "+0.0;-0.0;0.0" },
-      { key: "iac_imbal", label: "Iac Imbal %", width: 12, numFmt: "0.00" },
-      { key: "vac_imbal", label: "Vac Imbal %", width: 12, numFmt: "0.00" },
-      { key: "alarms", label: "HW Alarms", width: 12, numFmt: "#,##0" },
-      { key: "issue", label: "Top Finding", width: 44 },
+      { key: "stage", label: "Node", width: 9.5, align: "center" },
+      { key: "status", label: "Status", width: 13, align: "center" },
+      { key: "health_pct", label: "Health %", width: 12, numFmt: "0.0" },
+      { key: "temp_ci", label: "TempCI °C", width: 13.5, numFmt: "0.0" },
+      { key: "peer_dt", label: "Peer ΔT °C", width: 13.5, numFmt: "+0.0;-0.0;0.0" },
+      { key: "iac_imbal", label: "Iac Imbal %", width: 14, numFmt: "0.00" },
+      { key: "vac_imbal", label: "Vac Imbal %", width: 14, numFmt: "0.00" },
+      { key: "alarms", label: "HW Alarms", width: 13, numFmt: "#,##0" },
+      { key: "issue", label: "Top Finding", width: 56, wrap: true },
     ],
     rows: stageRows,
   });
@@ -1791,17 +1880,17 @@ async function buildSingleInverterPassportXlsx(passportData) {
   }));
   _addCleanTableSheet(wb, {
     name: "Critical Alarms",
-    title: `${invTag} — SOLAR-WINDOW HARDWARE CRITICAL ALARMS`,
+    title: `${plantName} — ${invTag} SOLAR-WINDOW HARDWARE CRITICAL ALARMS`,
     subtitle: "Newest event at top · Genuine inverter hardware fault episodes (>= 5s, excluding external grid & night noise)",
     tabColor: "FFDC2626",
     tierColKey: "status",
     columns: [
-      { key: "ts", label: "Date / Time", width: 18, align: "center" },
-      { key: "stage", label: "Node", width: 9, align: "center" },
-      { key: "code", label: "Code", width: 10, align: "center" },
-      { key: "alarm", label: "Critical Alarm", width: 42 },
-      { key: "duration_min", label: "Duration (min)", width: 15, numFmt: "0.0" },
-      { key: "status", label: "Status", width: 11, align: "center" },
+      { key: "ts", label: "Date / Time", width: 19, align: "center" },
+      { key: "stage", label: "Node", width: 9.5, align: "center" },
+      { key: "code", label: "Code", width: 11, align: "center" },
+      { key: "alarm", label: "Critical Alarm", width: 54, wrap: true },
+      { key: "duration_min", label: "Duration (min)", width: 16.5, numFmt: "0.0" },
+      { key: "status", label: "Status", width: 12, align: "center" },
     ],
     rows: alRows,
   });
@@ -1820,19 +1909,19 @@ async function buildSingleInverterPassportXlsx(passportData) {
   }));
   _addCleanTableSheet(wb, {
     name: "PMS & Spare Parts",
-    title: `${invTag} — PMS & CORRECTIVE MAINTENANCE (CMS) LOG`,
+    title: `${plantName} — ${invTag} PMS & CORRECTIVE MAINTENANCE (CMS) LOG`,
     subtitle: "Newest activity at top · Preventive maintenance services, spare parts used & Power Block replacements",
     tabColor: "FF0D9488",
     columns: [
-      { key: "date", label: "Date", width: 13, align: "center" },
-      { key: "type", label: "Type", width: 14, align: "center" },
-      { key: "stage", label: "Node", width: 11, align: "center" },
+      { key: "date", label: "Date", width: 13.5, align: "center" },
+      { key: "type", label: "Type", width: 16, align: "center" },
+      { key: "stage", label: "Node", width: 12, align: "center" },
       { key: "part_code", label: "Part / Ref", width: 18, align: "center" },
-      { key: "qty", label: "Qty", width: 7, numFmt: "#,##0.##" },
-      { key: "action", label: "Action / Replacement", width: 34 },
-      { key: "subsystem", label: "Subsystem", width: 14, align: "center" },
-      { key: "performed_by", label: "Performed By", width: 24 },
-      { key: "notes", label: "Details / Checklist", width: 58 },
+      { key: "qty", label: "Qty", width: 8, numFmt: "#,##0.##" },
+      { key: "action", label: "Action / Replacement", width: 42, wrap: true },
+      { key: "subsystem", label: "Subsystem", width: 16, align: "center" },
+      { key: "performed_by", label: "Performed By", width: 32, wrap: true },
+      { key: "notes", label: "Details / Checklist", width: 68, wrap: true },
     ],
     rows: passMaintRows,
   });
@@ -1844,44 +1933,49 @@ async function buildSingleInverterPassportXlsx(passportData) {
 /**
  * 3. Tidy IGBT Modules Fleet Workbook (.xlsx)
  */
-async function buildIgbtFleetXlsx(igbtData) {
+async function buildIgbtFleetXlsx(igbtData, opts = {}) {
   const wb = new ExcelJS.Workbook();
   wb.creator = "ADSI Inverter Dashboard";
   wb.created = new Date();
+  wb.calcProperties.fullCalcOnLoad = true;
 
+  const plantName = String(opts?.plantName || "ADSI Solar Plant").trim().toUpperCase();
   const generatedPht = _fmtManilaTs(igbtData?.generated_at_ms || Date.now());
+  const winLbl = igbtData?.rolling_window_days === 0
+    ? "All History"
+    : `${igbtData?.rolling_window_days || 90} days`;
   const rows = (igbtData?.nodes || []).map((n) => ({
     inverter: `Inverter ${n.inverter}`,
     stage: `N${n.slave}`,
     status: n.tier ? (n.tier === "eol" ? "Urgent" : n.tier === "aging" ? "Degraded" : n.tier === "watch" ? "Watch" : "Healthy") : "Offline",
-    health_pct: n.health_score != null ? Math.round((100 - n.health_score) * 10) / 10 : null,
-    frama: n.counts?.frama || 0,
-    thermal: n.counts?.thermal || 0,
-    pi_sat: n.counts?.pi_sat || 0,
-    temp_c: n.current_state?.temp_c ?? null,
-    iac_imbal: n.current_state?.iac_imbalance_pct ?? null,
-    yoy_drift: n.current_state?.temp_delta_yoy_c ?? null,
-    last_event: n.last_event?.motive_label || "—",
+    health_pct: n.health_score != null ? Math.round((100 - Number(n.health_score)) * 10) / 10 : null,
+    frama: Number(n.frama_total ?? n.counts?.frama ?? 0),
+    thermal: Number(n.thermal_trips ?? n.counts?.thermal ?? 0),
+    pi_sat: Number(n.pi_ana_trips ?? n.counts?.pi_sat ?? 0),
+    temp_c: n.temp_pe_now_c ?? n.current_state?.temp_c ?? null,
+    iac_imbal: n.imbalance_pct ?? n.current_state?.iac_imbalance_pct ?? null,
+    yoy_drift: n.yoy_drift_c ?? n.current_state?.temp_delta_yoy_c ?? null,
+    last_event: n.last_event_motive_name || n.last_event?.motive_label || "—",
   }));
 
   _addCleanTableSheet(wb, {
     name: "IGBT Modules",
-    title: "ADSI PLANT — IGBT MODULE AGING & THERMAL DRIFT REPORT",
-    subtitle: `Rolling Window: ${igbtData?.rolling_window_days || 90} days · Generated ${generatedPht} PHT`,
+    title: `${plantName} — IGBT MODULE AGING & THERMAL DRIFT REPORT`,
+    subtitle: `Window: ${winLbl} · Generated ${generatedPht} PHT`,
     tabColor: "FF1D4ED8",
     tierColKey: "status",
     columns: [
-      { key: "inverter", label: "Inverter", width: 13 },
-      { key: "stage", label: "Node", width: 9, align: "center" },
-      { key: "status", label: "Status", width: 12, align: "center" },
-      { key: "health_pct", label: "Health %", width: 11, numFmt: "0.0" },
-      { key: "frama", label: "FRAMA", width: 9, numFmt: "#,##0" },
-      { key: "thermal", label: "Thermal", width: 9, numFmt: "#,##0" },
-      { key: "pi_sat", label: "PI Sat", width: 9, numFmt: "#,##0" },
-      { key: "temp_c", label: "TempCI °C", width: 11, numFmt: "0.0" },
-      { key: "iac_imbal", label: "Iac Imbal %", width: 12, numFmt: "0.00" },
-      { key: "yoy_drift", label: "YoY Drift °C", width: 12, numFmt: "+0.00;-0.00;0.00" },
-      { key: "last_event", label: "Last Event", width: 22 },
+      { key: "inverter", label: "Inverter", width: 13.5 },
+      { key: "stage", label: "Node", width: 9.5, align: "center" },
+      { key: "status", label: "Status", width: 13, align: "center" },
+      { key: "health_pct", label: "Health %", width: 12, numFmt: "0.0" },
+      { key: "frama", label: "FRAMA", width: 10.5, numFmt: "#,##0" },
+      { key: "thermal", label: "Thermal", width: 11, numFmt: "#,##0" },
+      { key: "pi_sat", label: "PI Sat", width: 10, numFmt: "#,##0" },
+      { key: "temp_c", label: "TempCI °C", width: 13.5, numFmt: "0.0" },
+      { key: "iac_imbal", label: "Iac Imbal %", width: 14, numFmt: "0.00" },
+      { key: "yoy_drift", label: "YoY Drift °C", width: 14.5, numFmt: "+0.00;-0.00;0.00" },
+      { key: "last_event", label: "Last Event", width: 28, wrap: true },
     ],
     rows,
   });
@@ -1893,40 +1987,45 @@ async function buildIgbtFleetXlsx(igbtData) {
 /**
  * 4. Tidy AC Contactor (K1) Fleet Workbook (.xlsx)
  */
-async function buildContactorFleetXlsx(ctData) {
+async function buildContactorFleetXlsx(ctData, opts = {}) {
   const wb = new ExcelJS.Workbook();
   wb.creator = "ADSI Inverter Dashboard";
   wb.created = new Date();
+  wb.calcProperties.fullCalcOnLoad = true;
 
+  const plantName = String(opts?.plantName || "ADSI Solar Plant").trim().toUpperCase();
   const generatedPht = _fmtManilaTs(ctData?.generated_at_ms || Date.now());
+  const winLbl = ctData?.rolling_window_days === 0
+    ? "All History"
+    : `${ctData?.rolling_window_days || 90} days`;
   const rows = (ctData?.nodes || []).map((n) => ({
     inverter: `Inverter ${n.inverter}`,
     stage: `N${n.slave}`,
     status: n.tier ? (n.tier === "eol" ? "Urgent" : n.tier === "aging" ? "Degraded" : n.tier === "watch" ? "Watch" : "Healthy") : "Offline",
-    health_pct: n.health_score != null ? Math.round((100 - n.health_score) * 10) / 10 : null,
-    stops: n.counts?.contactor || 0,
-    chatter: n.counts?.chatter || 0,
-    vac_imbal: n.current_state?.vac_imbalance_pct ?? null,
-    conex_total: n.current_state?.conexiones_total ?? null,
-    last_event: n.last_event?.motive_label || "—",
+    health_pct: n.health_score != null ? Math.round((100 - Number(n.health_score)) * 10) / 10 : null,
+    stops: Number(n.stop_count ?? n.counts?.contactor ?? 0),
+    chatter: Number(n.chatter_count ?? n.counts?.chatter ?? 0),
+    vac_imbal: n.vac_imbalance_pct ?? n.current_state?.vac_imbalance_pct ?? null,
+    conex_total: n.conex_lifetime ?? n.current_state?.conexiones_total ?? null,
+    last_event: n.last_event_motive_name || n.last_event?.motive_label || "—",
   }));
 
   _addCleanTableSheet(wb, {
     name: "AC Contactor (K1)",
-    title: "ADSI PLANT — AC CONTACTOR (K1) WEAR & CHATTER REPORT",
-    subtitle: `Rolling Window: ${ctData?.rolling_window_days || 90} days · Generated ${generatedPht} PHT`,
+    title: `${plantName} — AC CONTACTOR (K1) WEAR & CHATTER REPORT`,
+    subtitle: `Window: ${winLbl} · Generated ${generatedPht} PHT`,
     tabColor: "FF4338CA",
     tierColKey: "status",
     columns: [
-      { key: "inverter", label: "Inverter", width: 13 },
-      { key: "stage", label: "Node", width: 9, align: "center" },
-      { key: "status", label: "Status", width: 12, align: "center" },
-      { key: "health_pct", label: "Health %", width: 11, numFmt: "0.0" },
-      { key: "stops", label: "K1 Stops", width: 10, numFmt: "#,##0" },
-      { key: "chatter", label: "Chatter", width: 10, numFmt: "#,##0" },
-      { key: "vac_imbal", label: "Vac Imbal %", width: 12, numFmt: "0.00" },
-      { key: "conex_total", label: "Conex Lifetime", width: 15, numFmt: "#,##0" },
-      { key: "last_event", label: "Last Event", width: 22 },
+      { key: "inverter", label: "Inverter", width: 13.5 },
+      { key: "stage", label: "Node", width: 9.5, align: "center" },
+      { key: "status", label: "Status", width: 13, align: "center" },
+      { key: "health_pct", label: "Health %", width: 12, numFmt: "0.0" },
+      { key: "stops", label: "K1 Stops", width: 12, numFmt: "#,##0" },
+      { key: "chatter", label: "Chatter", width: 11, numFmt: "#,##0" },
+      { key: "vac_imbal", label: "Vac Imbal %", width: 14, numFmt: "0.00" },
+      { key: "conex_total", label: "Conex Lifetime", width: 16.5, numFmt: "#,##0" },
+      { key: "last_event", label: "Last Event", width: 28, wrap: true },
     ],
     rows,
   });

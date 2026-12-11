@@ -29697,23 +29697,26 @@ function attachInverterHealthControls() {
     xlsxBtn.dataset.bound = "1";
     xlsxBtn.addEventListener("click", () => {
       const tab = getActivePeTab();
+      const winParam = getInverterHealthWindowParam();
+      const winTag = winParam === "all" ? "all-history" : `${winParam}d`;
+      const todayIso = new Date().toISOString().split("T")[0];
       if (tab === "inverter" || tab === "pms" || tab === "cms") {
         triggerHealthXlsxDownload(
           xlsxBtn,
-          `/api/inverter-health/fleet.xlsx?days=${encodeURIComponent(getInverterHealthWindowParam())}`,
-          `adsi-inverter-health-fleet-${getInverterHealthWindowParam()}-${new Date().toISOString().split("T")[0]}.xlsx`,
+          `/api/inverter-health/fleet.xlsx?days=${encodeURIComponent(winParam)}`,
+          `adsi-inverter-health-fleet-${winTag}-${todayIso}.xlsx`,
         );
       } else if (tab === "contactor") {
         triggerHealthXlsxDownload(
           xlsxBtn,
-          `/api/contactor/fleet.xlsx?days=${getIgbtWindowDays()}`,
-          `adsi-contactor-fleet-${getIgbtWindowDays()}d-${new Date().toISOString().split("T")[0]}.xlsx`,
+          `/api/contactor/fleet.xlsx?days=${encodeURIComponent(winParam)}`,
+          `adsi-contactor-fleet-${winTag}-${todayIso}.xlsx`,
         );
       } else {
         triggerHealthXlsxDownload(
           xlsxBtn,
-          `/api/igbt/fleet.xlsx?days=${getIgbtWindowDays()}`,
-          `adsi-igbt-fleet-${getIgbtWindowDays()}d-${new Date().toISOString().split("T")[0]}.xlsx`,
+          `/api/igbt/fleet.xlsx?days=${encodeURIComponent(winParam)}`,
+          `adsi-igbt-fleet-${winTag}-${todayIso}.xlsx`,
         );
       }
     });
@@ -31717,6 +31720,7 @@ function renderCmsWorkspace() {
         showToast(st.editingEntry ? `CMS updated for INV ${String(inv).padStart(2, "0")}` : `CMS logged for INV ${String(inv).padStart(2, "0")}`, "success", 2800);
         st.editingEntry = null;
         await loadAndRenderCmsWorkspace();
+        refreshInverterCardHealthBadges().catch(() => {});
       } catch (e) {
         showToast(`CMS save failed: ${e.message}`, "fault", 4000);
       } finally {
@@ -31763,6 +31767,7 @@ function renderCmsWorkspace() {
         if (st.editingEntry && Number(st.editingEntry.id) === id) st.editingEntry = null;
         showToast("CMS record deleted", "success", 2500);
         await loadAndRenderCmsWorkspace();
+        refreshInverterCardHealthBadges().catch(() => {});
       } catch (e) {
         showToast(`Delete failed: ${e.message}`, "fault", 4000);
       }
@@ -31774,11 +31779,11 @@ function renderCmsWorkspace() {
 
 async function refreshInverterCardHealthBadges() {
   try {
-    const res = await fetch(`/api/inverter-health/fleet?days=90&_t=${Date.now()}`);
+    const res = await fetch(`/api/inverter-health/fleet?days=all&_t=${Date.now()}`);
     if (!res.ok) return;
     const data = await res.json();
     if (!data?.ok || !Array.isArray(data.inverters)) return;
-    _invHealthFleetCache = data;
+    if (getInverterHealthWindowParam() === "all") _invHealthFleetCache = data;
     applyInverterCardHealthBadges(data.inverters);
   } catch (_) {}
 }

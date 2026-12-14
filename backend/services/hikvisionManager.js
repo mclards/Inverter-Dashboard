@@ -29,14 +29,18 @@ function resolveRuntimeRoot() {
 
 const PROGRAMDATA_ROOT = resolveRuntimeRoot();
 const API_HOST = "127.0.0.1";
-const API_PORT = 1994;
+const API_PORT = Number(process.env.HIKVISION_GO2RTC_API_PORT || 1994);
 // go2rtc's FFmpeg source publishes its transcoded output back through the
 // embedded RTSP module. The general Tapo go2rtc instance owns the default
 // 8554 port, so the Hikvision instance needs an isolated loopback listener.
 // If this listener cannot bind, go2rtc otherwise stays alive while returning
 // an empty HTTP 200 HLS manifest for hikvision_browser.
 const RTSP_PORT = 8564;
-const WEBRTC_PORT = 8565;
+const WEBRTC_PORT = Number(process.env.HIKVISION_WEBRTC_PORT || 8565);
+const EFFECTIVE_RTSP_PORT = Number(process.env.HIKVISION_RTSP_PORT || RTSP_PORT);
+function resolveBoundPort(port) {
+  return port === RTSP_PORT ? EFFECTIVE_RTSP_PORT : port;
+}
 const STREAM_DIRECT = "hikvision_direct";
 const STREAM_BROWSER = "hikvision_browser";
 const STREAM_COMPAT = "hikvision_compatible";
@@ -245,6 +249,7 @@ function writeRuntimeConfig(cfg) {
       h264: h264Template,
     },
   };
+  doc.rtsp.listen = `${API_HOST}:${EFFECTIVE_RTSP_PORT}`;
   const file = runtimeConfigPath();
   fs.writeFileSync(file, JSON.stringify(doc, null, 2), { encoding: "utf8", mode: 0o600 });
   return file;
@@ -484,16 +489,18 @@ function stopHealthLoop() {
 }
 
 function isPortFree(port) {
+  const targetPort = resolveBoundPort(port);
   return new Promise((resolve) => {
     const server = net.createServer();
     server.once("error", () => resolve(false));
-    server.listen(port, API_HOST, () => server.close(() => resolve(true)));
+    server.listen(targetPort, API_HOST, () => server.close(() => resolve(true)));
   });
 }
 
 function isPortListening(port, timeoutMs = 500) {
+  const targetPort = resolveBoundPort(port);
   return new Promise((resolve) => {
-    const socket = net.createConnection({ host: API_HOST, port });
+    const socket = net.createConnection({ host: API_HOST, port: targetPort });
     let settled = false;
     const finish = (listening) => {
       if (settled) return;
@@ -664,7 +671,7 @@ function getStatus() {
     crashCount,
     lastHealthTs,
     apiPort: API_PORT,
-    rtspPort: RTSP_PORT,
+    rtspPort: EFFECTIVE_RTSP_PORT,
     webrtcPort: WEBRTC_PORT,
     selectedStream: selectedStream(),
     config: sanitizeConfig(activeConfig || {}, { redact: true }),

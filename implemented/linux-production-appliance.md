@@ -1,5 +1,27 @@
 # Linux Production Appliance
 
+## Deployment corrections — 2026-12-14
+
+- Read-only appliance preflight found the forecast worker failed while the
+  gateway, telemetry, go2rtc, and Tailscale were active. The worker attempted
+  to create `/opt/inverter-dashboard/storage/weather` and raised a permission
+  error despite explicit canonical runtime environment settings.
+- Both forecast entry points now use the explicit operator environment or
+  canonical platform runtime root. Repository storage never implicitly
+  activates portable mode, and the application database resolves to `adsi.db`.
+  A focused regression test covers 24 platform/path/filesystem combinations.
+- Bootstrap and repeat updates reject dirty checkouts and use only
+  fast-forward merges. Tests exercise clean, dirty, and diverged cases without
+  changing an actual checkout.
+- Production preflight confirmed a clean checkout at `a844bc2`, a route to the
+  configured inverter subnet, and all four topology maps with 27 inverters
+  and 94 configured nodes. These checks establish the pre-deployment baseline;
+  service recovery and fresh polling require post-deployment verification.
+- Release verification: all 127 discovered Node suites passed with the native
+  Electron ABI unchanged; changed JavaScript passed syntax checks, Python
+  entry points compiled, Linux shell syntax passed, and paired browser/health
+  assets matched. The original smoke-summary file was preserved.
+
 ## Current contract
 
 - `/opt/inverter-dashboard` remains a Git checkout owned by the dedicated

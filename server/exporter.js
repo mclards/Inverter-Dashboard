@@ -830,7 +830,7 @@ async function ensureForecastExportSubfolder(outPath, subFolder) {
   if (!absolute) throw new Error('[exporter] Forecast export path is missing.');
 
   const base = path.resolve(
-    String(getSetting('csvSavePath', 'C:\\Logs\\InverterDashboard') || 'C:\\Logs\\InverterDashboard'),
+    String(getSetting('csvSavePath', 'C:\\Logs\\Inverter-Dashboard') || 'C:\\Logs\\Inverter-Dashboard'),
   );
   if (!isPathInsideBase(base, absolute)) {
     return absolute;
@@ -1084,7 +1084,7 @@ function collectSolcastRowsForRange(startTs, endTs) {
 
 function getExportBaseDir() {
   const isWin = process.platform === "win32";
-  const defaultBase = isWin ? 'C:\\Logs\\InverterDashboard' : path.join(path.dirname(DATA_DIR), 'exports');
+  const defaultBase = isWin ? 'C:\\Logs\\Inverter-Dashboard' : path.join(path.dirname(DATA_DIR), 'exports');
   const configured = String(getSetting('csvSavePath', defaultBase) || '').trim();
   if (!isWin && (/^[A-Za-z]:[\\/]/.test(configured) || configured.includes('\\'))) {
     return path.resolve(defaultBase);

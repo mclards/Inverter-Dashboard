@@ -102,13 +102,7 @@ PORTABLE_ROOT_RAW = str(
     or os.getenv("ADSI_PORTABLE_DATA_DIR")
     or ""
 ).strip()
-if not PORTABLE_ROOT_RAW:
-    _auto_storage = Path(__file__).resolve().parent.parent.parent.parent / "storage"
-    if _auto_storage.exists():
-        PORTABLE_ROOT_RAW = str(_auto_storage)
-    elif sys.platform.startswith("linux") and Path("/var/lib/inverter-dashboard").exists():
-        PORTABLE_ROOT_RAW = "/var/lib/inverter-dashboard"
-
+# Portable mode is explicit only; repository storage is never production data.
 PORTABLE_ROOT = Path(PORTABLE_ROOT_RAW) if PORTABLE_ROOT_RAW else None
 EXPLICIT_DATA_DIR = str(
     os.getenv("INVERTER_DATA_DIR")
@@ -116,15 +110,13 @@ EXPLICIT_DATA_DIR = str(
     or os.getenv("ADSI_DATA_DIR")
     or ""
 ).strip()
-if not EXPLICIT_DATA_DIR and sys.platform.startswith("linux") and Path("/var/lib/inverter-dashboard/db").exists():
-    EXPLICIT_DATA_DIR = "/var/lib/inverter-dashboard/db"
 
 if PORTABLE_ROOT is not None:
     BASE = PORTABLE_ROOT / "programdata" if (PORTABLE_ROOT / "programdata").exists() else PORTABLE_ROOT
 elif os.getenv("INVERTER_STORAGE_DIR"):
     BASE = Path(os.getenv("INVERTER_STORAGE_DIR"))
 elif sys.platform.startswith("linux"):
-    BASE = Path("/var/lib/inverter-dashboard") if Path("/var/lib/inverter-dashboard").exists() else Path.home() / ".inverter-dashboard"
+    BASE = Path("/var/lib/inverter-dashboard")
 else:
     BASE = Path(os.getenv("PROGRAMDATA") or os.getenv("ALLUSERSPROFILE") or r"C:\ProgramData") / "Inverter-Dashboard"
 
@@ -152,14 +144,12 @@ SERVICE_STOP_FILE = Path(SERVICE_STOP_FILE_RAW) if SERVICE_STOP_FILE_RAW else No
 SERVICE_STOP_POLL_SEC = 0.5
 
 if EXPLICIT_DATA_DIR:
-    _target_db = Path(EXPLICIT_DATA_DIR) / "inverter.db"
-    APP_DB_FILE = _target_db if _target_db.exists() else Path(EXPLICIT_DATA_DIR) / "adsi.db"
+    APP_DB_FILE = Path(EXPLICIT_DATA_DIR) / "adsi.db"
 elif PORTABLE_ROOT is not None:
-    _target_db = PORTABLE_ROOT / "db" / "inverter.db"
-    APP_DB_FILE = _target_db if _target_db.exists() else PORTABLE_ROOT / "db" / "adsi.db"
+    APP_DB_FILE = PORTABLE_ROOT / "db" / "adsi.db"
 else:
-    _target_db = BASE / "db" / "inverter.db"
-    APP_DB_FILE = _target_db if _target_db.exists() else BASE / "db" / "adsi.db"
+    APP_DB_FILE = BASE / "db" / "adsi.db"
+_migration_done = (BASE / ".adsi-migration-v2.4.43.json").exists() or APP_DB_FILE.exists()
 
 if PORTABLE_ROOT is not None:
     IPCONFIG_FILE = PORTABLE_ROOT / "config" / "ipconfig.json"

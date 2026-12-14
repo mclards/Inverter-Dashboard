@@ -387,7 +387,8 @@ const ARCHIVE_PENDING_REPLACEMENTS_PATH = path.join(
   ".pending-archive-replacements.json",
 );
 const ROOT_DIR = path.join(__dirname, "..");
-const INVERTER_ENGINE_BASE_URL = "http://127.0.0.1:9100";
+const INVERTER_ENGINE_PORT = Math.max(1, Math.min(65535, Number(process.env.INVERTER_ENGINE_PORT || process.env.ADSI_ENGINE_PORT || 9100) || 9100));
+const INVERTER_ENGINE_BASE_URL = `http://127.0.0.1:${INVERTER_ENGINE_PORT}`;
 const FORECAST_EXE_NAMES = ["ForecastCoreService.exe"];
 const FORECAST_SCRIPT_NAMES = ["ForecastCoreService.py"];
 const WEATHER_LAT = 6.772269;
@@ -1095,7 +1096,7 @@ async function _assertExportDiskSpace() {
   try {
     const fsp = fs.promises;
     if (!fsp || typeof fsp.statfs !== "function") return; // older Node — skip
-    const dir = getSetting("csvSavePath", "C:\\Logs\\InverterDashboard");
+    const dir = getSetting("csvSavePath", "C:\\Logs\\Inverter-Dashboard");
     let probe = dir;
     if (!dir || !fs.existsSync(probe)) {
       probe = path.parse(path.resolve(dir || ".")).root || probe;
@@ -8544,7 +8545,7 @@ function ensurePersistedSettings() {
     wireguardInterface: "",
     apiUrl: `${INVERTER_ENGINE_BASE_URL}/data`,
     writeUrl: `${INVERTER_ENGINE_BASE_URL}/write`,
-    csvSavePath: "C:\\Logs\\InverterDashboard",
+    csvSavePath: "C:\\Logs\\Inverter-Dashboard",
     inverterCount: "27",
     nodeCount: "4",
     invGridLayout: "4",
@@ -8582,6 +8583,18 @@ function ensurePersistedSettings() {
     const raw = String(getSetting(key, "") || "").trim();
     if (!raw) setSetting(key, def);
   });
+  const persistedApiUrl = String(getSetting("apiUrl", "") || "").trim();
+  if (/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/data\/?$/i.test(persistedApiUrl) && persistedApiUrl !== defaults.apiUrl) {
+    setSetting("apiUrl", defaults.apiUrl);
+  }
+  const persistedWriteUrl = String(getSetting("writeUrl", "") || "").trim();
+  if (/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/write\/?$/i.test(persistedWriteUrl) && persistedWriteUrl !== defaults.writeUrl) {
+    setSetting("writeUrl", defaults.writeUrl);
+  }
+  const persistedCsvPath = String(getSetting("csvSavePath", "") || "").trim();
+  if (persistedCsvPath.toLowerCase() === "c:\\logs\\inverterdashboard") {
+    setSetting("csvSavePath", defaults.csvSavePath);
+  }
 
   const rawExport = String(getSetting("exportUiState", "") || "").trim();
   if (!rawExport) {
@@ -8616,7 +8629,7 @@ function buildDefaultSettingsSnapshot() {
     wireguardInterface: "",
     apiUrl: `${INVERTER_ENGINE_BASE_URL}/data`,
     writeUrl: `${INVERTER_ENGINE_BASE_URL}/write`,
-    csvSavePath: "C:\\Logs\\InverterDashboard",
+    csvSavePath: "C:\\Logs\\Inverter-Dashboard",
     inverterCount: 27,
     nodeCount: 4,
     invGridLayout: "4",
@@ -16124,7 +16137,7 @@ function _buildInverterHealthCtx() {
     loadCriticalPatterns,
     queryAllAlarmsArchiveAware,
     queryStopReasonsRangeArchiveAware,
-    queryDailyEnergyActivityArchiveAware,
+  queryDailyEnergyActivityArchiveAware,
     listArchiveMonthKeys,
     ratedKwPerNode: NODE_KW_MAX,
     totalInverters: Math.max(1, Number(getSetting("inverterCount", 27)) || 27),
@@ -22050,7 +22063,7 @@ app.post("/api/settings", async (req, res) => {
   const snapshot = buildSettingsSnapshot();
   res.json({
     ok: true,
-    csvSavePath: exportDirResolved || getSetting("csvSavePath", "C:\\Logs\\InverterDashboard"),
+    csvSavePath: exportDirResolved || getSetting("csvSavePath", "C:\\Logs\\Inverter-Dashboard"),
     exportDirCreated,
     settings: browserAuth.redactSettingsSnapshot(
       snapshot,
@@ -24732,9 +24745,9 @@ function exportTouchesCurrentDay(payload = {}) {
 
 function getConfiguredExportRoot() {
   const configured = String(
-    getSetting("csvSavePath", "C:\\Logs\\InverterDashboard") || "",
+    getSetting("csvSavePath", "C:\\Logs\\Inverter-Dashboard") || "",
   ).trim();
-  return path.resolve(configured || "C:\\Logs\\InverterDashboard");
+  return path.resolve(configured || "C:\\Logs\\Inverter-Dashboard");
 }
 
 function isPathInsideBase(baseDir, targetPath) {
@@ -25288,7 +25301,7 @@ function pruneOldExportFiles() {
   try {
     const retainDays = Math.max(0, Number(getSetting("csvExportRetainDays", "365")) || 0);
     if (retainDays <= 0) return; // operator-disabled
-    const dir = getSetting("csvSavePath", "C:\\Logs\\InverterDashboard");
+    const dir = getSetting("csvSavePath", "C:\\Logs\\Inverter-Dashboard");
     if (!dir || !fs.existsSync(dir)) return;
     const cutoff = Date.now() - retainDays * 86400000;
     let removed = 0;

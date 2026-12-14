@@ -1507,7 +1507,15 @@ async function poll() {
   let skippedCadenceThisTick = 0;
   const energyBatch = [];
 
-  const apiUrl = getSetting('apiUrl', 'http://127.0.0.1:9100/data');
+  const defaultEnginePort = Math.max(
+    1,
+    Math.min(65535, Number(process.env.INVERTER_ENGINE_PORT || process.env.ADSI_ENGINE_PORT || 9100) || 9100),
+  );
+  const defaultEngineDataUrl = `http://127.0.0.1:${defaultEnginePort}/data`;
+  const rawApiUrl = getSetting('apiUrl', defaultEngineDataUrl);
+  const apiUrl = /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/data\/?$/i.test(String(rawApiUrl || '').trim())
+    ? defaultEngineDataUrl
+    : rawApiUrl;
   const ipConfig = loadIpConfigSnapshot();
   const ipConfigLookup = buildIpConfigLookup(ipConfig);
   const expectedKeys = getExpectedKeysFromIpConfig(ipConfig);

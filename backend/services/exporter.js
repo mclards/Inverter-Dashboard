@@ -829,7 +829,7 @@ async function ensureForecastExportSubfolder(outPath, subFolder) {
   if (!absolute) throw new Error('[exporter] Forecast export path is missing.');
 
   const base = path.resolve(
-    String(getSetting('csvSavePath', 'C:\\Logs\\InverterDashboard') || 'C:\\Logs\\InverterDashboard'),
+    String(getSetting('csvSavePath', 'C:\\Logs\\Inverter-Dashboard') || 'C:\\Logs\\Inverter-Dashboard'),
   );
   if (!isPathInsideBase(base, absolute)) {
     return absolute;
@@ -1087,7 +1087,7 @@ function resolveExportDir(inverter, categoryFolder) {
     throw new Error(`[exporter] Invalid export category folder: "${categoryFolder}"`);
   }
 
-  const base = getSetting('csvSavePath', 'C:\\Logs\\InverterDashboard');
+  const base = getSetting('csvSavePath', 'C:\\Logs\\Inverter-Dashboard');
   const invDir = path.join(base, inverterFolderLabel(inverter));
   ensureDir(invDir);
 

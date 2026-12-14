@@ -1734,8 +1734,51 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       alarmsCells[dStr] = dayObj;
     }
 
+    // Confirmed Critical Inverter Fault episodes (same classifier, node scope, baseline-reset cutoffs and
+    // 15-min flap de-duplication as the scored per-inverter totals) for the Critical Alarms Trend sheet.
+    const criticalTrendEpisodes = [];
+    for (const entry of inventory) {
+      for (const slave of entry.configured_slaves || []) {
+        const nodeAlarms = alarmsByInvUnit.get(`${entry.inverter}|${slave}`) || [];
+        if (nodeAlarms.length === 0) continue;
+        const nodeSummary = inverterHealth.classifyCriticalAlarms(nodeAlarms, {
+          cutoffMs: getResetCutoff(entry.inverter, slave, "all", cutoffMs),
+          plantWideBuckets,
+          collectEpisodes: true,
+        });
+        for (const ep of nodeSummary.episode_log || []) {
+          const dStr = _manilaDateDaysAgo(ep.ts, 0);
+          criticalTrendEpisodes.push({
+            ts: ep.ts,
+            date: dStr,
+            month: dStr.slice(0, 7),
+            inverter: entry.inverter,
+            node: Number(slave),
+            bit: ep.bit,
+            hex: ep.hex,
+            label: ep.label,
+            severity: ep.severity,
+          });
+        }
+      }
+    }
+    criticalTrendEpisodes.sort((a, b) => a.ts - b.ts);
+    const criticalTrendResets = allMaintLogs
+      .filter((m) => Number(m.reset_baseline) === 1)
+      .map((m) => ({
+        inverter: Number(m.inverter),
+        slave: Number(m.slave || 0),
+        subsystem: String(m.subsystem || "all"),
+        action_type: String(m.action_type || ""),
+        performed_at_ms: Number(m.performed_at_ms),
+      }));
+
     out.export_events = {
       critical_alarms: exportAlarms,
+      critical_alarms_trend: {
+        episodes: criticalTrendEpisodes,
+        resets: criticalTrendResets,
+      },
       critical_stops: exportStops,
       maintenance_log: allMaintLogs,
       peer_metrics_by_node: Object.fromEntries(peerMetricsMap.entries()),
@@ -2324,20 +2367,11 @@ function seedHistoricalMaintenanceData(db, opts = {}) {
         sk,
       );
     }
-    // Sync INV 19 fire-incident note if previously seeded as DECOMM-FIRE or containing raw MOTIVO_PARO code
-    const inv19Seed = records.find((r) => r.source_key === "decomm:inv19:fire");
-    if (inv19Seed) {
-      db.prepare(`
-        UPDATE inverter_maintenance_log
-           SET part_code = ?, action_type = ?, notes = ?
-         WHERE source_key = 'decomm:inv19:fire'
-           AND (part_code = 'DECOMM-FIRE' OR notes LIKE '%MOTIVO_PARO%')
-      `).run(
-        String(inv19Seed.part_code || "INCIDENT-FIRE"),
-        String(inv19Seed.action_type || ""),
-        String(inv19Seed.notes || ""),
-      );
-    }
+    // Retire the legacy synthetic INV 19 "Fire Incident" row. It was a seeded status note, not a
+    // CMS / Spare Parts usage record, and it carried unverified detail. INV 19's out-of-service
+    // state is reported from the incident registry instead. Only the exact seeded source_key is
+    // removed; operator-logged records (source_key IS NULL) are never touched.
+    db.prepare(`DELETE FROM inverter_maintenance_log WHERE source_key = 'decomm:inv19:fire'`).run();
     // Tidy legacy seeded PMS notes (strip "Date populated..." / "PMS Schedule" / "Uniform Quarterly" prefixes)
     const sampleCleanPms = records.find((r) => r.record_type === "pms" && r.notes);
     if (sampleCleanPms) {

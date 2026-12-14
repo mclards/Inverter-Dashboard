@@ -37,7 +37,7 @@ function getProgramDataRoot() {
 function getStashedInstallerPath() {
   return path.join(
     getProgramDataRoot(),
-    "InverterDashboard",
+    "Inverter-Dashboard",
     "updates",
     "last-good-installer.exe",
   );
@@ -46,7 +46,7 @@ function getStashedInstallerPath() {
 function getRecoveryLogPath() {
   return path.join(
     getProgramDataRoot(),
-    "InverterDashboard",
+    "Inverter-Dashboard",
     "logs",
     "recovery.log",
   );

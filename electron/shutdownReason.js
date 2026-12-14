@@ -34,7 +34,7 @@ const fs = require("fs");
 const path = require("path");
 
 const PROGRAMDATA_ROOT = process.env.PROGRAMDATA || process.env.ALLUSERSPROFILE || "C:\\ProgramData";
-const LIFECYCLE_DIR = path.join(PROGRAMDATA_ROOT, "InverterDashboard", "lifecycle");
+const LIFECYCLE_DIR = path.join(PROGRAMDATA_ROOT, "Inverter-Dashboard", "lifecycle");
 
 const PATHS = {
   lifecycleDir: LIFECYCLE_DIR,

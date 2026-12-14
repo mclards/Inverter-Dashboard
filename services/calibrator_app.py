@@ -65,7 +65,7 @@ from services import firmware_buslock as _fw_lock
 
 # ─── Configuration ────────────────────────────────────────────────────────
 
-CALIBRATOR_PORT = int(os.getenv("CALIBRATOR_PORT", "9200"))
+CALIBRATOR_PORT = int(os.getenv("CALIBRATOR_PY_PORT") or os.getenv("CALIBRATOR_PORT", "9200"))
 CALIBRATOR_HOST = os.getenv("CALIBRATOR_HOST", "127.0.0.1")
 
 # ─── FastAPI app ────────────────────────────────────────────────────────

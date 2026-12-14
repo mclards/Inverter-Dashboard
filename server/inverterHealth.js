@@ -239,18 +239,18 @@ const MODERN_LINUX_COMMBOARD_INVERTERS = Object.freeze(
 
 // Non-operating / incident-isolated plant assets (preserved in 27-inverter inventory
 // with empty `units: []` per topology contract). Inverter 19 is NOT yet formally
-// decommissioned — it suffered a fire incident on 2026-08-07 (last telemetry 12:09 PHT,
-// final alarms DC & AC Protection faults + N1 Blown DC Fuse at 12:05–12:10 PHT)
-// and is out of service pending full inverter replacement or formal decommissioning.
+// decommissioned — it suffered a fire incident on 2026-08-07 (last log 12:10 PHT) and is
+// out of service pending full inverter replacement. Only verified facts are recorded here;
+// no inferred fault detail is stored.
 const OUT_OF_SERVICE_INVERTERS = Object.freeze({
   19: Object.freeze({
     since_date: "2026-08-07",
     last_log_time: "2026-08-07 12:10 PHT",
-    last_log_summary: "DC & AC Protection faults, N1 Blown DC Fuse",
+    last_log_summary: null,
     reason: "Fire incident",
     status_label: "Out of Service",
     pending_decommission: true,
-    recommended_action: "Replace inverter unit (or complete formal decommissioning) — fire-damaged and non-operating since 2026-08-07; do not re-energize.",
+    recommended_action: "Replace inverter unit — fire-damaged and non-operating since 2026-08-07; do not re-energize.",
   }),
 });
 const DECOMMISSIONED_INVERTERS = OUT_OF_SERVICE_INVERTERS;
@@ -564,6 +564,7 @@ function filterHardwareAlarmRow(row, opts = {}) {
  * @param {number} [opts.flapSpacingMs=900000]   15-min per-bit flap dedup
  * @param {number} [opts.cutoffMs=0]             ignore rows with ts < cutoffMs unless still live
  * @param {Set<number>} [opts.plantWideBuckets]  60s buckets with >=5 simultaneous inverters
+ * @param {boolean} [opts.collectEpisodes=false]  also return `episode_log` (one entry per counted episode)
  */
 function classifyCriticalAlarms(alarmRows, opts = {}) {
   const flapSpacingMs = opts.flapSpacingMs == null
@@ -590,6 +591,7 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
   let nonCriticalSkipped = 0;
   let glitchSkipped = 0;
   let artifactSkipped = 0;
+  const episodeLog = opts.collectEpisodes ? [] : null;
   const skippedByReason = {
     non_critical: 0,
     external_dc_or_control: 0,
@@ -643,6 +645,16 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
         if (prevTs == null || flapSpacingMs === 0 || (ts - prevTs) >= flapSpacingMs) {
           entry._accepted_ts.push(ts);
           entry.episodes++;
+          if (episodeLog) {
+            episodeLog.push({
+              ts,
+              node: Number(row?.unit) || 0,
+              bit: spec.bit,
+              hex: `${spec.hex}H`,
+              label: spec.label,
+              severity: spec.severity,
+            });
+          }
         }
       }
     }
@@ -688,6 +700,7 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
     skipped_by_reason: skippedByReason,
     by_bit: byBit,
     active_alarms: activeSpecs,
+    ...(episodeLog ? { episode_log: episodeLog } : {}),
   };
 }
 
@@ -1759,7 +1772,7 @@ function computeInverterHealth(inputs = {}) {
     findings.push(_finding(
       "urgent",
       "capacity_redundancy", 0,
-      `Out of service since ${oosInfo.since_date} — ${oosInfo.reason.toLowerCase()} (last log ${oosInfo.last_log_time}: ${oosInfo.last_log_summary}); pending replacement or decommissioning`,
+      `Out of service since ${oosInfo.since_date} — ${oosInfo.reason.toLowerCase()}; pending replacement`,
       oosInfo.recommended_action,
       "Complete Inverter Unit (Replacement)",
     ));
@@ -1987,7 +2000,9 @@ function computeInverterHealth(inputs = {}) {
       is_out_of_service: isOutOfService,
       out_of_service_since: oosInfo?.since_date || null,
       out_of_service_reason: oosInfo?.reason || null,
-      out_of_service_last_log: oosInfo ? `${oosInfo.last_log_time}: ${oosInfo.last_log_summary}` : null,
+      out_of_service_last_log: oosInfo
+        ? (oosInfo.last_log_summary ? `${oosInfo.last_log_time}: ${oosInfo.last_log_summary}` : String(oosInfo.last_log_time || ""))
+        : null,
       pending_decommission: Boolean(oosInfo?.pending_decommission),
       is_decommissioned: false,
       configured_stages: configuredCount,

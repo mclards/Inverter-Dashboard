@@ -128,3 +128,59 @@ Focused automated coverage verifies:
 - NSIS executes `--migrate-now` during installation;
 - `main.js` implements `MIGRATION_STANDALONE` and `runMigrationStandalone()`; and
 - packaged startup invokes migration before login can start local services.
+
+## Windows Dual-Dashboard Coexistence & Complete Isolation (2026-10-20)
+
+### Problem Corrected
+Operators need to run both the Legacy Dashboard (operating as its own local server) and the New Dashboard (`Inverter-Dashboard`) on the same Windows desktop simultaneously without interference. The primary operating mode is the New Dashboard connecting as a Remote client to the Linux appliance (`adsi-server`), while the secondary capability allows both dashboards to run as local servers concurrently.
+Previously, running both on one machine caused:
+1. **Chromium SingletonLock conflict**: Electron derived `userData` from `package.json` product name (`%APPDATA%\Inverter Dashboard`), causing the second launched app to immediately detect an existing lock and exit (`_gotSingleInstanceLock = false`).
+2. **Blind Process Termination**: `electron/main.js` executed `taskkill /IM ... /F` against backend image names and legacy services (`ADSI_InverterService.exe`, `ADSI_ForecastService.exe`), terminating the legacy dashboard's processes on start/restart.
+3. **Port Collisions**: Both dashboards defaulted to ports 3500 (web/WS), 9100 (telemetry engine), 9200 (forecast/calibrator python), 3600 (calibrator node), 1984/8554/8555 (Tapo go2rtc), and 1994/8564/8565 (Hikvision go2rtc).
+4. **Registry & Data Path Overlap**: License keys and fallback DB discovery touched `HKCU\Software\InverterDashboard` and `APPDATA\ADSI-Dashboard`.
+
+### Implemented Coexistence Architecture
+1. **Isolated `userData` & Safe Auth Seeding:**
+   - On Windows, `electron/main.js` configures `app.setPath("userData", path.join(app.getPath("appData"), "Inverter-Dashboard-v2"))` *before* `app.requestSingleInstanceLock()`.
+   - Chromium locks separate `SingletonLock` files, allowing both dashboards to launch, run, and display simultaneously.
+   - If `Inverter-Dashboard-v2` is freshly initialized, existing operator credentials (`auth/`) and update preferences (`update-prefs.json`) are safely seeded from earlier v1 folders without destructive moves.
+2. **Windows AppUserModelId Isolation:**
+   - Set to `com.engr-m.inverter-dashboard-app` (isolated from legacy app IDs), ensuring Windows taskbar grouping, toast notifications, and jump lists remain completely independent.
+3. **Registry Isolation with Read Fallback:**
+   - Dedicated key: `HKCU\Software\Inverter-Dashboard\License`.
+   - `readRegistryValueDirect` queries `Inverter-Dashboard` first; if unpopulated, it gracefully falls back to read-only queries against `HKCU\Software\InverterDashboard\License` to preserve valid machine licenses. All writes and deletions target `Inverter-Dashboard`.
+4. **Path-Scoped Process Termination (`killOwnedProcessesByImageNames`):**
+   - Replaced blind `taskkill /IM` with WMI/CIM process query (`Get-CimInstance Win32_Process`).
+   - Process `ExecutablePath` and `CommandLine` are inspected. A process is only terminated if its path is within this app's own installation folder (`process.resourcesPath`, `app.getAppPath()`, `process.execPath`, or repo root).
+   - Any process belonging to `adsi-dashboard` or `programdata\inverterdashboard` is strictly skipped.
+   - Removed `killImageNames(LEGACY_SERVICE_IMAGE_NAMES)` from `startServer()`.
+5. **Disjoint Desktop Ports with Linux Appliance Preservation:**
+   - **Web Server & WS (`/ws`, `/api/camera/stream`)**: Desktop default is **`3570`** (`ADSI_SERVER_PORT || 3570`), while Linux appliance and headless server retain standard **`3500`**.
+   - **Inverter Telemetry Engine**: Desktop default is **`9170`** (`INVERTER_ENGINE_PORT || 9170`), while Linux appliance retains **`9100`**.
+   - **Forecast / Calibrator Python**: Desktop default is **`9270`** (`CALIBRATOR_PY_PORT || 9270`), while Linux retains **`9200`**.
+   - **Calibrator Node Server**: Desktop default is **`3670`** (`CALIBRATOR_PORT || 3670`), while Linux retains **`3600`**.
+   - **Tapo `go2rtc` (API / RTSP / WebRTC)**: Desktop default is **`19870` / `18554` / `18555`**, while Linux retains **`1984` / `8554` / `8555`**.
+   - **Hikvision `go2rtc` (API / RTSP / WebRTC)**: Desktop default is **`19970` / `18564` / `18565`**, while Linux retains **`1994` / `8564` / `8565`**.
+6. **Data Root & Exporter Isolation:**
+   - Canonical runtime root: `C:\ProgramData\Inverter-Dashboard\db`. Removed all fallbacks to `ADSI-Dashboard` or unhyphenated `InverterDashboard`.
+   - Exporter CSV default: `C:\Logs\Inverter-Dashboard`. Stale configurations targeting unhyphenated `C:\Logs\InverterDashboard` are automatically migrated on server startup.
+   - Calibrator DB: `~/.inverter-dashboard-calibrator/db.sqlite`.
+7. **OAuth Callback Scope**:
+   - `oauth-start` webRequest listener matches both standard `http://localhost:3500/oauth/callback` and `http://localhost:${SERVER_PORT}/oauth/callback` (and 127.0.0.1 equivalents).
+
+### Verification
+- `server/tests/legacyCoexistenceIsolation.test.js` enforces all coexistence and isolation invariants.
+- Full test suite: 121/121 Node tests pass (`node scripts/smoke-all.js --skip-python --no-rebuild`).
+- Linux appliance deployment contracts (`server/tests/linuxDeploymentContract.test.js`) pass.
+- Python compilation and `ipconfig.json` schema validation pass.
+
+### Review corrections — 2026-12-14
+
+- Desktop calibrator startup passes `--python-base` explicitly to the Node proxy, using the same `CALIBRATOR_PY_PORT` as its Python worker. Regression coverage exercises both the default 9270 and an operator-supplied alternate port.
+- `electron/deviceProfileMigration.js` preserves `inverter_2_device_id`, its bound operator name, and device name before the dashboard renderer starts in the isolated profile/origin. It reads old browser storage through a private Chromium snapshot and imports only those allow-listed fields. Existing destination identities win; saved authentication, roles, tokens, plant settings, and topology are not imported. The bundled file-page fallback receives the identity only if empty. A migration error prevents startup from silently generating a replacement identity.
+- Source browser profiles are never opened by Chromium or modified. The migration probe serves an inert local document without contacting the previous gateway. Its temporary storage is cleared after extraction. `deviceProfileMigration.test.js` runs hidden real Chromium instances to verify source-byte preservation, profile/origin migration, port-only migration, idempotence, and exclusion of credentials/plant settings.
+- All three shipped go2rtc managers pass a final structured `-config` listener override, using go2rtc's supported configuration merge. This handles existing RTSP sections and valid YAML quoting without rewriting the base configuration or copying streams/credentials into a generated file. Standard-port launches retain their base configuration behavior.
+- Verified the bundled go2rtc 1.9.14 binary with synthetic empty-stream configuration: API and RTSP loopback probes passed on override ports while a fixture occupied the original RTSP port. No camera or inverter network was contacted.
+- `desktopCoexistenceRuntime.test.js` covers calibrator launch-to-proxy wiring and the listener arguments in all three go2rtc managers. A packaged-app rebuild/restart and a real workstation upgrade remain necessary for deployment acceptance.
+- Both Electron `userData` and `sessionData` are set to the isolated profile (or explicit portable profile) before the single-instance lock. This makes the Chromium storage destination explicit.
+- Full Node smoke verification after the fixes: **126/126 suites passed** (`--skip-python --no-rebuild`), with the pre-existing pending smoke summary preserved. Python tests/native rebuilds were skipped; no deployment or live inverter polling was performed.

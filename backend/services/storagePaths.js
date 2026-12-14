@@ -129,11 +129,7 @@ function resolvedTokenFile(legacyDataDir) {
  * location doesn't exist yet — e.g. very first boot before migration.)
  */
 function resolvedLicenseDir() {
-  const newDir = path.join(getNewRoot(), "license");
-  if (isMigrationComplete() || fs.existsSync(newDir)) return newDir;
-  // Pre-migration fallback
-  const oldDir = path.join(getProgramDataRoot(), "ADSI-InverterDashboard", "license");
-  return fs.existsSync(oldDir) ? oldDir : newDir;
+  return path.join(getNewRoot(), "license");
 }
 
 module.exports = {

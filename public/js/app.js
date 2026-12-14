@@ -29821,7 +29821,7 @@ const _DEFAULT_OUT_OF_SERVICE_INVERTERS = {
   19: {
     since_date: "2026-08-07",
     reason: "Fire incident",
-    last_log: "2026-08-07 12:10 PHT: DC & AC Protection faults, N1 Blown DC Fuse",
+    last_log: "2026-08-07 12:10 PHT",
     pending_decommission: true,
   },
 };

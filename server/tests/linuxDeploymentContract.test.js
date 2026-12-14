@@ -147,6 +147,46 @@ assert.match(bootstrap, /fetch origin main/);
 assert.match(bootstrap, /exec "\$\{APP_DIR\}\/deploy\/linux\/setup\.sh"/);
 assert.match(bootstrap, /Removing the unreadable NodeSource repository left by an older installer/);
 
+const updater = read("deploy/linux/update.sh");
+for (const [name, source] of [["bootstrap", bootstrap], ["updater", updater]]) {
+  assert.match(source, /status --porcelain/, `${name} must reject local edits`);
+  assert.match(source, /merge --ff-only origin\/main/, `${name} must only fast-forward`);
+  assert.doesNotMatch(source, /checkout\s+-f|reset\s+--hard|git\s+clean/, `${name} must never discard local work`);
+}
+
+// Execute the actual update blocks with a stub Git command: no host/package
+// operations run, and refusal behavior is tested for dirty/divergent checkouts.
+const bash = process.platform === "win32"
+  ? path.join(process.env.ProgramFiles || "C:/Program Files", "Git/bin/bash.exe")
+  : "bash";
+const updateBlocks = [
+  bootstrap.slice(bootstrap.indexOf('    git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" config'), bootstrap.indexOf('elif [ -e "${APP_DIR}" ]')),
+  updater.slice(updater.indexOf('runuser -u "${APP_USER}" -- git'), updater.indexOf('INVERTER_SKIP_SYSTEM_PACKAGES=1')),
+];
+for (const block of updateBlocks) {
+  for (const scenario of ["clean", "dirty", "diverged"]) {
+    const script = `set -e
+APP_DIR=/fixture/checkout
+APP_USER=inverter
+fail() { echo "$1" >&2; exit 1; }
+runuser() { shift 3; "$@"; }
+git() {
+  printf 'git %s\\n' "$*" >&2
+  case " $* " in
+    *" status --porcelain "*) [ "${scenario}" != dirty ] || echo ' M user-file.js'; return 0 ;;
+    *" merge --ff-only "*) [ "${scenario}" != diverged ]; return $? ;;
+  esac
+  return 0
+}
+${block}`;
+    const result = childProcess.spawnSync(bash, ["-c", script], { encoding: "utf8", windowsHide: true });
+    assert.ifError(result.error);
+    assert.strictEqual(result.status === 0, scenario === "clean", `${scenario}: ${result.stderr}`);
+    if (scenario === "dirty") assert.doesNotMatch(result.stderr, /fetch origin|merge --ff-only/);
+    else assert.match(result.stderr, /merge --ff-only origin\/main/);
+  }
+}
+
 const tailscaleSetup = read("deploy/linux/scripts/tailscale-setup.sh");
 assert.match(tailscaleSetup, /command -v tailscale/);
 assert.match(tailscaleSetup, /https:\/\/tailscale\.com\/install\.sh/);

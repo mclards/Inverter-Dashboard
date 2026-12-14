@@ -26,7 +26,8 @@ function resolveRuntimeRoot() {
 }
 const PROGRAMDATA_ROOT = resolveRuntimeRoot();
 const API_PORT = Number(process.env.GO2RTC_API_PORT || 1984);
-const WEBRTC_PORT = 8555;
+const RTSP_PORT = Number(process.env.GO2RTC_RTSP_PORT || 8554);
+const WEBRTC_PORT = Number(process.env.GO2RTC_WEBRTC_PORT || 8555);
 const HEALTH_INTERVAL_MS = 5000;
 const HEALTH_TIMEOUT_MS = 2000;
 const MAX_CONSECUTIVE_FAILURES = 3;
@@ -87,7 +88,7 @@ function resolveExePath() {
   return null;
 }
 
-function resolveConfigPath() {
+function resolveBaseConfigPath() {
   // 1. User override in ProgramData / Linux data dir
   const userCfg = path.join(PROGRAMDATA_ROOT, "go2rtc", "go2rtc.yaml");
   if (fs.existsSync(userCfg)) return userCfg;
@@ -110,6 +111,21 @@ function resolveConfigPath() {
     if (fs.existsSync(etcCfg)) return etcCfg;
   }
   return null;
+}
+
+function buildSpawnArgs(configPath) {
+  const args = configPath ? ["-config", configPath] : [];
+  if (API_PORT !== 1984 || RTSP_PORT !== 8554 || WEBRTC_PORT !== 8555) {
+    // go2rtc merges successive configs. Override listener fields structurally,
+    // including existing RTSP sections and any valid YAML quoting/formatting.
+    // Keep streams, credentials and the operator's base file unchanged.
+    args.push("-config", JSON.stringify({
+      api: { listen: `:${API_PORT}` },
+      rtsp: { listen: `127.0.0.1:${RTSP_PORT}` },
+      webrtc: { listen: `:${WEBRTC_PORT}` },
+    }));
+  }
+  return args;
 }
 
 /* ── Port availability check ──────────────────────────────────────── */
@@ -221,8 +237,8 @@ async function _spawnProcess() {
     return { ok: false, error: "go2rtc binary not found" };
   }
 
-  const configPath = resolveConfigPath();
-  const args = configPath ? ["-config", configPath] : [];
+  const configPath = resolveBaseConfigPath();
+  const args = buildSpawnArgs(configPath);
 
   if (configPath) {
     console.log(`[go2rtc] config: ${configPath}`);

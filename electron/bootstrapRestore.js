@@ -119,11 +119,11 @@ function getProgramDataRoot() {
 }
 
 function getProgramDataDir() {
-  return path.join(getProgramDataRoot(), "InverterDashboard");
+  return path.join(getProgramDataRoot(), "Inverter-Dashboard");
 }
 
 function getDataDir() {
-  // Mirror server/db.js consolidated layout: %PROGRAMDATA%\InverterDashboard\db
+  // Mirror server/db.js consolidated layout: %PROGRAMDATA%\Inverter-Dashboard\db
   return path.join(getProgramDataDir(), "db");
 }
 
@@ -367,16 +367,16 @@ async function runBootstrapRestoreFlow(parentWin) {
           throw new Error("Select at least one item to restore.");
         }
 
-        // Fix #3: explicitly grant Users:M on %PROGRAMDATA%\InverterDashboard
+        // Fix #3: explicitly grant Users:M on %PROGRAMDATA%\Inverter-Dashboard
         // BEFORE constructing the service. The IIFE in server/index.js does
         // this normally, but the server isn't loaded during bootstrap.
         const aclResult = ensureProgramDataRootWritable();
         if (!aclResult.ok) {
           throw new Error(
-            "Cannot write to %PROGRAMDATA%\\InverterDashboard\\ — " +
+            "Cannot write to %PROGRAMDATA%\\Inverter-Dashboard\\ — " +
             "restore would fail mid-flight. " +
             `Manual fix: open an elevated PowerShell and run:\n` +
-            `  icacls "%PROGRAMDATA%\\InverterDashboard" /grant Users:(OI)(CI)M /T\n\n` +
+            `  icacls "%PROGRAMDATA%\\Inverter-Dashboard" /grant Users:(OI)(CI)M /T\n\n` +
             `(Underlying error: ${aclResult.error})`
           );
         }

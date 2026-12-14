@@ -20,7 +20,7 @@
  *        the caller).
  *
  * Uses a scratch PROGRAMDATA override via process.env so the test does
- * NOT touch the real C:\ProgramData\InverterDashboard\lifecycle directory.
+ * NOT touch the real C:\ProgramData\Inverter-Dashboard\lifecycle directory.
  */
 
 const assert = require("assert");
@@ -55,7 +55,7 @@ function freshRequire(originalProgramData, scratchDir) {
 function runTest(name, fn) {
   const originalProgramData = process.env.PROGRAMDATA;
   const scratchRoot = mkTempDir(name);
-  // Module expects <PROGRAMDATA>/InverterDashboard/lifecycle/...
+  // Module expects <PROGRAMDATA>/Inverter-Dashboard/lifecycle/...
   try {
     fn({ scratchRoot, originalProgramData });
     console.log(`  ✓ ${name}`);

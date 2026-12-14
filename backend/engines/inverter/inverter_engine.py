@@ -85,7 +85,7 @@ except ImportError:
 # with no behaviour change to live polling.
 rs485_bridge = None
 
-ENGINE_PORT = int(os.getenv("INVERTER_ENGINE_PORT", "9100"))
+ENGINE_PORT = int(os.getenv("INVERTER_ENGINE_PORT") or os.getenv("ADSI_ENGINE_PORT") or "9100")
 ENGINE_HOST = str(os.getenv("INVERTER_ENGINE_HOST", "127.0.0.1") or "127.0.0.1").strip() or "127.0.0.1"
 
 # Slice β — slow-poll cadence for diagnostic registers (addr 64-116).
@@ -113,7 +113,8 @@ app = FastAPI()
 # to ENGINE_HOST (default 127.0.0.1) which is the primary defence — this
 # is belt-and-braces.  Override with INVERTER_ENGINE_CORS_ORIGINS env var
 # (comma-separated) if the operator needs to add a reverse-proxy origin.
-_cors_default = ["http://127.0.0.1:3500", "http://localhost:3500"]
+_server_port = str(os.getenv("ADSI_SERVER_PORT", "3500")).strip() or "3500"
+_cors_default = [f"http://127.0.0.1:{_server_port}", f"http://localhost:{_server_port}", "http://127.0.0.1:3500", "http://localhost:3500"]
 _cors_env = os.getenv("INVERTER_ENGINE_CORS_ORIGINS", "").strip()
 _cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] if _cors_env else _cors_default
 app.add_middleware(
@@ -152,8 +153,21 @@ def free_engine_port():
     try:
         result = subprocess.run(["netstat", "-ano"], capture_output=True, text=True)
         pattern = rf"TCP\s+\S+:{ENGINE_PORT}\s+\S+\s+LISTENING\s+(\d+)"
-        pids = re.findall(pattern, result.stdout)
-        for pid in set(pids):
+        pids = set(re.findall(pattern, result.stdout))
+        current_pid = str(os.getpid())
+        for pid in pids:
+            if pid == current_pid or pid == "0":
+                continue
+            try:
+                chk = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", f"(Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}').ExecutablePath"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                exe_path = str(chk.stdout or "").strip().lower()
+                if "adsi-dashboard" in exe_path or "programdata\\inverterdashboard" in exe_path:
+                    continue
+            except Exception:
+                pass
             subprocess.run(["taskkill", "/PID", pid, "/F", "/T"], capture_output=True)
             print(f"[PORT {ENGINE_PORT}] Killed PID {pid}")
     except Exception as e:

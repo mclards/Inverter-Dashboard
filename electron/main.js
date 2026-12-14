@@ -363,6 +363,116 @@ const CALIBRATOR_STANDALONE =
   process.argv.includes("--calibrator-standalone");
 const MIGRATION_STANDALONE = process.argv.includes("--migrate-now");
 
+// ── Early userData and Single-Instance Lock Isolation ────────────────────────
+// Chromium's requestSingleInstanceLock binds to the active `userData` directory.
+// On Windows, the legacy dashboard uses `%APPDATA%\Inverter Dashboard` or
+// `%APPDATA%\ADSI-Dashboard`. To ensure complete isolation when both run on one
+// Windows desktop, the new dashboard binds its userData to `%APPDATA%\Inverter-Dashboard-v2`
+// (or the portable root when portable). This prevents SingletonLock collision.
+const PORTABLE_EXEC_DIR = String(process.env.PORTABLE_EXECUTABLE_DIR || "").trim();
+const PORTABLE_DATA_DIR = PORTABLE_EXEC_DIR
+  ? path.join(PORTABLE_EXEC_DIR, "InverterDashboardData")
+  : "";
+const PRE_ISOLATION_USER_DATA_DIR = app.getPath("userData");
+let deviceProfileMigrationInProgress = false;
+
+function copyFileIfMissing(src, dest) {
+  try {
+    if (!fs.existsSync(src) || fs.existsSync(dest)) return false;
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+    return true;
+  } catch (err) {
+    console.warn("[migrate] file copy failed:", src, "->", dest, err.message);
+    return false;
+  }
+}
+
+function copyDirIfMissing(srcDir, destDir) {
+  try {
+    if (!fs.existsSync(srcDir)) return 0;
+    fs.mkdirSync(destDir, { recursive: true });
+  } catch (err) {
+    console.warn("[migrate] dir init failed:", srcDir, "->", destDir, err.message);
+    return 0;
+  }
+  let copied = 0;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  } catch (err) {
+    console.warn("[migrate] dir read failed:", srcDir, err.message);
+    return 0;
+  }
+  for (const entry of entries) {
+    const src = path.join(srcDir, entry.name);
+    const dest = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copied += copyDirIfMissing(src, dest);
+    } else if (entry.isFile()) {
+      copied += copyFileIfMissing(src, dest) ? 1 : 0;
+    }
+  }
+  return copied;
+}
+
+function configureRuntimeUserData() {
+  if (PORTABLE_DATA_DIR) {
+    try {
+      fs.mkdirSync(PORTABLE_DATA_DIR, { recursive: true });
+      const userDataDir = path.join(PORTABLE_DATA_DIR, "userData");
+      const dbDir = path.join(PORTABLE_DATA_DIR, "db");
+      const cfgDir = path.join(PORTABLE_DATA_DIR, "config");
+      fs.mkdirSync(userDataDir, { recursive: true });
+      fs.mkdirSync(dbDir, { recursive: true });
+      fs.mkdirSync(cfgDir, { recursive: true });
+      app.setPath("userData", userDataDir);
+      app.setPath("sessionData", userDataDir);
+      process.env.IM_PORTABLE_DATA_DIR = PORTABLE_DATA_DIR;
+      process.env.IM_DATA_DIR = dbDir;
+      process.env.ADSI_PORTABLE_DATA_DIR = PORTABLE_DATA_DIR;
+      process.env.ADSI_DATA_DIR = dbDir;
+      console.log("[main] Portable data root:", PORTABLE_DATA_DIR);
+      return;
+    } catch (err) {
+      console.error("[main] Portable path setup failed:", err.message);
+      return;
+    }
+  }
+  if (process.platform === "win32") {
+    try {
+      const appData = app.getPath("appData");
+      const isolatedUserData = path.join(appData, "Inverter-Dashboard-v2");
+      fs.mkdirSync(isolatedUserData, { recursive: true });
+      const authDest = path.join(isolatedUserData, "auth");
+      if (!fs.existsSync(authDest)) {
+        const candidates = [
+          path.join(appData, "Inverter-Dashboard"),
+          path.join(appData, "Inverter Dashboard"),
+        ];
+        for (const cand of candidates) {
+          const candAuth = path.join(cand, "auth");
+          if (fs.existsSync(candAuth)) {
+            copyDirIfMissing(candAuth, authDest);
+            const candPrefs = path.join(cand, "update-prefs.json");
+            const destPrefs = path.join(isolatedUserData, "update-prefs.json");
+            if (fs.existsSync(candPrefs) && !fs.existsSync(destPrefs)) {
+              try { fs.copyFileSync(candPrefs, destPrefs); } catch (_) {}
+            }
+            break;
+          }
+        }
+      }
+      app.setPath("userData", isolatedUserData);
+      app.setPath("sessionData", isolatedUserData);
+    } catch (err) {
+      console.warn("[main] Isolated userData setup failed:", err?.message || err);
+    }
+  }
+}
+
+configureRuntimeUserData();
+
 // T6.1 fix: single-instance lock.  Prevents two copies of the packaged app
 // from running simultaneously against the same adsi.db + ports 3500/9000,
 // which previously risked SQLite "database is locked" and Python FastAPI
@@ -464,18 +574,61 @@ if (process.stderr && typeof process.stderr.on === "function") {
 // semantics remain intact — they're implemented inside _routeStartupFatal
 // (routes to recovery dialog during startup; swallows once app is ready).
 
-const PORTABLE_EXEC_DIR = String(process.env.PORTABLE_EXECUTABLE_DIR || "").trim();
-const PORTABLE_DATA_DIR = PORTABLE_EXEC_DIR
-  ? path.join(PORTABLE_EXEC_DIR, "InverterDashboardData")
-  : "";
+// ─── Desktop Port Defaults ───────────────────────────────────────────────────
+// To prevent conflicts when both the Legacy Dashboard (server on 3500/9100/9200)
+// and this New Dashboard run on the same Windows desktop, this app assigns unique
+// default loopback ports for Windows desktop runs while preserving standard ports (3500/9100)
+// on Linux appliance and headless server deployments.
+const DESKTOP_DEFAULT_SERVER_PORT = 3570;
+const DESKTOP_DEFAULT_ENGINE_PORT = 9170;
+const DESKTOP_DEFAULT_CALIBRATOR_PY_PORT = 9270;
+const DESKTOP_DEFAULT_CALIBRATOR_NODE_PORT = 3670;
+const DESKTOP_DEFAULT_TAPO_API_PORT = 19870;
+const DESKTOP_DEFAULT_TAPO_RTSP_PORT = 18554;
+const DESKTOP_DEFAULT_TAPO_WEBRTC_PORT = 18555;
+const DESKTOP_DEFAULT_HIK_API_PORT = 19970;
+const DESKTOP_DEFAULT_HIK_RTSP_PORT = 18564;
+const DESKTOP_DEFAULT_HIK_WEBRTC_PORT = 18565;
+
+if (!process.env.ADSI_SERVER_PORT) {
+  process.env.ADSI_SERVER_PORT = String(DESKTOP_DEFAULT_SERVER_PORT);
+}
+if (!process.env.INVERTER_ENGINE_PORT && !process.env.ADSI_ENGINE_PORT) {
+  process.env.INVERTER_ENGINE_PORT = String(DESKTOP_DEFAULT_ENGINE_PORT);
+  process.env.ADSI_ENGINE_PORT = String(DESKTOP_DEFAULT_ENGINE_PORT);
+}
+if (!process.env.CALIBRATOR_PY_PORT) {
+  process.env.CALIBRATOR_PY_PORT = String(DESKTOP_DEFAULT_CALIBRATOR_PY_PORT);
+}
+if (!process.env.CALIBRATOR_PORT) {
+  process.env.CALIBRATOR_PORT = String(DESKTOP_DEFAULT_CALIBRATOR_NODE_PORT);
+}
+if (!process.env.GO2RTC_API_PORT) {
+  process.env.GO2RTC_API_PORT = String(DESKTOP_DEFAULT_TAPO_API_PORT);
+}
+if (!process.env.GO2RTC_RTSP_PORT) {
+  process.env.GO2RTC_RTSP_PORT = String(DESKTOP_DEFAULT_TAPO_RTSP_PORT);
+}
+if (!process.env.GO2RTC_WEBRTC_PORT) {
+  process.env.GO2RTC_WEBRTC_PORT = String(DESKTOP_DEFAULT_TAPO_WEBRTC_PORT);
+}
+if (!process.env.HIKVISION_GO2RTC_API_PORT) {
+  process.env.HIKVISION_GO2RTC_API_PORT = String(DESKTOP_DEFAULT_HIK_API_PORT);
+}
+if (!process.env.HIKVISION_RTSP_PORT) {
+  process.env.HIKVISION_RTSP_PORT = String(DESKTOP_DEFAULT_HIK_RTSP_PORT);
+}
+if (!process.env.HIKVISION_WEBRTC_PORT) {
+  process.env.HIKVISION_WEBRTC_PORT = String(DESKTOP_DEFAULT_HIK_WEBRTC_PORT);
+}
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 const PUBLIC_DIR = path.join(__dirname, "../public");
-const SERVER_URL = "http://localhost:3500";
+const SERVER_PORT = Number(process.env.ADSI_SERVER_PORT || DESKTOP_DEFAULT_SERVER_PORT);
+const SERVER_URL = `http://localhost:${SERVER_PORT}`;
 const SERVER_HTTP = new URL(SERVER_URL);
 const SERVER_HOST = SERVER_HTTP.hostname || "127.0.0.1";
-const SERVER_PORT = Number(SERVER_HTTP.port || 80);
-const TELEMETRY_ENGINE_PORT = 9100;
+const TELEMETRY_ENGINE_PORT = Number(process.env.INVERTER_ENGINE_PORT || process.env.ADSI_ENGINE_PORT || DESKTOP_DEFAULT_ENGINE_PORT);
 const TOPOLOGY_URL = `${SERVER_URL}/topology.html`;
 const GLOBAL_CONFIG_URL = `${SERVER_URL}/global-config.html`;
 const POLL_INTERVAL = 600;
@@ -523,8 +676,8 @@ const FORECAST_SCRIPT_NAMES = ["ForecastCoreService.py", "forecast_engine.py"];
 const CALIBRATOR_EXE_NAMES = ["CalibratorService.exe"];
 const CALIBRATOR_SCRIPT_NAMES = ["CalibratorService.py"];
 const CALIBRATOR_NODE_ENTRY = "server/calibratorMain.js";
-const CALIBRATOR_PY_PORT = 9200;
-const CALIBRATOR_NODE_PORT = 3600;
+const CALIBRATOR_PY_PORT = Number(process.env.CALIBRATOR_PY_PORT || DESKTOP_DEFAULT_CALIBRATOR_PY_PORT);
+const CALIBRATOR_NODE_PORT = Number(process.env.CALIBRATOR_PORT || DESKTOP_DEFAULT_CALIBRATOR_NODE_PORT);
 // 30 s (was 15 s): an Electron-as-Node cold start + SQLite open is slow on
 // a contended box (e.g. a concurrent electron-builder / native rebuild),
 // and a 15 s window false-failed a calibrator that was merely starting
@@ -589,7 +742,8 @@ function getLicenseDir() {
 }
 function getLicenseStatePath() { return path.join(getLicenseDir(), "license-state.json"); }
 function getLicenseFileMirror() { return path.join(getLicenseDir(), "license.dat"); }
-const LICENSE_REG_PATH = "HKCU\\Software\\InverterDashboard\\License";
+const LICENSE_REG_PATH = "HKCU\\Software\\Inverter-Dashboard\\License";
+const LEGACY_LICENSE_REG_PATH = "HKCU\\Software\\InverterDashboard\\License";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TRIAL_DAYS = 7;
 const LICENSE_WARN_MS = DAY_MS; // 1 day
@@ -628,10 +782,8 @@ const UPDATE_FEED_URL = String(
 const UPDATE_GITHUB_TOKEN = String(process.env.ADSI_GITHUB_TOKEN || process.env.GITHUB_TOKEN || "").trim();
 const UPDATE_CHECK_TIMEOUT_MS = 10000;
 const LEGACY_USERDATA_DIR_NAMES = [
-  "adsi-dashboard",
-  "adsi-inverter-dashboard",
+  "inverter-dashboard",
   "inverter dashboard",
-  "dashboard v2",
 ];
 
 // ─── State ────────────────────────────────────────────────────────────────────
@@ -741,29 +893,6 @@ const SERVICE_SOFT_STOP_FILE_NAMES = Object.freeze({
 });
 const BACKEND_SOFT_STOP_WAIT_MS = 8000;
 const FORECAST_SOFT_STOP_WAIT_MS = 25000;
-
-function configurePortableDataPaths() {
-  if (!PORTABLE_DATA_DIR) return;
-  try {
-    fs.mkdirSync(PORTABLE_DATA_DIR, { recursive: true });
-    const userDataDir = path.join(PORTABLE_DATA_DIR, "userData");
-    const dbDir = path.join(PORTABLE_DATA_DIR, "db");
-    const cfgDir = path.join(PORTABLE_DATA_DIR, "config");
-    fs.mkdirSync(userDataDir, { recursive: true });
-    fs.mkdirSync(dbDir, { recursive: true });
-    fs.mkdirSync(cfgDir, { recursive: true });
-    app.setPath("userData", userDataDir);
-    process.env.IM_PORTABLE_DATA_DIR = PORTABLE_DATA_DIR;
-    process.env.IM_DATA_DIR = dbDir;
-    process.env.ADSI_PORTABLE_DATA_DIR = PORTABLE_DATA_DIR;
-    process.env.ADSI_DATA_DIR = dbDir;
-    console.log("[main] Portable data root:", PORTABLE_DATA_DIR);
-  } catch (err) {
-    console.error("[main] Portable path setup failed:", err.message);
-  }
-}
-
-configurePortableDataPaths();
 
 // The Inverter Dashboard owns this durable Windows data directory. Keep the
 // embedded gateway and both Python services on the same directory even in a
@@ -2410,9 +2539,33 @@ app.whenReady().then(async () => {
   }
 
   if (process.platform === "win32") {
-    app.setAppUserModelId("com.inverter.dashboard");
+    app.setAppUserModelId("com.engr-m.inverter-dashboard-app");
   }
   app.setName("Inverter Dashboard");
+
+  deviceProfileMigrationInProgress = true;
+  try {
+    const { migrateDeviceProfile } = require("./deviceProfileMigration");
+    await migrateDeviceProfile({
+      BrowserWindow,
+      session: require("electron").session,
+      userDataDir: app.getPath("userData"),
+      destinationOrigin: SERVER_URL,
+      sourceUserDataDirs: PORTABLE_DATA_DIR || process.platform !== "win32" ? [] : [
+        PRE_ISOLATION_USER_DATA_DIR,
+        path.join(app.getPath("appData"), "Inverter-Dashboard"),
+        path.join(app.getPath("appData"), "Inverter Dashboard"),
+      ],
+    });
+  } catch (err) {
+    console.error("[main] Device-profile migration failed:", err?.message || err);
+    dialog.showErrorBox("Device profile could not be preserved",
+      "Close earlier dashboard instances and restart to retry. Existing profile data has been preserved.\n\n" + String(err?.message || err));
+    app.exit(1);
+    return;
+  } finally {
+    deviceProfileMigrationInProgress = false;
+  }
 
   // v2.8.14 — powerMonitor handlers for OS-level shutdown / suspend / resume.
   try {
@@ -2482,6 +2635,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
+  if (deviceProfileMigrationInProgress) return;
   // Standalone calibrator: the calibratorWin "closed" handler already called
   // terminateCalibratorProcesses(). Re-assert (idempotent) and exit directly
   // — there is no dashboard server to drain, so the heavy quit() path would
@@ -3022,7 +3176,7 @@ function readWindowsMachineGuid() {
   }
 }
 
-function readRegistryValue(regPath, valueName) {
+function readRegistryValueDirect(regPath, valueName) {
   try {
     const out = execFileSync(
       "reg",
@@ -3040,6 +3194,14 @@ function readRegistryValue(regPath, valueName) {
   } catch (_) {
     return "";
   }
+}
+
+function readRegistryValue(regPath, valueName) {
+  let val = readRegistryValueDirect(regPath, valueName);
+  if (!val && regPath === LICENSE_REG_PATH && typeof LEGACY_LICENSE_REG_PATH === "string") {
+    val = readRegistryValueDirect(LEGACY_LICENSE_REG_PATH, valueName);
+  }
+  return val;
 }
 
 function writeRegistryValue(regPath, valueName, value) {
@@ -4359,18 +4521,79 @@ function revealMainWindowIfReady() {
   scheduleAutoUpdateCheck();
 }
 
-function killImageNames(imageNames = []) {
-  const seen = new Set();
-  for (const name of imageNames) {
-    const image = String(name || "").trim();
-    if (!image || seen.has(image)) continue;
-    seen.add(image);
-    try {
-      execFileSync("taskkill", ["/IM", image, "/F"], { stdio: "ignore", windowsHide: true });
-    } catch (_) {
-      // Process image may not be running, ignore.
+function getAppOwnedPaths() {
+  const allowed = new Set();
+  try {
+    if (app && typeof app.getAppPath === "function") {
+      allowed.add(path.resolve(app.getAppPath()).toLowerCase());
     }
+  } catch (_) {}
+  try {
+    if (process.resourcesPath) {
+      allowed.add(path.resolve(process.resourcesPath).toLowerCase());
+    }
+  } catch (_) {}
+  try {
+    if (process.execPath) {
+      allowed.add(path.resolve(path.dirname(process.execPath)).toLowerCase());
+    }
+  } catch (_) {}
+  try {
+    allowed.add(path.resolve(__dirname, "..").toLowerCase());
+  } catch (_) {}
+  return Array.from(allowed);
+}
+
+function killOwnedProcessesByImageNames(imageNames = []) {
+  if (process.platform !== "win32") return;
+  const filtered = imageNames.map((n) => String(n || "").trim()).filter(Boolean);
+  if (!filtered.length) return;
+  const ownedDirs = getAppOwnedPaths();
+  try {
+    const filter = filtered.map((n) => `Name = '${n.replace(/'/g, "''")}'`).join(" or ");
+    const psCmd = `Get-CimInstance Win32_Process -Filter "${filter}" | Select-Object ProcessId, ExecutablePath, CommandLine | ConvertTo-Json -Compress`;
+    const out = execFileSync("powershell", ["-NoProfile", "-Command", psCmd], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+      timeout: 5000,
+    });
+    if (!out || !out.trim()) return;
+    let list = JSON.parse(out.trim());
+    if (!Array.isArray(list)) list = [list];
+    for (const proc of list) {
+      const pid = proc.ProcessId;
+      if (!pid || pid === process.pid) continue;
+      const exePath = String(proc.ExecutablePath || "").toLowerCase();
+      const cmdLine = String(proc.CommandLine || "").toLowerCase();
+      // Strict isolation: NEVER touch legacy dashboard processes
+      if (
+        exePath.includes("adsi-dashboard") ||
+        exePath.includes("programdata\\inverterdashboard") ||
+        cmdLine.includes("adsi-dashboard") ||
+        cmdLine.includes("programdata\\inverterdashboard")
+      ) {
+        continue;
+      }
+      const isOwned = ownedDirs.some((d) => exePath.startsWith(d) || cmdLine.includes(d));
+      if (isOwned) {
+        try {
+          execFileSync("taskkill", ["/PID", String(pid), "/F", "/T"], {
+            stdio: "ignore",
+            windowsHide: true,
+            timeout: 3000,
+          });
+          console.log(`[main] Terminated owned process ${proc.ProcessId} (${proc.ExecutablePath})`);
+        } catch (_) {}
+      }
+    }
+  } catch (err) {
+    console.warn("[main] killOwnedProcessesByImageNames inspection error:", err?.message || err);
   }
+}
+
+function killImageNames(imageNames = []) {
+  killOwnedProcessesByImageNames(imageNames);
 }
 
 const SERVER_START_MAX_RETRIES = 2;
@@ -4378,16 +4601,14 @@ const SERVER_START_RETRY_DELAY_MS = 2000;
 
 function startServer(retryCount = 0, skipProcessSetup = false) {
   if (!skipProcessSetup) {
-    // Clean only untracked stale processes. Killing a tracked forecast process
-    // here made a manual telemetry start silently take down an otherwise
-    // healthy forecast worker and left its supervisor to recover later.
-    killImageNames(LEGACY_SERVICE_IMAGE_NAMES);
+    // Clean only untracked stale processes belonging to this application.
+    // Legacy dashboard services are NEVER terminated.
     if (!backendProc || backendProc.killed || backendProc.exitCode !== null) {
-      killImageNames(BACKEND_EXE_NAMES);
+      killOwnedProcessesByImageNames(BACKEND_EXE_NAMES);
       startBackendProcess();
     }
     if (!forecastProc || forecastProc.killed || forecastProc.exitCode !== null) {
-      killImageNames(FORECAST_EXE_NAMES);
+      killOwnedProcessesByImageNames(FORECAST_EXE_NAMES);
     }
   }
 
@@ -5254,12 +5475,9 @@ function terminateCalibratorProcesses() {
   } catch (err) {
     console.warn("[main] Failed to kill calibratorNodeProc:", err?.message);
   }
-  // Also try to kill by exe name
+  // Also try to kill owned calibrator process by exe name
   try {
-    execFileSync("taskkill", ["/F", "/IM", "CalibratorService.exe"], {
-      timeout: 5000,
-      windowsHide: true,
-    });
+    killOwnedProcessesByImageNames(["CalibratorService.exe"]);
   } catch (_) {}
 }
 
@@ -5283,6 +5501,11 @@ function spawnCalibratorPython() {
     calibratorPyProc = spawn(command, args, {
       stdio: ["ignore", "pipe", "pipe"],
       detached: false,
+      env: {
+        ...process.env,
+        CALIBRATOR_PY_PORT: String(CALIBRATOR_PY_PORT),
+        CALIBRATOR_PORT: String(CALIBRATOR_PY_PORT),
+      },
     });
 
     _attachCalibratorLogging(calibratorPyProc, "python");
@@ -5324,7 +5547,10 @@ function spawnCalibratorNode() {
   // ("Calibrator Startup Failed"). Electron-as-Node is ABI-matched and
   // asar-aware, so this is correct for dev and packaged alike.
   const command = process.execPath;
-  const args = [nodeEntry, "--port", String(CALIBRATOR_NODE_PORT)];
+  const args = [
+    nodeEntry, "--port", String(CALIBRATOR_NODE_PORT),
+    "--python-base", `http://127.0.0.1:${CALIBRATOR_PY_PORT}`,
+  ];
   const spawnOpts = {
     stdio: ["ignore", "pipe", "pipe"],
     detached: false,
@@ -5495,20 +5721,17 @@ async function isPortInUse(port, host = "127.0.0.1", timeoutMs = 1000) {
 // FIX C: Cleanup stale calibrator procs before spawn
 async function cleanupStaleCalibratorPorts() {
   try {
-    const ports = [9200, 3600]; // Python service + Node service ports
+    const ports = [CALIBRATOR_PY_PORT, CALIBRATOR_NODE_PORT];
     for (const port of ports) {
       if (await isPortInUse(port)) {
-        console.log(`[main] Port ${port} still in use; killing stale CalibratorService processes`);
+        console.log(`[main] Port ${port} still in use; checking stale CalibratorService processes`);
         try {
-          execFileSync("taskkill", ["/F", "/IM", "CalibratorService.exe"], {
-            timeout: 3000,
-            windowsHide: true,
-          });
+          killOwnedProcessesByImageNames(["CalibratorService.exe"]);
         } catch (_) {
           // May not be running
         }
         // Also try to kill any stale Node processes listening on calibrator ports
-        // (best-effort, using tasklist to find by command-line pattern)
+        // (best-effort, using tasklist to find by command-line pattern, skipping foreign apps)
         try {
           const { execSync } = require("child_process");
           const tasks = execSync("tasklist /V /FO CSV", { encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"] });
@@ -5517,9 +5740,13 @@ async function cleanupStaleCalibratorPorts() {
             const parts = line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/); // CSV-aware split
             if (parts.length > 8) {
               const cmdLine = parts[8]?.toLowerCase() || "";
-              if (cmdLine.includes("calibrator") || cmdLine.includes("3600")) {
+              if (
+                !cmdLine.includes("adsi-dashboard") &&
+                !cmdLine.includes("programdata\\inverterdashboard") &&
+                (cmdLine.includes("calibrator") || cmdLine.includes(String(CALIBRATOR_NODE_PORT)))
+              ) {
                 const pid = parseInt(parts[1]?.replace(/"/g, ""), 10);
-                if (pid > 0) {
+                if (pid > 0 && pid !== process.pid) {
                   try {
                     execFileSync("taskkill", ["/pid", String(pid), "/f"], {
                       timeout: 2000,
@@ -5794,9 +6021,6 @@ function getLocalSettingsDbPath() {
 
   if (process.env.APPDATA) {
     const preferred = path.join(process.env.APPDATA, "Inverter-Dashboard", "adsi.db");
-    const legacy = path.join(process.env.APPDATA, "ADSI-Dashboard", "adsi.db");
-    if (fs.existsSync(preferred)) return preferred;
-    if (fs.existsSync(legacy)) return legacy;
     return preferred;
   }
 
@@ -7323,6 +7547,12 @@ ipcMain.handle("oauth-start", async (_, { authUrl }) => {
       return;
     }
     const CALLBACK_ORIGIN = "http://localhost:3500/oauth/callback";
+    const expectedCallbacks = [
+      `${CALLBACK_ORIGIN}/*`,
+      `${SERVER_URL}/oauth/callback*`,
+      `http://localhost:${SERVER_PORT}/oauth/callback*`,
+      `http://127.0.0.1:${SERVER_PORT}/oauth/callback*`,
+    ];
 
     const oauthWin = new BrowserWindow({
       width: 900,
@@ -7362,7 +7592,7 @@ ipcMain.handle("oauth-start", async (_, { authUrl }) => {
 
     // Intercept the redirect to localhost before it hits the server.
     oauthWin.webContents.session.webRequest.onBeforeRequest(
-      { urls: [`${CALLBACK_ORIGIN}/*`] },
+      { urls: expectedCallbacks },
       (details, callback) => {
         callback({ cancel: true });
         finish({ ok: true, callbackUrl: details.url });

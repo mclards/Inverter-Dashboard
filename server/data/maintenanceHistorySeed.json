@@ -5,7 +5,7 @@
   "counts": {
     "spare_parts": 98,
     "pms": 215,
-    "total": 314
+    "total": 313
   },
   "records": [
     {
@@ -4701,21 +4701,6 @@
       "performed_by": "Clariden D. Montaño (Inverter Engineer)",
       "performed_at_date": "2026-11-12",
       "performed_at_ms": 1794445200000,
-      "reset_baseline": 0
-    },
-    {
-      "source_key": "decomm:inv19:fire",
-      "record_type": "maintenance",
-      "inverter": 19,
-      "slave": 0,
-      "subsystem": "all",
-      "part_code": "INCIDENT-FIRE",
-      "qty": null,
-      "action_type": "Fire Incident — Out of Service (Pending Replacement / Decommissioning)",
-      "notes": "Fire incident on 2026-08-07 (12:05–12:10 PHT; last telemetry 12:09 PHT; final alarms 0x0200/0x1203/0x1243/0x1103 across N1–N4 and N1 Blown DC Fuse). Inverter is non-operating & isolated (not yet decommissioned) — recommended for full inverter unit replacement or formal decommissioning.",
-      "performed_by": "Inverter Engineer",
-      "performed_at_date": "2026-08-07",
-      "performed_at_ms": 1786075800000,
       "reset_baseline": 0
     }
   ]

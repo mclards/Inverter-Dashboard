@@ -39,10 +39,11 @@ if [ -d "${APP_DIR}/.git" ]; then
         || fail "Existing checkout has an unexpected origin: ${CURRENT_ORIGIN:-missing}"
     echo "[install] Fast-forwarding the existing dashboard checkout..."
     git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" config core.fileMode false 2>/dev/null || true
+    [ -z "$(git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" status --porcelain)" ] \
+        || fail "Existing checkout has local changes. Preserve or commit them before updating."
     git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" fetch origin main
-    git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" checkout -f origin/main 2>/dev/null \
-        || git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" merge --ff-only origin/main \
-        || git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" reset --hard origin/main
+    git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" merge --ff-only origin/main \
+        || fail "Checkout cannot fast-forward to origin/main. Resolve the divergence before updating."
 elif [ -e "${APP_DIR}" ]; then
     fail "${APP_DIR} already exists but is not a Git checkout. Move it aside or remove it explicitly."
 else

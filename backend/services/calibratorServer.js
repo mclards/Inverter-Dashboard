@@ -43,12 +43,14 @@ function validateCalibratorDbPath(dbPath) {
   const homeDir = process.env.HOME || process.env.USERPROFILE || "";
   const tmpDir = process.env.TEMP || process.env.TMP || "";
 
-  // Default allowed base: ~/.calibrator/ or %APPDATA%/.calibrator/
+  // Default allowed base: ~/.inverter-dashboard-calibrator/ (or legacy ~/.calibrator/)
   const allowedBases = [];
   if (appData) {
+    allowedBases.push(path.resolve(appData, ".inverter-dashboard-calibrator"));
     allowedBases.push(path.resolve(appData, ".calibrator"));
   }
   if (homeDir && homeDir !== appData) {
+    allowedBases.push(path.resolve(homeDir, ".inverter-dashboard-calibrator"));
     allowedBases.push(path.resolve(homeDir, ".calibrator"));
   }
 
@@ -87,8 +89,8 @@ function startCalibratorServer({
   calibratorPythonBase = "http://127.0.0.1:9200",
   dbPath = null,
 } = {}) {
-  // Use a default calibrator db path if not specified
-  const dbPathFinal = dbPath || `${process.env.USERPROFILE || process.env.HOME}/.calibrator/db.sqlite`;
+  // Use a default calibrator db path isolated from the legacy dashboard
+  const dbPathFinal = dbPath || `${process.env.USERPROFILE || process.env.HOME}/.inverter-dashboard-calibrator/db.sqlite`;
 
   // FIX D: Validate path confinement before opening
   let validatedPath;

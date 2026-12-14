@@ -22,10 +22,10 @@ const NEW_BACKUP_DIR   = path.join(NEW_ROOT, "cloud_backups");
 const NEW_AUTH_DIR     = path.join(NEW_ROOT, "auth");
 const NEW_LICENSE_DIR  = path.join(NEW_ROOT, "license");
 
-// ── Legacy paths (pre-consolidation) ─────────────────────────────────────────
+// ── Legacy paths (pre-consolidation, isolated from legacy ADSI-Dashboard) ────
 const OLD_APPDATA_DIR   = path.join(APPDATA_ROOT, "Inverter-Dashboard");
-const OLD_LEGACY_DIR    = path.join(APPDATA_ROOT, "ADSI-Dashboard");          // pre-v2.x rename
-const OLD_LICENSE_DIR   = path.join(PROGRAMDATA_ROOT, "ADSI-InverterDashboard", "license");
+const OLD_LEGACY_DIR    = path.join(APPDATA_ROOT, "Inverter-Dashboard");
+const OLD_LICENSE_DIR   = path.join(NEW_ROOT, "license");
 
 // ── Migration state sentinel file ─────────────────────────────────────────────
 const MIGRATION_STATE_FILE = path.join(NEW_ROOT, ".adsi-migration-v2.4.43.json");

@@ -17,9 +17,11 @@ fi
 }
 
 runuser -u "${APP_USER}" -- git -C "${APP_DIR}" config core.fileMode false 2>/dev/null || true
+[ -z "$(runuser -u "${APP_USER}" -- git -C "${APP_DIR}" status --porcelain)" ] || {
+    echo "Checkout has local changes. Preserve or commit them before updating." >&2
+    exit 1
+}
 runuser -u "${APP_USER}" -- git -C "${APP_DIR}" fetch origin main
-runuser -u "${APP_USER}" -- git -C "${APP_DIR}" checkout -f origin/main 2>/dev/null \
-    || runuser -u "${APP_USER}" -- git -C "${APP_DIR}" merge --ff-only origin/main \
-    || runuser -u "${APP_USER}" -- git -C "${APP_DIR}" reset --hard origin/main
+runuser -u "${APP_USER}" -- git -C "${APP_DIR}" merge --ff-only origin/main
 
 INVERTER_SKIP_SYSTEM_PACKAGES=1 "${APP_DIR}/deploy/linux/setup.sh"

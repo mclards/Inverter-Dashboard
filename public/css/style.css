@@ -19432,7 +19432,13 @@ body.mode-transition-active {
 #page-igbt-health #peFilterToolbar {
   justify-content: space-between;
   align-items: center;
+  min-height: 44px;
+  padding: 6px 14px;
   gap: 8px 16px;
+}
+
+#page-igbt-health .tier-chip-count[hidden] {
+  display: none !important;
 }
 
 #page-igbt-health .tier-chip {
@@ -20866,6 +20872,12 @@ body.mode-transition-active {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+#page-igbt-health .inv-health-kpi-strip[hidden] {
+  display: none !important;
+}
+#page-igbt-health .igbt-fleet-grid-wrapper[data-pe-pane="inverter"] {
+  padding: 10px 14px 12px;
+}
 .inv-hstat {
   display: inline-flex;
   align-items: center;
@@ -21164,7 +21176,7 @@ body.mode-transition-active {
 
 /* Primary issue single-line cell */
 .inv-hl-table td.col-issue {
-  max-width: 340px;
+  max-width: 560px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -22009,8 +22021,9 @@ body.mode-transition-active {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
-  padding: 8px 16px 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  padding: 0 0 10px 0;
+  margin-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
 }
 .ih-traffic-card {
   display: flex;

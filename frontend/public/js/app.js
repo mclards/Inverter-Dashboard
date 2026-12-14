@@ -29613,12 +29613,70 @@ function getInverterHealthWindowParam() {
 let _peActiveTab = "inverter";
 let _invHealthFleetCache = null;
 let _invPassportChart = null;
+const _peTabToolbarCache = {};
 function getActivePeTab() { return _peActiveTab; }
 
 function _normalizePeTab(tab) {
   if (tab === "maintenance") return "pms";
   if (tab === "igbt" || tab === "contactor" || tab === "inverter" || tab === "pms" || tab === "cms" || tab === "alarms-trend") return tab;
   return "inverter";
+}
+
+function _applyPeToolbarCountsAndSummary(tabKey) {
+  const cached = _peTabToolbarCache[tabKey];
+  const hasTierTab = tabKey === "inverter" || tabKey === "igbt" || tabKey === "contactor";
+  const summaryWrap = $("invHealthToolbarSummary");
+  document.querySelectorAll("#igbtTierFilters [data-tier-count]").forEach((el) => {
+    const k = el.getAttribute("data-tier-count");
+    if (hasTierTab && cached && cached.counts && k && Object.prototype.hasOwnProperty.call(cached.counts, k)) {
+      el.textContent = String(cached.counts[k]);
+      el.removeAttribute("hidden");
+    } else {
+      el.textContent = "";
+      el.setAttribute("hidden", "");
+    }
+  });
+  if (summaryWrap) {
+    if (hasTierTab && cached && cached.summaryHtml) {
+      summaryWrap.innerHTML = cached.summaryHtml;
+      summaryWrap.style.display = "";
+    } else {
+      summaryWrap.innerHTML = "";
+      summaryWrap.style.display = "none";
+    }
+  }
+}
+
+function _renderNodeTabToolbarSummary(tabKey, nodes) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const counts = { all: list.length, eol: 0, aging: 0, watch: 0, healthy: 0, offline: 0 };
+  for (const n of list) {
+    const t = String(n?.tier || "offline");
+    if (t === "eol") counts.eol++;
+    else if (t === "aging") counts.aging++;
+    else if (t === "watch") counts.watch++;
+    else if (t === "healthy") counts.healthy++;
+    else counts.offline++;
+  }
+  const atRisk = counts.eol + counts.aging + counts.watch;
+  const days = typeof getIgbtWindowDays === "function" ? getIgbtWindowDays() : 90;
+  const label = tabKey === "contactor" ? "Contactors (K1)" : "IGBT Nodes";
+  const riskParts = [];
+  if (counts.eol > 0) riskParts.push(`${counts.eol} Urgent`);
+  if (counts.aging > 0) riskParts.push(`${counts.aging} Degraded`);
+  if (counts.watch > 0) riskParts.push(`${counts.watch} Watch`);
+  const riskNote = riskParts.length > 0 ? `<span class="inv-htoolbar-note">(${riskParts.join(" · ")})</span>` : "";
+  const summaryHtml = `
+    <span class="inv-htoolbar-item">${label} <b>${list.length}</b></span>
+    <span class="inv-htoolbar-sep" aria-hidden="true"></span>
+    <span class="inv-htoolbar-item">Healthy <b>${counts.healthy}</b></span>
+    <span class="inv-htoolbar-sep" aria-hidden="true"></span>
+    <span class="inv-htoolbar-item">Flagged <b>${atRisk}</b> ${riskNote}</span>
+    <span class="inv-htoolbar-sep" aria-hidden="true"></span>
+    <span class="inv-htoolbar-span">${days}d window</span>
+  `;
+  _peTabToolbarCache[tabKey] = { counts, summaryHtml };
+  if (_peActiveTab === tabKey) _applyPeToolbarCountsAndSummary(tabKey);
 }
 
 function _syncPeToolbarForTab(tab) {
@@ -29628,12 +29686,7 @@ function _syncPeToolbarForTab(tab) {
   if (filterBar) filterBar.style.display = hideFilters ? "none" : "";
   const sortWrap = $("invHealthSortWrap");
   if (sortWrap) sortWrap.style.display = tab === "inverter" ? "" : "none";
-  const summaryWrap = $("invHealthToolbarSummary");
-  if (summaryWrap) summaryWrap.style.display = tab === "inverter" ? "" : "none";
-  document.querySelectorAll("#igbtTierFilters [data-tier-count]").forEach((el) => {
-    if (tab === "inverter" && el.textContent !== "") el.removeAttribute("hidden");
-    else el.setAttribute("hidden", "");
-  });
+  _applyPeToolbarCountsAndSummary(tab);
   const tierWrap = $("igbtTierFilters");
   if (tierWrap) tierWrap.style.display = hideFilters ? "none" : "";
   const compWrap = $("peComputedWrap");
@@ -30218,8 +30271,8 @@ function renderInverterHealthKpiStrip(data) {
     (Number(s.watch_count || 0)) + (Number(s.healthy_count || 0)) + offTotal
   );
 
-  // Merge tier counts directly onto the filter chips to avoid a redundant KPI bar
-  const chipCounts = {
+  // Merge tier counts directly onto the filter chips and populate right-hand summary
+  const counts = {
     all: totalInvs,
     eol: Number(s.urgent_count || 0),
     aging: Number(s.degraded_count || 0),
@@ -30227,27 +30280,15 @@ function renderInverterHealthKpiStrip(data) {
     healthy: Number(s.healthy_count || 0),
     offline: offTotal,
   };
-  document.querySelectorAll("#igbtTierFilters [data-tier-count]").forEach((el) => {
-    const k = el.getAttribute("data-tier-count");
-    if (k && Object.prototype.hasOwnProperty.call(chipCounts, k)) {
-      el.textContent = String(chipCounts[k]);
-      if (_peActiveTab === "inverter") el.removeAttribute("hidden");
-      else el.setAttribute("hidden", "");
-    }
-  });
-
-  // Occupy right side of #peFilterToolbar with key fleet metrics (clean & balanced single row)
-  const toolbarSummary = $("invHealthToolbarSummary");
-  if (toolbarSummary) {
-    const spanText = cov.earliest_date ? `Since ${cov.earliest_date}` : "";
-    toolbarSummary.innerHTML = `
-      <span class="inv-htoolbar-item" title="Average health across all fleet inverters (including Out of Service)">Avg Health <b>${avgHealth}</b></span>
-      <span class="inv-htoolbar-sep" aria-hidden="true"></span>
-      <span class="inv-htoolbar-item" title="Active nodes out of ${s.total_bays || 108} total (${lostMw} MW max capacity unavailable)">Nodes <b>${s.total_active_stages || 0}/${s.total_bays || 108}</b> <span class="inv-htoolbar-note">(-${lostMw} MW max)</span></span>
-      ${spanText ? `<span class="inv-htoolbar-sep" aria-hidden="true"></span><span class="inv-htoolbar-span" title="Plant history span">${escapeHtmlForPe(spanText)}</span>` : ""}
-    `;
-    toolbarSummary.style.display = _peActiveTab === "inverter" ? "" : "none";
-  }
+  const spanText = cov.earliest_date ? `Since ${cov.earliest_date}` : "";
+  const summaryHtml = `
+    <span class="inv-htoolbar-item" title="Average health across all fleet inverters (including Out of Service)">Avg Health <b>${avgHealth}</b></span>
+    <span class="inv-htoolbar-sep" aria-hidden="true"></span>
+    <span class="inv-htoolbar-item" title="Active nodes out of ${s.total_bays || 108} total (${lostMw} MW max capacity unavailable)">Nodes <b>${s.total_active_stages || 0}/${s.total_bays || 108}</b> <span class="inv-htoolbar-note">(-${lostMw} MW max)</span></span>
+    ${spanText ? `<span class="inv-htoolbar-sep" aria-hidden="true"></span><span class="inv-htoolbar-span" title="Plant history span">${escapeHtmlForPe(spanText)}</span>` : ""}
+  `;
+  _peTabToolbarCache.inverter = { counts, summaryHtml };
+  if (_peActiveTab === "inverter") _applyPeToolbarCountsAndSummary("inverter");
 
   const strip = $("invHealthKpiStrip");
   if (strip) {
@@ -30413,11 +30454,11 @@ function renderInverterHealthGrid(data) {
         return d == null ? acc : (acc == null || d < acc ? d : acc);
       }, null);
       if (anyLive || (minDays != null && minDays <= 15)) {
-        alarmSummaryShort = `Critical Faults (${critCount}): ${alList}`;
+        alarmSummaryShort = `Critical Faults: ${critCount} — ${alList}`;
       } else if (minDays != null) {
-        alarmSummaryShort = `Prior Faults (${critCount}, 0 in 15d · last ${minDays}d ago): ${alList}`;
+        alarmSummaryShort = `Prior Faults: ${critCount} (0 in 15d · last ${minDays}d) — ${alList}`;
       } else {
-        alarmSummaryShort = `Critical Faults (${critCount}): ${alList}`;
+        alarmSummaryShort = `Critical Faults: ${critCount} — ${alList}`;
       }
     }
     const primaryBase = inv.top_findings?.[0]?.text || "Healthy — no active critical inverter faults";
@@ -33075,6 +33116,7 @@ function renderIgbtFleetGrid(nodes) {
   }
 
   container.style.display = "block";
+  _renderNodeTabToolbarSummary("igbt", nodes);
 
   // Group nodes by inverter
   const groupedNodes = {};
@@ -33642,6 +33684,7 @@ function renderContactorFleetGrid(nodes) {
   }
 
   container.style.display = "block";
+  _renderNodeTabToolbarSummary("contactor", nodes);
 
   // Group nodes by inverter
   const groupedNodes = {};

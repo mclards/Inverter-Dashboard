@@ -29628,6 +29628,12 @@ function _syncPeToolbarForTab(tab) {
   if (filterBar) filterBar.style.display = hideFilters ? "none" : "";
   const sortWrap = $("invHealthSortWrap");
   if (sortWrap) sortWrap.style.display = tab === "inverter" ? "" : "none";
+  const summaryWrap = $("invHealthToolbarSummary");
+  if (summaryWrap) summaryWrap.style.display = tab === "inverter" ? "" : "none";
+  document.querySelectorAll("#igbtTierFilters [data-tier-count]").forEach((el) => {
+    if (tab === "inverter" && el.textContent !== "") el.removeAttribute("hidden");
+    else el.setAttribute("hidden", "");
+  });
   const tierWrap = $("igbtTierFilters");
   if (tierWrap) tierWrap.style.display = hideFilters ? "none" : "";
   const compWrap = $("peComputedWrap");
@@ -30201,70 +30207,53 @@ function _isPmsPeriodAfterDecomm(year, period, sinceDate) {
 }
 
 function renderInverterHealthKpiStrip(data) {
-  const strip = $("invHealthKpiStrip");
-  if (!strip) return;
   const s = data?.summary || {};
   const cov = data?.history_coverage || {};
   const avgHealth = s.fleet_avg_health_pct != null ? `${s.fleet_avg_health_pct.toFixed(1)}%` : "—";
   const lostMw = ((Number(s.lost_capacity_kw || 0)) / 1000).toFixed(2);
   const decommCount = Number(s.decommissioned_count || 0);
-  const decommMw = ((Number(s.decommissioned_capacity_kw || 0)) / 1000).toFixed(2);
-  const spanSub = cov.earliest_date
-    ? `Since ${cov.earliest_date} · ${cov.archive_shard_count || 0} archive shard${cov.archive_shard_count === 1 ? "" : "s"}`
-    : `${cov.daily_report_days || 0} report days`;
+  const offTotal = Number(s.offline_count || 0) + decommCount;
+  const totalInvs = (data?.inverters?.length) || (
+    (Number(s.urgent_count || 0)) + (Number(s.degraded_count || 0)) +
+    (Number(s.watch_count || 0)) + (Number(s.healthy_count || 0)) + offTotal
+  );
 
-  const decommStatHtml = decommCount > 0
-    ? `
-      <div class="inv-hstat stat-decomm" data-kpi-tier="offline" style="cursor:pointer" title="Permanently decommissioned units (${decommMw} MW retired — excluded from active fleet)">
-        <span class="inv-hdot"></span><span class="inv-hstat-lbl">Decomm.</span><b class="inv-hstat-val">${decommCount}</b>
-      </div>`
-    : "";
-
-  strip.innerHTML = `
-    <div class="inv-hstat stat-urgent" data-kpi-tier="eol" style="cursor:pointer" title="Filter Urgent">
-      <span class="inv-hdot"></span><span class="inv-hstat-lbl">Urgent</span><b class="inv-hstat-val">${s.urgent_count || 0}</b>
-    </div>
-    <div class="inv-hstat stat-degraded" data-kpi-tier="aging" style="cursor:pointer" title="Filter Degraded">
-      <span class="inv-hdot"></span><span class="inv-hstat-lbl">Degraded</span><b class="inv-hstat-val">${s.degraded_count || 0}</b>
-    </div>
-    <div class="inv-hstat stat-watch" data-kpi-tier="watch" style="cursor:pointer" title="Filter Watch">
-      <span class="inv-hdot"></span><span class="inv-hstat-lbl">Watch</span><b class="inv-hstat-val">${s.watch_count || 0}</b>
-    </div>
-    <div class="inv-hstat stat-healthy" data-kpi-tier="healthy" style="cursor:pointer" title="Filter Healthy">
-      <span class="inv-hdot"></span><span class="inv-hstat-lbl">Healthy</span><b class="inv-hstat-val">${s.healthy_count || 0}</b>
-    </div>
-    <div class="inv-hstat stat-offline" data-kpi-tier="offline" style="cursor:pointer" title="Filter Offline &amp; Decommissioned">
-      <span class="inv-hdot"></span><span class="inv-hstat-lbl">Offline</span><b class="inv-hstat-val">${s.offline_count || 0}</b>
-    </div>
-    ${decommStatHtml}
-    <span class="inv-hstat-sep" aria-hidden="true"></span>
-    <div class="inv-hstat" title="Average health across all fleet inverters (including Out of Service)">
-      <span class="inv-hstat-lbl">Avg Health</span><b class="inv-hstat-val">${avgHealth}</b>
-    </div>
-    <div class="inv-hstat" title="Active nodes out of ${s.total_bays || 108} total (${lostMw} MW max capacity unavailable)">
-      <span class="inv-hstat-lbl">Nodes</span><b class="inv-hstat-val">${s.total_active_stages || 0}/${s.total_bays || 108}</b>
-      <span class="inv-hstat-note">(-${lostMw} MW max)</span>
-    </div>
-    <div class="inv-hstat-right" title="Archive-aware plant history span">${escapeHtmlForPe(spanSub)}</div>
-  `;
-  strip.querySelectorAll("[data-kpi-tier]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const targetTier = el.getAttribute("data-kpi-tier");
-      const group = document.querySelector("#page-igbt-health .tier-filter-group");
-      if (!group || !targetTier) return;
-      const chip = group.querySelector(`.tier-chip[data-tier="${targetTier}"]`);
-      const wasOnlySelected = chip && chip.getAttribute("data-selected") === "true" &&
-        [...group.querySelectorAll('.tier-chip:not([data-tier="all"])')].filter((c) => c.getAttribute("data-selected") === "true").length === 1;
-      group.querySelectorAll(".tier-chip").forEach((c) => {
-        if (wasOnlySelected) {
-          c.setAttribute("data-selected", c.dataset.tier === "all" ? "true" : "false");
-        } else {
-          c.setAttribute("data-selected", c.dataset.tier === targetTier ? "true" : "false");
-        }
-      });
-      applyTierFilter();
-    });
+  // Merge tier counts directly onto the filter chips to avoid a redundant KPI bar
+  const chipCounts = {
+    all: totalInvs,
+    eol: Number(s.urgent_count || 0),
+    aging: Number(s.degraded_count || 0),
+    watch: Number(s.watch_count || 0),
+    healthy: Number(s.healthy_count || 0),
+    offline: offTotal,
+  };
+  document.querySelectorAll("#igbtTierFilters [data-tier-count]").forEach((el) => {
+    const k = el.getAttribute("data-tier-count");
+    if (k && Object.prototype.hasOwnProperty.call(chipCounts, k)) {
+      el.textContent = String(chipCounts[k]);
+      if (_peActiveTab === "inverter") el.removeAttribute("hidden");
+      else el.setAttribute("hidden", "");
+    }
   });
+
+  // Occupy right side of #peFilterToolbar with key fleet metrics (clean & balanced single row)
+  const toolbarSummary = $("invHealthToolbarSummary");
+  if (toolbarSummary) {
+    const spanText = cov.earliest_date ? `Since ${cov.earliest_date}` : "";
+    toolbarSummary.innerHTML = `
+      <span class="inv-htoolbar-item" title="Average health across all fleet inverters (including Out of Service)">Avg Health <b>${avgHealth}</b></span>
+      <span class="inv-htoolbar-sep" aria-hidden="true"></span>
+      <span class="inv-htoolbar-item" title="Active nodes out of ${s.total_bays || 108} total (${lostMw} MW max capacity unavailable)">Nodes <b>${s.total_active_stages || 0}/${s.total_bays || 108}</b> <span class="inv-htoolbar-note">(-${lostMw} MW max)</span></span>
+      ${spanText ? `<span class="inv-htoolbar-sep" aria-hidden="true"></span><span class="inv-htoolbar-span" title="Plant history span">${escapeHtmlForPe(spanText)}</span>` : ""}
+    `;
+    toolbarSummary.style.display = _peActiveTab === "inverter" ? "" : "none";
+  }
+
+  const strip = $("invHealthKpiStrip");
+  if (strip) {
+    strip.innerHTML = "";
+    strip.setAttribute("hidden", "");
+  }
 
   const tlStrip = $("invHealthTrafficStrip");
   const tl = s.traffic_light;
@@ -30415,9 +30404,22 @@ function renderInverterHealthGrid(data) {
 
     const critCount = inv.critical_alarms?.total_episodes || 0;
     const alarmBd = Array.isArray(inv.critical_alarms?.breakdown) ? inv.critical_alarms.breakdown : [];
-    const alarmSummaryShort = (!isDecomm && !isOos && critCount > 0 && alarmBd.length > 0)
-      ? `Critical Faults (${critCount}): ${alarmBd.slice(0, 3).map((b) => `${b.label} ×${b.episodes}${Array.isArray(b.nodes) && b.nodes.length ? ` (${b.nodes.map((n) => `N${n}`).join(",")})` : ""}`).join("; ")}${alarmBd.length > 3 ? ` +${alarmBd.length - 3} more` : ""}`
-      : "";
+    let alarmSummaryShort = "";
+    if (!isDecomm && !isOos && critCount > 0 && alarmBd.length > 0) {
+      const alList = `${alarmBd.slice(0, 3).map((b) => `${b.label} ×${b.episodes}${Array.isArray(b.nodes) && b.nodes.length ? ` (${b.nodes.map((n) => `N${n}`).join(",")})` : ""}`).join("; ")}${alarmBd.length > 3 ? ` +${alarmBd.length - 3} more` : ""}`;
+      const anyLive = alarmBd.some((b) => b.live_active);
+      const minDays = alarmBd.reduce((acc, b) => {
+        const d = b.days_since != null && Number.isFinite(Number(b.days_since)) ? Number(b.days_since) : null;
+        return d == null ? acc : (acc == null || d < acc ? d : acc);
+      }, null);
+      if (anyLive || (minDays != null && minDays <= 15)) {
+        alarmSummaryShort = `Critical Faults (${critCount}): ${alList}`;
+      } else if (minDays != null) {
+        alarmSummaryShort = `Prior Faults (${critCount}, 0 in 15d · last ${minDays}d ago): ${alList}`;
+      } else {
+        alarmSummaryShort = `Critical Faults (${critCount}): ${alList}`;
+      }
+    }
     const primaryBase = inv.top_findings?.[0]?.text || "Healthy — no active critical inverter faults";
     const primaryFinding = alarmSummaryShort ? `${primaryBase} · ${alarmSummaryShort}` : primaryBase;
     const primaryTooltip = alarmSummaryShort ? `${primaryBase}\n${alarmSummaryShort}` : primaryBase;
@@ -32957,11 +32959,10 @@ function renderCmsWorkspace() {
 
 async function refreshInverterCardHealthBadges() {
   try {
-    const res = await fetch(`/api/inverter-health/fleet?days=all&_t=${Date.now()}`);
+    const res = await fetch(`/api/inverter-health/badges?_t=${Date.now()}`);
     if (!res.ok) return;
     const data = await res.json();
     if (!data?.ok || !Array.isArray(data.inverters)) return;
-    if (getInverterHealthWindowParam() === "all") _invHealthFleetCache = data;
     applyInverterCardHealthBadges(data.inverters);
   } catch (_) {}
 }

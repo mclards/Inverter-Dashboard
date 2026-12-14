@@ -36,8 +36,10 @@ const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
 const HEALTH_MODEL_VERSION = "4k"; // v4k: Updated 4-pillar weights (30% Capacity, 28% IGBTs, 22% AC Contactors, 20% Cooling) + executive report alignment
-const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000; // inverter_5min_param updates every 5 min
-const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;     // 2-min TTL for live fleet assessments
+const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000;      // inverter_5min_param updates every 5 min
+const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;          // 2-min TTL for short rolling fleet windows
+const FLEET_ALL_CACHE_TTL_MS = 10 * 60 * 1000;     // 10-min TTL for All-History archive assessments
+const ARCHIVE_BULK_CACHE_TTL_MS = 30 * 60 * 1000;  // 30-min TTL for immutable archive shard scans (invalidated on CRUD)
 
 // Per-DB in-memory caches (WeakMap so test DBs GC cleanly; bypassed when opts.now is explicitly supplied)
 const _telemetryCache = new WeakMap();
@@ -362,7 +364,7 @@ function _loadAlarmsArchiveAware(ctx, cutoffMs, nowMs, inverter = null, cacheOpt
   };
   if (cacheOpts.useArchiveCache && !inverter && ctx.db) {
     const bucket = cutoffMs <= 0 ? "all" : Math.floor(cutoffMs / 300_000);
-    return _getArchiveCached(ctx.db, `alarms|${bucket}`, FLEET_CACHE_TTL_MS, exec);
+    return _getArchiveCached(ctx.db, `alarms|${bucket}`, ARCHIVE_BULK_CACHE_TTL_MS, exec);
   }
   return exec();
 }
@@ -450,7 +452,7 @@ function _loadCriticalStopEventsBulk(ctx, cutoffMs, nowMs, cacheOpts = {}) {
   };
   if (cacheOpts.useArchiveCache && ctx.db) {
     const bucket = cutoffMs <= 0 ? "all" : Math.floor(cutoffMs / 300_000);
-    return _getArchiveCached(ctx.db, `stops|${bucket}`, FLEET_CACHE_TTL_MS, exec);
+    return _getArchiveCached(ctx.db, `stops|${bucket}`, ARCHIVE_BULK_CACHE_TTL_MS, exec);
   }
   return exec();
 }
@@ -871,10 +873,11 @@ function computeFleetInverterHealth(ctx, opts = {}) {
   // Serve cached full-fleet result on live requests (bypassed on explicit now, onlyInverter, force, or maintenance mutation)
   const canUseCache = Boolean(db && !hasExplicitNow && !opts.onlyInverter && !opts._returnPlantWideBuckets && !opts.force);
   const fleetCacheKey = `${win.allHistory ? "all" : win.windowDays}|${opts.includeExportEvents ? "exp" : "std"}`;
+  const fleetCacheTtlMs = win.allHistory ? FLEET_ALL_CACHE_TTL_MS : FLEET_CACHE_TTL_MS;
   if (canUseCache) {
     const dbMap = _fleetResultCache.get(db);
     const cached = dbMap?.get(fleetCacheKey);
-    if (cached && (now - cached.ts) < FLEET_CACHE_TTL_MS) {
+    if (cached && (now - cached.ts) < fleetCacheTtlMs) {
       return cached.result;
     }
   }
@@ -1530,7 +1533,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       `, [cutoffMs, now]);
     };
     archiveActivityRows = (canUseCache && db)
-      ? _getArchiveCached(db, `activity|${cutoffMs <= 0 ? "all" : Math.floor(cutoffMs / 300_000)}`, FLEET_CACHE_TTL_MS, loadDailyActivity)
+      ? _getArchiveCached(db, `activity|${cutoffMs <= 0 ? "all" : Math.floor(cutoffMs / 300_000)}`, ARCHIVE_BULK_CACHE_TTL_MS, loadDailyActivity)
       : loadDailyActivity();
 
     const earliestCandidates = [
@@ -3022,6 +3025,90 @@ function buildInverterHealthCsv(fleetData) {
   return lines.join("\r\n") + "\r\n";
 }
 
+function getInverterHealthBadgesFast(ctx = {}) {
+  const db = ctx.db;
+  const now = Date.now();
+  if (db) {
+    const dbMap = _fleetResultCache.get(db);
+    const cached = dbMap?.get("all|std") || dbMap?.get("all|exp") || dbMap?.get("90|std");
+    if (cached && (now - cached.ts) < ARCHIVE_BULK_CACHE_TTL_MS && Array.isArray(cached.result?.inverters)) {
+      return {
+        ok: true,
+        source: "cache",
+        generated_at_ms: cached.result.generated_at_ms || cached.ts,
+        inverters: cached.result.inverters.map((inv) => ({
+          inverter: inv.inverter,
+          tier: inv.tier,
+          tier_label: inv.tier_label,
+          health_pct: inv.health_pct,
+          future_proofing: { is_out_of_service: Boolean(inv.future_proofing?.is_out_of_service) },
+          top_findings: Array.isArray(inv.top_findings) ? inv.top_findings.slice(0, 1) : [],
+        })),
+      };
+    }
+  }
+
+  const ipConfig = ctx.loadIpConfigFromDb ? ctx.loadIpConfigFromDb() : { inverters: {}, units: {} };
+  const totalInverters = Number(ctx.totalInverters) || 27;
+  const inventory = _resolveFleetInventory(ipConfig, totalInverters);
+  const snapMap = new Map();
+  if (db) {
+    const snapRows = _safeAll(db, `
+      SELECT s.inverter, s.health_pct, s.tier, s.timestamp_ms
+        FROM inverter_health_snapshot s
+        JOIN (
+          SELECT inverter, MAX(timestamp_ms) AS max_ts
+            FROM inverter_health_snapshot
+           GROUP BY inverter
+        ) latest ON s.inverter = latest.inverter AND s.timestamp_ms = latest.max_ts
+    `);
+    for (const r of snapRows) snapMap.set(Number(r.inverter), r);
+  }
+
+  const inverters = inventory.map((item) => {
+    const invNo = Number(item.inverter);
+    const cfg = Array.isArray(item.configured_slaves) ? item.configured_slaves : [];
+    const oosInfo = inverterHealth.getOutOfServiceInfo(invNo, cfg, now);
+    if (oosInfo) {
+      return {
+        inverter: invNo,
+        tier: "offline",
+        tier_label: oosInfo.status_label || "Out of Service",
+        health_pct: 0,
+        future_proofing: { is_out_of_service: true },
+        top_findings: [{
+          severity: "urgent",
+          pillar: "capacity_redundancy",
+          text: `Out of service since ${oosInfo.since_date} — ${String(oosInfo.reason || "fire incident").toLowerCase()}; pending replacement`,
+        }],
+      };
+    }
+    const snap = snapMap.get(invNo);
+    const tier = snap?.tier || (cfg.length === 0 ? "offline" : "healthy");
+    const hp = snap?.health_pct != null ? Math.round(Number(snap.health_pct) * 10) / 10 : null;
+    const miss = Math.max(0, 4 - cfg.length);
+    return {
+      inverter: invNo,
+      tier,
+      tier_label: inverterHealth.TIER_LABELS?.[tier] || tier,
+      health_pct: hp,
+      future_proofing: { is_out_of_service: false },
+      top_findings: miss > 0 ? [{
+        severity: miss >= 2 ? "degraded" : "watch",
+        pillar: "capacity_redundancy",
+        text: `${cfg.length}/4 active nodes (${miss} Power Block${miss > 1 ? "s" : ""} missing)`,
+      }] : [],
+    };
+  });
+
+  return {
+    ok: true,
+    source: "snapshot",
+    generated_at_ms: now,
+    inverters,
+  };
+}
+
 module.exports = {
   DEFAULT_WINDOW_DAYS,
   PEER_WINDOW_DAYS,
@@ -3033,6 +3120,7 @@ module.exports = {
   loadRollingImbalance7d,
   computeFleetInverterHealth,
   computeSingleInverterPassport,
+  getInverterHealthBadgesFast,
   invalidateInverterHealthCache,
   backfillInverterHealthHistory,
   backfillInverterHealthHistoryAsync,

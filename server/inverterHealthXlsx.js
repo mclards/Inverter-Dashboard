@@ -835,8 +835,10 @@ function _deriveFactualSpares(inv) {
   const parts = [];
   if (miss > 0) parts.push(`Power Block (×${miss})`);
 
-  // ONLY include spares directly tied to active/non-info findings on this unit
-  const activeFindings = (inv.top_findings || []).filter((f) => f && f.severity !== "info" && f.pillar !== "capacity_redundancy");
+  // ONLY include spares directly tied to structural or active (<=15d) non-info findings
+  const activeFindings = (inv.top_findings || []).filter(
+    (f) => f && f.severity !== "info" && f.pillar !== "capacity_redundancy" && (!f.recency_band || f.recency_band === "active"),
+  );
   const seen = new Set(miss > 0 ? ["Power Block"] : []);
   for (const f of activeFindings) {
     const sp = String(f.spare || "").trim();
@@ -860,7 +862,14 @@ function _eBuildIssueAndAction(inv) {
 
   if (!isOff && !isDecomm) {
     for (const f of (inv.top_findings || []).slice(1, 3)) {
-      if (f && f.text && f.severity !== "info" && f.text !== primaryBase) {
+      if (
+        f &&
+        f.text &&
+        f.severity !== "info" &&
+        f.recency_band !== "stabilizing" &&
+        f.recency_band !== "historical" &&
+        f.text !== primaryBase
+      ) {
         issueLines.push(String(f.text));
       }
     }
@@ -878,11 +887,15 @@ function _eBuildIssueAndAction(inv) {
         return acc == null || d < acc ? d : acc;
       }, null);
       const anyLive = alBreakdown.some((b) => b.live_active);
-      const recTag = anyLive ? "LIVE"
-        : minDays != null && minDays <= 15 ? `active ${minDays}d ago`
-        : minDays != null && minDays <= 30 ? `monitoring (${minDays}d ago)`
-        : minDays != null ? `last ${minDays}d ago` : "";
-      issueLines.push(`Critical Faults (${totalEp}): ${topAl.join("; ")}${recTag ? ` — ${recTag}` : ""}`);
+      if (anyLive) {
+        issueLines.push(`Critical Faults (${totalEp}): ${topAl.join("; ")} — LIVE`);
+      } else if (minDays != null && minDays <= 15) {
+        issueLines.push(`Critical Faults (${totalEp}): ${topAl.join("; ")} — active ${minDays}d ago`);
+      } else if (minDays != null) {
+        issueLines.push(`Prior Faults (${totalEp}, 0 in last 15d · last ${minDays}d ago): ${topAl.join("; ")}`);
+      } else {
+        issueLines.push(`Critical Faults (${totalEp}): ${topAl.join("; ")}`);
+      }
     }
   }
 
@@ -895,7 +908,7 @@ function _eBuildIssueAndAction(inv) {
       }
     }
     const alBreakdown = Array.isArray(inv.critical_alarms?.breakdown) ? inv.critical_alarms.breakdown : [];
-    const recentAl = alBreakdown.find((b) => b && b.action && (b.live_active || (b.days_since != null && Number(b.days_since) <= 60)));
+    const recentAl = alBreakdown.find((b) => b && b.action && (b.live_active || (b.days_since != null && Number(b.days_since) <= 15)));
     if (recentAl && actionLines.length < 3) {
       const act = String(recentAl.action);
       if (!actionLines.some((l) => l === act || l.toLowerCase().includes(act.toLowerCase().slice(0, 28)))) {

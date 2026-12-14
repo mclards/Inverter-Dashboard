@@ -1022,8 +1022,17 @@ function _aggregateNodeRisks(nodeRisks) {
   return _clamp(0.70 * worst + 0.30 * mean);
 }
 
-function _finding(severity, pillar, node, text, action, spare = null) {
-  return { severity, pillar, node: node || 0, text, action, spare };
+function _finding(severity, pillar, node, text, action, spare = null, meta = null) {
+  return {
+    severity,
+    pillar,
+    node: node || 0,
+    text,
+    action,
+    spare,
+    recency_band: meta?.recency_band || null,
+    days_since: meta?.days_since ?? null,
+  };
 }
 
 /**
@@ -1112,6 +1121,9 @@ function _formatRecencyText(baseText, rec) {
   }
   if (rec.band === "stabilizing") {
     return `Stabilizing: ${baseText} (${rec.ageDays}d fault-free)`;
+  }
+  if (rec.band === "monitoring") {
+    return `${baseText} (${rec.ageDays}d fault-free · monitoring)`;
   }
   return `${baseText} (${rec.label})`;
 }
@@ -1315,6 +1327,7 @@ function computeInverterHealth(inputs = {}) {
         _formatRecencyText(`N${slave} Fatal Error (${bit16Fatal > 0 ? "0x7FFF " : ""}×${totalFatal})`, recFatal),
         "Inspect Power Block phase branches, AC Contactor (K1n), cooling fans, and radiator thermal switches/NTC — Fatal Error (7FFFH) locks out until reset.",
         "Power Block / AC Contactor (K1) / Cooling Fan",
+        { recency_band: recFatal.band, days_since: recFatal.ageDays },
       ));
     }
     if (bit7 > 0 || Number(stops.iac_inst || 0) > 0) {
@@ -1329,6 +1342,7 @@ function computeInverterHealth(inputs = {}) {
         _formatRecencyText(`N${slave} Instantaneous Overcurrent (0x0080 ×${cnt})`, recIacInst),
         "Isolate AC, inspect AC output cabling and Power Block current-sensor connectors, or replace Power Block if recurring.",
         "Power Block",
+        { recency_band: recIacInst.band, days_since: recIacInst.ageDays },
       ));
     }
     if (branchFaults > 0) {
@@ -1344,6 +1358,7 @@ function computeInverterHealth(inputs = {}) {
         _formatRecencyText(`N${slave} Power Block Branch Fault (${bit11 > 0 ? "0x0800 " : ""}×${branchFaults})`, recFrama),
         "Inspect the Power Block phase branches (1–3) and gate-drive connections; replace the Power Block if recurring.",
         "Power Block",
+        { recency_band: recFrama.band, days_since: recFrama.ageDays },
       ));
     }
     if (bit4 > 0 || Number(stops.iac_rms || 0) > 0) {
@@ -1353,6 +1368,7 @@ function computeInverterHealth(inputs = {}) {
         _formatRecencyText(`N${slave} RMS Overcurrent (0x0010 ×${rmsCnt})`, recIacRms),
         "Inspect AC output cabling and current sensors, calibrate inverter currents, or replace Power Block if recurring.",
         "Power Block / Current Sensor",
+        { recency_band: recIacRms.band, days_since: recIacRms.ageDays },
       ));
     }
     if (bit2 > 0) {
@@ -1361,6 +1377,7 @@ function computeInverterHealth(inputs = {}) {
         _formatRecencyText(`N${slave} Control Current Saturation (0x0004 ×${bit2})`, recBit2),
         "Check AC current sensor wiring, inspect back inductors, and check measuring-board connectors.",
         "Measuring Board / Power Block",
+        { recency_band: recBit2.band, days_since: recBit2.ageDays },
       ));
     }
 
@@ -1420,6 +1437,7 @@ function computeInverterHealth(inputs = {}) {
         _formatRecencyText(`N${slave} AC Protection Fault (0x0100 ×${bit8})`, recBit8),
         "Check AC breakers (QAC/QAUX/QM/Q4/Q2n), AC surge arresters (RVAC), AC fuses (FACn1-3), and AC Contactor (K1n).",
         "AC Surge Arrester / AC Phase Fuses / AC Breaker",
+        { recency_band: recBit8.band, days_since: recBit8.ageDays },
       ));
     }
     if (varistorStops > 0) {
@@ -1432,6 +1450,7 @@ function computeInverterHealth(inputs = {}) {
         _formatRecencyText(`N${slave} Surge Varistor Failure (×${varistorStops})`, recVar),
         "Replace damaged AC/DC surge arresters (varistors) before turning the unit back on.",
         "AC/DC Surge Arresters (Varistors)",
+        { recency_band: recVar.band, days_since: recVar.ageDays },
       ));
     }
     if (rawChatter > 0) {
@@ -1444,6 +1463,7 @@ function computeInverterHealth(inputs = {}) {
         _formatRecencyText(`N${slave} AC Contactor (K1) Chatter (×${rawChatter} short cycles <60 s)`, recChatter),
         "Check AC Contactor (K1) contacts and control coil power to stop rapid on/off chattering.",
         "AC Contactor (K1)",
+        { recency_band: recChatter.band, days_since: recChatter.ageDays },
       ));
     }
     if (Number(stops.contactor || 0) > 0 && rawChatter === 0) {
@@ -1453,6 +1473,7 @@ function computeInverterHealth(inputs = {}) {
         _formatRecencyText(`N${slave} AC Contactor (K1) Trip (×${k1c})`, recK1Stop),
         "Check AC Contactor (K1) main contacts, auxiliary switch, and AC breaker mechanism.",
         "AC Contactor (K1)",
+        { recency_band: recK1Stop.band, days_since: recK1Stop.ageDays },
       ));
     } else if (rawK1Alarms > 0 && rawChatter === 0) {
       findings.push(_finding(
@@ -1460,6 +1481,7 @@ function computeInverterHealth(inputs = {}) {
         _formatRecencyText(`N${slave} AC Contactor (K1) Fault (0x0800 ×${rawK1Alarms})`, recK1Al),
         "Isolate AC and check AC Contactor (K1) contacts, coil resistance, and auxiliary feedback switch.",
         "AC Contactor (K1)",
+        { recency_band: recK1Al.band, days_since: recK1Al.ageDays },
       ));
     }
     if (typeof vacImbalPct === "number" && vacImbalPct >= 3.0) {
@@ -1562,6 +1584,7 @@ function computeInverterHealth(inputs = {}) {
         _formatRecencyText(`N${slave} Overtemperature >80 °C (0x0020 ×${otCnt})`, recThermal),
         "Check cooling fans, clean air inlets/filters and heatsinks, and verify the radiator thermal switches and NTC temperature sensor.",
         "Cooling Fan / Air Filter",
+        { recency_band: recThermal.band, days_since: recThermal.ageDays },
       ));
     }
     if (peer.open_ntc_fault) {
@@ -1642,10 +1665,15 @@ function computeInverterHealth(inputs = {}) {
       atRiskCapacityKw += ratedKw;
     }
 
-    // Pick single crisp top hardware issue for the stage matrix
+    // Pick single crisp top hardware issue for the stage matrix (preferring live/structural & <=15d active findings)
     const stageFindings = findings.filter((f) => f.node === slave);
     const sevOrder = { urgent: 3, degraded: 2, watch: 1, info: 0 };
-    stageFindings.sort((a, b) => (sevOrder[b.severity] || 0) - (sevOrder[a.severity] || 0));
+    stageFindings.sort((a, b) => {
+      const aa = a && a.severity !== "info" && (!a.recency_band || a.recency_band === "active") ? 1 : 0;
+      const ba = b && b.severity !== "info" && (!b.recency_band || b.recency_band === "active") ? 1 : 0;
+      if (ba !== aa) return ba - aa;
+      return (sevOrder[b.severity] || 0) - (sevOrder[a.severity] || 0);
+    });
 
     stageSummaries.push({
       slave,
@@ -1853,13 +1881,19 @@ function computeInverterHealth(inputs = {}) {
     else trendDir = "stable";
   }
 
-  // Sort findings by urgency
+  // Sort findings by 15-day recency/structural priority first, then severity urgency
   const sevRank = { urgent: 3, degraded: 2, watch: 1, info: 0 };
-  findings.sort((a, b) => (sevRank[b.severity] || 0) - (sevRank[a.severity] || 0));
+  const isLiveOrActiveFinding = (f) => Boolean(f && f.severity !== "info" && (!f.recency_band || f.recency_band === "active"));
+  findings.sort((a, b) => {
+    const aa = isLiveOrActiveFinding(a) ? 1 : 0;
+    const ba = isLiveOrActiveFinding(b) ? 1 : 0;
+    if (ba !== aa) return ba - aa;
+    return (sevRank[b.severity] || 0) - (sevRank[a.severity] || 0);
+  });
 
   // Deduplicated recommended actions + spare parts list.
   // Always surface missing-node replenishment at the top of recommendations (right after any
-  // live/urgent hardware fault) so incomplete inverters consistently prioritize restoring capacity.
+  // live/urgent hardware fault <=15d) and suppress stale >15d fault-free repair commands.
   const actionSeen = new Set();
   const recommendedActions = [];
   const sparesSet = new Set();
@@ -1872,6 +1906,9 @@ function computeInverterHealth(inputs = {}) {
     sparesSet.add("Complete Inverter Unit (Replacement)");
   } else {
     const actionsSorted = [...findings].sort((a, b) => {
+      const aa = isLiveOrActiveFinding(a) ? 1 : 0;
+      const ba = isLiveOrActiveFinding(b) ? 1 : 0;
+      if (ba !== aa) return ba - aa;
       const aUrg = a.severity === "urgent" ? 1 : 0;
       const bUrg = b.severity === "urgent" ? 1 : 0;
       if (aUrg !== bUrg) return bUrg - aUrg;
@@ -1881,14 +1918,29 @@ function computeInverterHealth(inputs = {}) {
       return (sevRank[b.severity] || 0) - (sevRank[a.severity] || 0);
     });
     for (const f of actionsSorted) {
-      // Resolved historical ("info") findings stay in top_findings/Passport for traceability
-      // but do NOT push urgent corrective maintenance actions onto otherwise healthy inverters.
-      if (f.severity === "info") continue;
+      // Only structural/live findings or active <=15d faults emit reactive troubleshooting actions & spares.
+      if (!isLiveOrActiveFinding(f)) continue;
       if (f.action && !actionSeen.has(f.action)) {
         actionSeen.add(f.action);
         recommendedActions.push({ severity: f.severity, pillar: f.pillar, action: f.action });
       }
       if (f.spare) sparesSet.add(f.spare);
+    }
+    if (recommendedActions.length === 0) {
+      const monitoringFindings = findings.filter((f) => f && f.recency_band === "monitoring");
+      if (monitoringFindings.length > 0) {
+        const minMonDays = monitoringFindings.reduce((acc, f) => {
+          const d = f.days_since != null && Number.isFinite(Number(f.days_since)) ? Number(f.days_since) : null;
+          if (d == null) return acc;
+          return acc == null || d < acc ? d : acc;
+        }, null);
+        const dayHint = minMonDays != null ? ` (last event ${minMonDays}d ago)` : "";
+        recommendedActions.push({
+          severity: "watch",
+          pillar: monitoringFindings[0].pillar || "igbt",
+          action: `No critical faults in the last 15 days${dayHint} — continue monitoring and verify affected nodes during next scheduled PMS.`,
+        });
+      }
     }
   }
 

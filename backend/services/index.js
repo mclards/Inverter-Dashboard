@@ -287,6 +287,113 @@ app.use((req, res, next) => {
 });
 app.use(browserAuth.pageGuard);
 
+const STATIC_GZIP_EXTS = new Set([".html", ".js", ".css", ".svg", ".json", ".map"]);
+const STATIC_IMMUTABLE_PREFIXES = ["/vendor/", "/fonts/"];
+const _staticGzipCache = new Map();
+const STATIC_GZIP_CACHE_MAX = 128;
+
+function _isHtmlStaticRequest(req, filePath) {
+  const cleanUrl = String(req?.originalUrl || req?.url || "").split("?")[0].toLowerCase();
+  return /\.html$/i.test(String(filePath || "")) || cleanUrl === "/" || cleanUrl.endsWith(".html");
+}
+
+function _setStaticCacheHeaders(req, res, filePath) {
+  if (_isHtmlStaticRequest(req, filePath)) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+    res.setHeader("Surrogate-Control", "no-store");
+    return false;
+  }
+  const cleanUrl = String(req?.originalUrl || req?.url || "").split("?")[0].toLowerCase();
+  const hasVersionQuery = Boolean(req?.query && req.query.v);
+  const isImmutableVendor =
+    STATIC_IMMUTABLE_PREFIXES.some((prefix) => cleanUrl.startsWith(prefix)) ||
+    cleanUrl === "/js/jsmpeg.min.js";
+  if (hasVersionQuery || isImmutableVendor) {
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  } else {
+    res.setHeader("Cache-Control", "public, max-age=300, must-revalidate");
+  }
+  return true;
+}
+
+function createCompressedStaticMiddleware(rootDir, { indexHtml = false } = {}) {
+  const absRoot = path.resolve(rootDir);
+  return (req, res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    let urlPath = String(req.path || "/");
+    try {
+      urlPath = decodeURIComponent(urlPath);
+    } catch (_) {
+      return next();
+    }
+    if (urlPath.includes("\0") || urlPath.includes("..")) return next();
+    if (indexHtml && (urlPath === "/" || urlPath === "")) urlPath = "/index.html";
+    const relPath = urlPath.replace(/^\/+/, "");
+    if (!relPath) return next();
+    const absPath = path.resolve(absRoot, relPath);
+    if (absPath !== absRoot && !absPath.startsWith(absRoot + path.sep)) return next();
+
+    let stat;
+    try {
+      stat = fs.statSync(absPath);
+    } catch (_) {
+      return next();
+    }
+    if (!stat.isFile()) return next();
+
+    const ext = path.extname(absPath).toLowerCase();
+    const acceptEnc = String(req.headers["accept-encoding"] || "").toLowerCase();
+    const canGzip = /\bgzip\b/.test(acceptEnc) && STATIC_GZIP_EXTS.has(ext) && stat.size >= 1024;
+    if (!canGzip) return next();
+
+    const isCacheable = _setStaticCacheHeaders(req, res, absPath);
+    const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}-gz"`;
+    if (isCacheable) {
+      res.setHeader("ETag", etag);
+      res.setHeader("Last-Modified", new Date(stat.mtimeMs).toUTCString());
+      if (String(req.headers["if-none-match"] || "").trim() === etag) {
+        res.setHeader("Vary", "Accept-Encoding");
+        return res.status(304).end();
+      }
+    }
+
+    let entry = _staticGzipCache.get(absPath);
+    if (!entry || entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size) {
+      let gzBuf;
+      try {
+        gzBuf = zlib.gzipSync(fs.readFileSync(absPath), { level: 6 });
+      } catch (_) {
+        return next();
+      }
+      if (_staticGzipCache.size >= STATIC_GZIP_CACHE_MAX) {
+        const oldestKey = _staticGzipCache.keys().next().value;
+        if (oldestKey) _staticGzipCache.delete(oldestKey);
+      }
+      entry = { mtimeMs: stat.mtimeMs, size: stat.size, gzBuf };
+      _staticGzipCache.set(absPath, entry);
+    }
+
+    res.type(ext);
+    res.setHeader("Vary", "Accept-Encoding");
+    res.setHeader("Content-Encoding", "gzip");
+    res.setHeader("Content-Length", String(entry.gzBuf.length));
+    if (req.method === "HEAD") return res.status(200).end();
+    return res.status(200).end(entry.gzBuf);
+  };
+}
+
+function createSmartStaticOptions() {
+  return {
+    etag: true,
+    lastModified: true,
+    setHeaders(res, filePath) {
+      _setStaticCacheHeaders(res.req, res, filePath);
+    },
+  };
+}
+
 const staticNoCache = {
   etag: false,
   lastModified: false,
@@ -297,7 +404,9 @@ const staticNoCache = {
     res.setHeader("Surrogate-Control", "no-store");
   },
 };
-app.use("/assets", express.static(path.join(__dirname, "../assets"), staticNoCache));
+const smartStaticOpts = createSmartStaticOptions();
+app.use("/assets", createCompressedStaticMiddleware(path.join(__dirname, "../assets")));
+app.use("/assets", express.static(path.join(__dirname, "../assets"), smartStaticOpts));
 // Ingeteam service reference PDFs (schematic, Level 1/2 workflows, SUN Manager
 // manual). Served locally as both the offline-download fallback AND the
 // canonical source for inline page-jump viewing from the alarm drilldown.
@@ -322,8 +431,30 @@ app.use((req, res, next) => {
   if (!req.path.startsWith("/api/") && req.path.toLowerCase().includes("credentials-reference")) return res.status(403).end();
   next();
 });
-app.use(express.static(path.join(__dirname, "../public"), staticNoCache));
+app.use(createCompressedStaticMiddleware(path.join(__dirname, "../public"), { indexHtml: true }));
+app.use(express.static(path.join(__dirname, "../public"), smartStaticOpts));
 app.use("/api", remoteApiTokenGate);
+app.use("/api", (req, res, next) => {
+  const acceptEnc = String(req.headers["accept-encoding"] || "").toLowerCase();
+  if (!/\bgzip\b/.test(acceptEnc)) return next();
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    if (res.headersSent || res.getHeader("Content-Encoding") || req.method === "HEAD") {
+      return origJson(body);
+    }
+    const payload = JSON.stringify(body);
+    if (typeof payload !== "string" || Buffer.byteLength(payload, "utf8") < 2048) {
+      return origJson(body);
+    }
+    const gzBuf = zlib.gzipSync(Buffer.from(payload, "utf8"), { level: 3 });
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Encoding", "gzip");
+    res.setHeader("Vary", "Accept-Encoding");
+    res.setHeader("Content-Length", String(gzBuf.length));
+    return res.end(gzBuf);
+  };
+  next();
+});
 const PORT = Math.max(1, Math.min(65535, Number(process.env.ADSI_SERVER_PORT || 3500) || 3500));
 const REMOTE_GATEWAY_DEFAULT_PORT = 3500;
 const PORTABLE_ROOT = getPortableDataRoot();
@@ -16144,6 +16275,18 @@ function _buildInverterHealthCtx() {
     totalInverters: Math.max(1, Number(getSetting("inverterCount", 27)) || 27),
   };
 }
+
+// GET /api/inverter-health/badges — Ultra-fast (<5ms) card badge status without cold archive scans
+app.get("/api/inverter-health/badges", (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
+  try {
+    const data = inverterHealthService.getInverterHealthBadgesFast(_buildInverterHealthCtx());
+    res.json(data);
+  } catch (err) {
+    console.error("[InverterHealth] /api/inverter-health/badges error:", err.message);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
 
 // GET /api/inverter-health/fleet — Holistic 6-pillar health for all 27 inverters
 app.get("/api/inverter-health/fleet", (req, res) => {

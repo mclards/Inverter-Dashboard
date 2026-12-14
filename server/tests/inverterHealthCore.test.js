@@ -489,6 +489,34 @@ test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved
   assert.ok(capRes.risk_score >= 51, "2/4 missing-node tier floor must prioritize in Degraded band");
   assert.ok(/2\/4 active nodes/i.test(capRes.top_findings[0].text), `Missing nodes must outrank 90d-old resolved fault, got: ${capRes.top_findings[0].text}`);
   assert.ok(/Install 2 replacement Power Blocks/i.test(capRes.recommended_actions[0].action), "Missing Power Block installation must be top action");
+  assert.strictEqual(capRes.recommended_actions.length, 1, "90d-old resolved fault must NOT emit stale reactive repair actions");
+
+  // Monitoring window (22d ago, 0 in last 15d) on 4/4 inverter: calm monitoring action & no urgent reactive repairs
+  const monN1 = makeHealthyNode(1, now);
+  monN1.stop_counts.iac_inst = 4;
+  monN1.stop_last_ts = { iac_inst: now - 22 * 86_400_000 };
+  const monRes = ih.computeInverterHealth({
+    inverter: 14, ip: "192.168.1.114", configured_slaves: [1, 2, 3, 4],
+    nodes: [monN1, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    now,
+  });
+  assert.ok(/22d fault-free.*monitoring/i.test(monRes.top_findings[0].text), `Expected 15-day fault-free monitoring text, got: ${monRes.top_findings[0].text}`);
+  assert.strictEqual(monRes.recommended_actions.length, 1, "Expected 1 calm 15-day fault-free monitoring action");
+  assert.ok(/No critical faults in the last 15 days/i.test(monRes.recommended_actions[0].action), `Expected 15-day monitoring action, got: ${monRes.recommended_actions[0].action}`);
+  assert.ok(!/Isolate AC/i.test(monRes.recommended_actions.map((a) => a.action).join(" ")), "Must NOT emit stale Isolate AC command after >15d fault-free");
+
+  // 2/4 inverter with 29d-old monitoring Fatal Error: missing nodes MUST outrank monitoring fault and only emit Power Block install
+  const inv27N4 = makeHealthyNode(4, now);
+  inv27N4.stop_counts.error_fatal = 1;
+  inv27N4.stop_last_ts = { error_fatal: now - 29 * 86_400_000 };
+  const inv27Res = ih.computeInverterHealth({
+    inverter: 27, ip: "192.168.1.127", configured_slaves: [1, 4],
+    nodes: [makeHealthyNode(1, now), inv27N4],
+    now,
+  });
+  assert.ok(/2\/4 active nodes/i.test(inv27Res.top_findings[0].text), `Structural 2/4 gap must outrank 29d monitoring fault, got: ${inv27Res.top_findings[0].text}`);
+  assert.strictEqual(inv27Res.recommended_actions.length, 1, "Must only emit Power Block install when fault is >15d old");
+  assert.ok(/Install 2 replacement Power Blocks/i.test(inv27Res.recommended_actions[0].action));
 });
 
 test("Worst-pillar dominance prevents 3 healthy stages from masking 1 dying IGBT stage", () => {

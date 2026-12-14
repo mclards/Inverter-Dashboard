@@ -19429,8 +19429,17 @@ body.mode-transition-active {
   flex-wrap: wrap;
 }
 
+#page-igbt-health #peFilterToolbar {
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+}
+
 #page-igbt-health .tier-chip {
-  padding: 5px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
   border: 1px solid rgba(224, 111, 146, 0.3);
   border-radius: 20px;
   background: transparent;
@@ -19442,6 +19451,52 @@ body.mode-transition-active {
   cursor: pointer;
   transition: all 0.2s ease;
   white-space: nowrap;
+}
+
+#page-igbt-health .tier-chip-count {
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  line-height: 1.35;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+
+#page-igbt-health .inv-health-toolbar-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-left: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text3);
+}
+
+#page-igbt-health .inv-htoolbar-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+#page-igbt-health .inv-htoolbar-item b {
+  color: var(--text);
+  font-weight: 700;
+}
+
+#page-igbt-health .inv-htoolbar-note,
+#page-igbt-health .inv-htoolbar-span {
+  font-size: 11px;
+  color: var(--text3);
+  white-space: nowrap;
+}
+
+#page-igbt-health .inv-htoolbar-sep {
+  width: 1px;
+  height: 13px;
+  background: color-mix(in srgb, var(--border) 80%, transparent);
 }
 
 #page-igbt-health .tier-chip:hover {
@@ -21954,7 +22009,7 @@ body.mode-transition-active {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
-  padding: 8px 16px 10px;
+  padding: 8px 16px 8px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 .ih-traffic-card {
@@ -29472,9 +29527,17 @@ table.fcal-settings-table .fcal-set-readonly {
   }
   #page-igbt-health .inv-hstat-sep,
   #page-igbt-health .inv-hstat-right,
+  #page-igbt-health .inv-htoolbar-sep,
+  #page-igbt-health .inv-htoolbar-span,
   #page-igbt-health .inv-row-ip,
   #page-igbt-health .inv-hl-table .col-num {
     display: none !important;
+  }
+  #page-igbt-health .inv-health-toolbar-summary {
+    width: 100% !important;
+    margin-left: 0 !important;
+    gap: 4px 10px !important;
+    font-size: 11px !important;
   }
   #page-igbt-health .inv-hl-table td.col-issue {
     max-width: 150px !important;

@@ -485,7 +485,8 @@ test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved
     nodes: [capN3, makeHealthyNode(4, now)],
     now,
   });
-  assert.strictEqual(capRes.pillars.capacity_redundancy.risk, 68, "Missing nodes capacity risk must NEVER decay");
+  assert.strictEqual(capRes.pillars.capacity_redundancy.risk, 50, "Missing 2/4 nodes linear physical capacity risk must be 50 (50% active)");
+  assert.ok(capRes.risk_score >= 51, "2/4 missing-node tier floor must prioritize in Degraded band");
   assert.ok(/2\/4 active nodes/i.test(capRes.top_findings[0].text), `Missing nodes must outrank 90d-old resolved fault, got: ${capRes.top_findings[0].text}`);
   assert.ok(/Install 2 replacement Power Blocks/i.test(capRes.recommended_actions[0].action), "Missing Power Block installation must be top action");
 });
@@ -556,7 +557,8 @@ test("Missing stage bays (2/4 active) elevate Capacity pillar and track lost kW 
   assert.strictEqual(res.future_proofing.configured_stages, 2);
   assert.strictEqual(res.pillars.capacity_redundancy.metrics.missing_bays, 2);
   assert.ok(res.future_proofing.lost_capacity_kw > 490);
-  assert.ok(res.pillars.capacity_redundancy.risk >= 65);
+  assert.strictEqual(res.pillars.capacity_redundancy.risk, 50);
+  assert.ok(res.risk_score >= 51);
   assert.ok(res.tier !== "healthy", `2/4 inverter with zero redundancy must not be Healthy, got ${res.tier}`);
   assert.ok(res.future_proofing.spares_suggested.some((s) => s.includes("Power Block")));
   assert.ok(res.recommended_actions[0]?.action.includes("Install 2 replacement Power Blocks"), "Missing Power Block installation must be top recommendation");

@@ -1102,7 +1102,7 @@ async function run() {
           {
             inverter: 1, ip: "192.168.1.101", tier: "healthy", tier_label: "Healthy", health_pct: 95.0, risk_score: 5.0,
             trend: { direction: "stable", delta_7d: 0 },
-            pillars: { igbt: { health_pct: 95, tier: "healthy" }, ac_switchgear: { health_pct: 100, tier: "healthy" }, cooling: { health_pct: 100, tier: "healthy" } },
+            pillars: { igbt: { health_pct: 95, tier: "healthy" }, ac_switchgear: { health_pct: 100, tier: "healthy" }, cooling: { health_pct: 100, tier: "healthy" }, capacity_redundancy: { health_pct: 100, tier: "healthy" } },
             nodes: [1, 2, 3, 4].map((s) => ({ slave: s, configured: true, tier: "healthy", health_pct: 95 })),
             critical_alarms: { total_episodes: 0 },
             top_findings: [],
@@ -1112,7 +1112,7 @@ async function run() {
           {
             inverter: 19, ip: "192.168.1.149", tier: "offline", tier_label: "Out of Service", health_pct: 0, risk_score: 100,
             trend: { direction: "stable", delta_7d: null },
-            pillars: { igbt: { health_pct: null, tier: "offline" }, ac_switchgear: { health_pct: null, tier: "offline" }, cooling: { health_pct: null, tier: "offline" } },
+            pillars: { igbt: { health_pct: 0, tier: "offline" }, ac_switchgear: { health_pct: 0, tier: "offline" }, cooling: { health_pct: 0, tier: "offline" }, capacity_redundancy: { health_pct: 0, tier: "offline" } },
             nodes: [1, 2, 3, 4].map((s) => ({ slave: s, configured: false, tier: "offline", health_pct: null })),
             critical_alarms: { total_episodes: 0 },
             top_findings: [{ severity: "urgent", text: "Out of service since 2026-08-07 — fire incident; pending replacement" }],
@@ -1149,7 +1149,7 @@ async function run() {
       assert.strictEqual(wsExec.getCell(6, 5).value, "1 / 2", "Operating units KPI must show 1 / 2");
       assert.strictEqual(wsExec.getCell(6, 8).value, "4 / 8", "Active Power Nodes KPI must show 4 / 8");
       assert.strictEqual(wsExec.getCell(6, 11).value, "0.92 / 1.83 MWac", "Pnominal KPI must compute 0.917 MWac per 4-node unit");
-      assert.strictEqual(val(wsExec.getCell(6, 2)), 95, "Fleet Health Index must exclude OFF");
+      assert.strictEqual(val(wsExec.getCell(6, 2)), 47.5, "Fleet Health Index must include OOS INV 19 at 0% -> (95+0)/2 = 47.5");
       // Capital Replenishment Scope must NOT double-count OOS INV 19's 4 internal Power Blocks
       let capScope = "";
       wsExec.eachRow((row, rNum) => {
@@ -1161,18 +1161,20 @@ async function run() {
       );
 
       const wsUi = wb.getWorksheet("Fleet Scorecard");
+      assert.strictEqual(wsUi.getCell(8, 2).font?.name, "Aptos", "Workbooks must use Aptos font");
       assert.strictEqual(wsUi.getCell(9, 2).value, "INV 19", "Out-of-service INV 19 must sort to top (#1)");
       assert.strictEqual(wsUi.getCell(9, 4).value, "Out of Service");
       assert.strictEqual(val(wsUi.getCell(9, 5)), "RED FLAG", "OOS INV 19 must be a Red Flag");
-      assert.strictEqual(wsUi.getCell(9, 6).value, "OFF");
+      assert.strictEqual(wsUi.getCell(9, 6).value, 0, "INV 19 Health % must be numeric 0 for fleet averages");
       assert.strictEqual(wsUi.getCell(9, 8).value, "0/4");
-      assert.strictEqual(val(wsUi.getCell(11, 6)), 95, "Fleet Scorecard avg must exclude OFF");
+      assert.strictEqual(val(wsUi.getCell(11, 6)), 47.5, "Fleet Scorecard avg must include OOS INV 19 at 0%");
 
       const wsHs = wb.getWorksheet("Health Trend Matrix");
-      assert.strictEqual(val(wsHs.getCell(7, 3)), "OFF", "Latest Health for INV 19 must be OFF");
+      assert.strictEqual(wsHs.getCell(7, 3).value?.formula, "'Fleet Scorecard'!F9", "Latest Health for INV 19 must link to Fleet Scorecard!F9");
+      assert.strictEqual(wsHs.getCell(7, 3).value?.result ?? 0, 0, "Latest Health cached value for INV 19 must be 0");
       assert.strictEqual(val(wsHs.getCell(8, 3)), "Out of Service", "Status Tier for INV 19 must be Out of Service");
-      assert.strictEqual(wsHs.getCell(11, 3).value, "OFF", "2026-12-11 must be OFF");
-      assert.strictEqual(wsHs.getCell(12, 3).value, "OFF", "2026-08-07 must be OFF");
+      assert.strictEqual(wsHs.getCell(11, 3).value, 0, "2026-12-11 must be numeric 0");
+      assert.strictEqual(wsHs.getCell(12, 3).value, 0, "2026-08-07 must be numeric 0");
       assert.strictEqual(wsHs.getCell(13, 3).value, 92, "Pre-fire 2026-08-06 health must remain preserved");
 
       const wsPms = wb.getWorksheet("PMS Compliance");

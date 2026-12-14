@@ -260,11 +260,11 @@ const FOOTER_BORDER = {
   right:  { style: "thin",   color: { argb: "FF334155" } },
 };
 
-const BODY_FONT        = { name: "Calibri", size: 10, color: { argb: "FF1E293B" } };
+const BODY_FONT        = { name: "Aptos", size: 10, color: { argb: "FF1E293B" } };
 const TITLE_BAR_FILL   = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0F172A" } };
-const TITLE_BAR_FONT   = { name: "Calibri", size: 13.5, bold: true, color: { argb: "FFFFFFFF" } };
+const TITLE_BAR_FONT   = { name: "Aptos", size: 13.5, bold: true, color: { argb: "FFFFFFFF" } };
 const SUBTITLE_FILL    = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F5F9" } };
-const SUBTITLE_FONT    = { name: "Calibri", size: 9.5, color: { argb: "FF334155" } };
+const SUBTITLE_FONT    = { name: "Aptos", size: 9.5, color: { argb: "FF334155" } };
 const SUBTITLE_BORDER  = {
   top:    { style: "thin",   color: { argb: "FFE2E8F0" } },
   left:   { style: "thin",   color: { argb: "FFE2E8F0" } },
@@ -272,28 +272,28 @@ const SUBTITLE_BORDER  = {
   bottom: { style: "medium", color: { argb: "FF1D4ED8" } },
 };
 const MATRIX_HDR_FILL  = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1E3A5F" } };
-const MATRIX_HDR_FONT  = { name: "Calibri", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+const MATRIX_HDR_FONT  = { name: "Aptos", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
 const SECTION_HDR_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1E3A5F" } };
-const SECTION_HDR_FONT = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } };
+const SECTION_HDR_FONT = { name: "Aptos", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } };
 const FOOTER_FILL      = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0F172A" } };
-const FOOTER_FONT      = { name: "Calibri", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+const FOOTER_FONT      = { name: "Aptos", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
 const RANK_ROW_FILL    = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2E8F0" } };
 const TOTAL_ROW_FILL   = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F5F9" } };
 const NOTE_ROW_FILL    = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8FAFC" } };
 const ZEBRA_ROW_FILL   = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8FAFC" } };
 const DATE_COL_FILL    = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F5F9" } };
-const DATE_COL_FONT    = { name: "Calibri", size: 10, bold: true, color: { argb: "FF0F172A" } };
-const MUTED_DASH_FONT  = { name: "Calibri", size: 9.5, color: { argb: "FF94A3B8" } };
+const DATE_COL_FONT    = { name: "Aptos", size: 10, bold: true, color: { argb: "FF0F172A" } };
+const MUTED_DASH_FONT  = { name: "Aptos", size: 9.5, color: { argb: "FF94A3B8" } };
 
 // Refined vibrant 6-level heatmap palette (high contrast, crisp engineering hues)
 const HEALTH_CELL_STYLE = {
-  very_healthy:   { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF16A34A" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
-  healthy:        { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF65C466" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF0F172A" } } },
-  watch:          { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFACC15" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF111827" } } },
-  degraded:       { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFF97316" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
-  urgent:         { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFDC2626" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
-  offline:        { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF64748B" } }, font: { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
-  decommissioned: { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF334155" } }, font: { name: "Calibri", size: 9,   bold: true, italic: true, color: { argb: "FFE2E8F0" } } },
+  very_healthy:   { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF16A34A" } }, font: { name: "Aptos", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
+  healthy:        { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF65C466" } }, font: { name: "Aptos", size: 9.5, bold: true, color: { argb: "FF0F172A" } } },
+  watch:          { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFACC15" } }, font: { name: "Aptos", size: 9.5, bold: true, color: { argb: "FF111827" } } },
+  degraded:       { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFF97316" } }, font: { name: "Aptos", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
+  urgent:         { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFDC2626" } }, font: { name: "Aptos", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
+  offline:        { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF64748B" } }, font: { name: "Aptos", size: 9.5, bold: true, color: { argb: "FFFFFFFF" } } },
+  decommissioned: { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FF334155" } }, font: { name: "Aptos", size: 9,   bold: true, italic: true, color: { argb: "FFE2E8F0" } } },
 };
 
 function _healthCellStyleFor(tier, healthPct) {
@@ -330,16 +330,16 @@ const CMS_DECOMM_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "F
 
 // Rich semantic status pills for summary & drilldown tables
 const TABLE_TIER_STYLE = {
-  healthy:          { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFBBF7D0" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF166534" } } },
-  watch:            { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDE68A" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF92400E" } } },
-  aging:            { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDBA74" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF9A3412" } } },
-  degraded:         { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDBA74" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF9A3412" } } },
-  eol:              { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFECACA" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF991B1B" } } },
-  urgent:           { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFECACA" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF991B1B" } } },
-  offline:          { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2E8F0" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF475569" } } },
-  "out of service": { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFECACA" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF991B1B" } } },
-  decommissioned:   { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFCBD5E1" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF334155" } } },
-  live:             { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFECACA" } }, font: { name: "Calibri", size: 10, bold: true, color: { argb: "FF991B1B" } } },
+  healthy:          { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFBBF7D0" } }, font: { name: "Aptos", size: 10, bold: true, color: { argb: "FF166534" } } },
+  watch:            { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDE68A" } }, font: { name: "Aptos", size: 10, bold: true, color: { argb: "FF92400E" } } },
+  aging:            { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDBA74" } }, font: { name: "Aptos", size: 10, bold: true, color: { argb: "FF9A3412" } } },
+  degraded:         { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDBA74" } }, font: { name: "Aptos", size: 10, bold: true, color: { argb: "FF9A3412" } } },
+  eol:              { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFECACA" } }, font: { name: "Aptos", size: 10, bold: true, color: { argb: "FF991B1B" } } },
+  urgent:           { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFECACA" } }, font: { name: "Aptos", size: 10, bold: true, color: { argb: "FF991B1B" } } },
+  offline:          { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2E8F0" } }, font: { name: "Aptos", size: 10, bold: true, color: { argb: "FF475569" } } },
+  "out of service": { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFECACA" } }, font: { name: "Aptos", size: 10, bold: true, color: { argb: "FF991B1B" } } },
+  decommissioned:   { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFCBD5E1" } }, font: { name: "Aptos", size: 10, bold: true, color: { argb: "FF334155" } } },
+  live:             { fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFECACA" } }, font: { name: "Aptos", size: 10, bold: true, color: { argb: "FF991B1B" } } },
 };
 
 function _applyPrintSetup(ws, printTitlesRow = null) {
@@ -420,7 +420,7 @@ function _writeCompactLegendRow(ws, rowIdx, items, totalCols) {
   const lbl = row.getCell(1);
   lbl.value = "LEGEND";
   lbl.fill = RANK_ROW_FILL;
-  lbl.font = { name: "Calibri", size: 9, bold: true, color: { argb: "FF334155" } };
+  lbl.font = { name: "Aptos", size: 9, bold: true, color: { argb: "FF334155" } };
   lbl.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
   lbl.border = THIN_BORDER;
 
@@ -444,7 +444,7 @@ function _writeCompactLegendRow(ws, rowIdx, items, totalCols) {
     }
     const c = row.getCell(col);
     c.value = item.label;
-    c.font = item.font || { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF1E293B" } };
+    c.font = item.font || { name: "Aptos", size: 9.5, bold: true, color: { argb: "FF1E293B" } };
     c.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
     col = endCol + 1;
   }
@@ -536,7 +536,7 @@ function _addCleanTableSheet(wb, { name, title, subtitle, tabColor, columns, row
 
 // ─── Executive Institutional Palette & Helpers (8-Sheet Fleet Report) ────────
 
-const EXEC_FONT = "Segoe UI";
+const EXEC_FONT = "Aptos";
 const EXEC_PEAK_KW_PER_NODE = 249.41;
 const EXEC_NOMINAL_MW_PER_INV = 0.917;
 const EXEC_NOMINAL_MW_PER_NODE = EXEC_NOMINAL_MW_PER_INV / 4;
@@ -647,7 +647,8 @@ const E_HEAT_STYLE = {
   watch:    { fill: _eFill("FFFDE68A"), font: _eFont(9.5, { bold: true, color: EC.amberDeep }) },
   degraded: { fill: _eFill("FFFDBA74"), font: _eFont(9.5, { bold: true, color: EC.orangeDeep }) },
   urgent:   { fill: _eFill("FFFCA5A5"), font: _eFont(9.5, { bold: true, color: EC.redDeep }) },
-  offline:  { fill: _eFill("FFE2E8F0"), font: _eFont(9,   { bold: true, color: EC.inkMuted }) },
+  offline:        { fill: _eFill("FFE2E8F0"), font: _eFont(9,   { bold: true, color: EC.inkMuted }) },
+  decommissioned: { fill: _eFill("FFCBD5E1"), font: _eFont(9,   { bold: true, color: EC.inkMuted }) },
 };
 
 function _colLetter(colIdx) {
@@ -922,18 +923,18 @@ function _buildExecFleetColumnChartXml({ title, sheetName, startRow, endRow, cat
     `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`,
     `<c:date1904 val="0"/><c:lang val="en-US"/><c:roundedCorners val="0"/>`,
     `<c:chart>`,
-    `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`,
+    `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Aptos"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`,
     `<c:autoTitleDeleted val="0"/><c:plotArea><c:layout/>`,
     `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="1"/>`,
     `<c:ser><c:idx val="0"/><c:order val="0"/>`,
     `<c:tx><c:strRef><c:f>${_xmlEsc(txF)}</c:f>${_buildStrCacheXml(["Health %"])}</c:strRef></c:tx>`,
     `<c:invertIfNegative val="0"/>${dPts}`,
-    `<c:dLbls><c:numFmt formatCode="0" sourceLinked="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>`,
+    `<c:dLbls><c:numFmt formatCode="0" sourceLinked="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>`,
     `<c:cat><c:strRef><c:f>${_xmlEsc(catF)}</c:f>${_buildStrCacheXml(labels)}</c:strRef></c:cat>`,
     `<c:val><c:numRef><c:f>${_xmlEsc(valF)}</c:f>${_buildNumCacheXml(values, "0.0")}</c:numRef></c:val>`,
     `</c:ser><c:gapWidth val="48"/><c:axId val="300001"/><c:axId val="300002"/></c:barChart>`,
-    `<c:catAx><c:axId val="300001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="94A3B8"/></a:solidFill></a:ln></c:spPr><c:txPr><a:bodyPr rot="-2700000" vert="horz"/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="300002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>`,
-    `<c:valAx><c:axId val="300002"/><c:scaling><c:orientation val="minMax"/><c:max val="110"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:numFmt formatCode="0&quot;%&quot;" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="300001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/><c:majorUnit val="25"/></c:valAx>`,
+    `<c:catAx><c:axId val="300001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="94A3B8"/></a:solidFill></a:ln></c:spPr><c:txPr><a:bodyPr rot="-2700000" vert="horz"/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="300002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>`,
+    `<c:valAx><c:axId val="300002"/><c:scaling><c:orientation val="minMax"/><c:max val="110"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:numFmt formatCode="0&quot;%&quot;" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="300001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/><c:majorUnit val="25"/></c:valAx>`,
     `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr></c:plotArea>`,
     `<c:plotVisOnly val="1"/><c:dispBlanksAs val="zero"/></c:chart>`,
     `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr></c:chartSpace>`,
@@ -950,18 +951,18 @@ function _buildExecSubsystemBarChartXml({ title, sheetName, startRow, endRow, ca
     `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`,
     `<c:date1904 val="0"/><c:lang val="en-US"/><c:roundedCorners val="0"/>`,
     `<c:chart>`,
-    `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`,
+    `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Aptos"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`,
     `<c:autoTitleDeleted val="0"/><c:plotArea><c:layout/>`,
     `<c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:varyColors val="1"/>`,
     `<c:ser><c:idx val="0"/><c:order val="0"/>`,
     `<c:tx><c:strRef><c:f>${_xmlEsc(txF)}</c:f>${_buildStrCacheXml(["Fleet Avg %"])}</c:strRef></c:tx>`,
     `<c:invertIfNegative val="0"/>${dPts}`,
-    `<c:dLbls><c:numFmt formatCode="0.0&quot;%&quot;" sourceLinked="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="950" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>`,
+    `<c:dLbls><c:numFmt formatCode="0.0&quot;%&quot;" sourceLinked="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="950" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>`,
     `<c:cat><c:strRef><c:f>${_xmlEsc(catF)}</c:f>${_buildStrCacheXml(labels)}</c:strRef></c:cat>`,
     `<c:val><c:numRef><c:f>${_xmlEsc(valF)}</c:f>${_buildNumCacheXml(values, '0.0"%"')}</c:numRef></c:val>`,
     `</c:ser><c:gapWidth val="60"/><c:axId val="400001"/><c:axId val="400002"/></c:barChart>`,
-    `<c:catAx><c:axId val="400001"/><c:scaling><c:orientation val="maxMin"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="94A3B8"/></a:solidFill></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="950" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="400002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>`,
-    `<c:valAx><c:axId val="400002"/><c:scaling><c:orientation val="minMax"/><c:max val="115"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:numFmt formatCode="0&quot;%&quot;" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="400001"/><c:crosses val="max"/><c:crossBetween val="between"/><c:majorUnit val="25"/></c:valAx>`,
+    `<c:catAx><c:axId val="400001"/><c:scaling><c:orientation val="maxMin"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="94A3B8"/></a:solidFill></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="950" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="400002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>`,
+    `<c:valAx><c:axId val="400002"/><c:scaling><c:orientation val="minMax"/><c:max val="115"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:numFmt formatCode="0&quot;%&quot;" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="400001"/><c:crosses val="max"/><c:crossBetween val="between"/><c:majorUnit val="25"/></c:valAx>`,
     `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr></c:plotArea>`,
     `<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>`,
     `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr></c:chartSpace>`,
@@ -980,18 +981,18 @@ function _buildMonthlyCriticalColumnChartXml({ title, sheetName, headerRow, tota
     `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`,
     `<c:date1904 val="0"/><c:lang val="en-US"/><c:roundedCorners val="0"/>`,
     `<c:chart>`,
-    `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`,
+    `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Aptos"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`,
     `<c:autoTitleDeleted val="0"/><c:plotArea><c:layout/>`,
     `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="1"/>`,
     `<c:ser><c:idx val="0"/><c:order val="0"/>`,
     `<c:tx><c:v>Critical Faults</c:v></c:tx>`,
     `<c:invertIfNegative val="0"/>${dPts}`,
-    `<c:dLbls><c:numFmt formatCode="0" sourceLinked="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="950" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>`,
+    `<c:dLbls><c:numFmt formatCode="0" sourceLinked="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="950" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>`,
     `<c:cat><c:strRef><c:f>${_xmlEsc(catF)}</c:f>${_buildStrCacheXml(labels)}</c:strRef></c:cat>`,
     `<c:val><c:numRef><c:f>${_xmlEsc(valF)}</c:f>${_buildNumCacheXml(values, "0")}</c:numRef></c:val>`,
     `</c:ser><c:gapWidth val="65"/><c:axId val="500001"/><c:axId val="500002"/></c:barChart>`,
-    `<c:catAx><c:axId val="500001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="94A3B8"/></a:solidFill></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="500002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>`,
-    `<c:valAx><c:axId val="500002"/><c:scaling><c:orientation val="minMax"/><c:max val="${yMax}"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:numFmt formatCode="0" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="500001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/><c:majorUnit val="${yUnit}"/></c:valAx>`,
+    `<c:catAx><c:axId val="500001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="94A3B8"/></a:solidFill></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="500002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>`,
+    `<c:valAx><c:axId val="500002"/><c:scaling><c:orientation val="minMax"/><c:max val="${yMax}"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:numFmt formatCode="0" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="500001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/><c:majorUnit val="${yUnit}"/></c:valAx>`,
     `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr></c:plotArea>`,
     `<c:plotVisOnly val="1"/><c:dispBlanksAs val="zero"/></c:chart>`,
     `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr></c:chartSpace>`,
@@ -1013,27 +1014,27 @@ function _buildPriorVsLastClusteredChartXml({ title, sheetName, headerRow, start
     `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`,
     `<c:date1904 val="0"/><c:lang val="en-US"/><c:roundedCorners val="0"/>`,
     `<c:chart>`,
-    `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Segoe UI"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`,
+    `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1150" b="1"><a:solidFill><a:srgbClr val="0B1F3A"/></a:solidFill><a:latin typeface="Aptos"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`,
     `<c:autoTitleDeleted val="0"/><c:plotArea><c:layout/>`,
     `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>`,
     `<c:ser><c:idx val="0"/><c:order val="0"/>`,
     `<c:tx><c:strRef><c:f>${_xmlEsc(priorTxF)}</c:f>${_buildStrCacheXml([priorLabel])}</c:strRef></c:tx>`,
     `<c:spPr><a:solidFill><a:srgbClr val="64748B"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr><c:invertIfNegative val="0"/>`,
-    `<c:dLbls><c:numFmt formatCode="0" sourceLinked="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="800" b="1"><a:solidFill><a:srgbClr val="475569"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>`,
+    `<c:dLbls><c:numFmt formatCode="0" sourceLinked="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="800" b="1"><a:solidFill><a:srgbClr val="475569"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>`,
     `<c:cat><c:strRef><c:f>${_xmlEsc(catF)}</c:f>${_buildStrCacheXml(labels)}</c:strRef></c:cat>`,
     `<c:val><c:numRef><c:f>${_xmlEsc(priorF)}</c:f>${_buildNumCacheXml(priorValues, "0")}</c:numRef></c:val>`,
     `</c:ser>`,
     `<c:ser><c:idx val="1"/><c:order val="1"/>`,
     `<c:tx><c:strRef><c:f>${_xmlEsc(lastTxF)}</c:f>${_buildStrCacheXml([lastLabel])}</c:strRef></c:tx>`,
     `<c:spPr><a:solidFill><a:srgbClr val="DC2626"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr><c:invertIfNegative val="0"/>`,
-    `<c:dLbls><c:numFmt formatCode="0" sourceLinked="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="800" b="1"><a:solidFill><a:srgbClr val="991B1B"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>`,
+    `<c:dLbls><c:numFmt formatCode="0" sourceLinked="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="800" b="1"><a:solidFill><a:srgbClr val="991B1B"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>`,
     `<c:cat><c:strRef><c:f>${_xmlEsc(catF)}</c:f>${_buildStrCacheXml(labels)}</c:strRef></c:cat>`,
     `<c:val><c:numRef><c:f>${_xmlEsc(lastF)}</c:f>${_buildNumCacheXml(lastValues, "0")}</c:numRef></c:val>`,
     `</c:ser><c:gapWidth val="80"/><c:overlap val="-15"/><c:axId val="600001"/><c:axId val="600002"/></c:barChart>`,
-    `<c:catAx><c:axId val="600001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="94A3B8"/></a:solidFill></a:ln></c:spPr><c:txPr><a:bodyPr rot="-1800000" vert="horz"/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="600002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>`,
-    `<c:valAx><c:axId val="600002"/><c:scaling><c:orientation val="minMax"/><c:max val="${yMax}"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:numFmt formatCode="0" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="600001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/><c:majorUnit val="${yUnit}"/></c:valAx>`,
+    `<c:catAx><c:axId val="600001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="94A3B8"/></a:solidFill></a:ln></c:spPr><c:txPr><a:bodyPr rot="-1800000" vert="horz"/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="600002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>`,
+    `<c:valAx><c:axId val="600002"/><c:scaling><c:orientation val="minMax"/><c:max val="${yMax}"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:numFmt formatCode="0" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="600001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/><c:majorUnit val="${yUnit}"/></c:valAx>`,
     `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr></c:plotArea>`,
-    `<c:legend><c:legendPos val="t"/><c:overlay val="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr></c:legend>`,
+    `<c:legend><c:legendPos val="t"/><c:overlay val="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr></c:legend>`,
     `<c:plotVisOnly val="1"/><c:dispBlanksAs val="zero"/></c:chart>`,
     `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr></c:chartSpace>`,
   ].join("");
@@ -1286,11 +1287,18 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     const vals = inverters.map(fn).filter((v) => v != null && Number.isFinite(Number(v))).map(Number);
     return vals.length ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10 : 0;
   };
-  const avgHealth = avgOf((i) => (i.tier === "offline" || i.tier === "decommissioned") ? null : i.health_pct);
-  const avgCap    = avgOf((i) => (i.tier === "offline" || i.tier === "decommissioned") ? null : i.pillars?.capacity_redundancy?.health_pct);
-  const avgIgbt   = avgOf((i) => (i.tier === "offline" || i.tier === "decommissioned") ? null : i.pillars?.igbt?.health_pct);
-  const avgAc     = avgOf((i) => (i.tier === "offline" || i.tier === "decommissioned") ? null : i.pillars?.ac_switchgear?.health_pct);
-  const avgCool   = avgOf((i) => (i.tier === "offline" || i.tier === "decommissioned") ? null : i.pillars?.cooling?.health_pct);
+  const isActiveAsset = (i) => i && i.tier !== "decommissioned";
+  const pillarVal = (i, key) => {
+    if (!isActiveAsset(i)) return null;
+    const raw = key === "overall" ? i.health_pct : i.pillars?.[key]?.health_pct;
+    if (raw != null && Number.isFinite(Number(raw))) return Number(raw);
+    return (i.tier === "offline" || i.future_proofing?.is_out_of_service) ? 0 : null;
+  };
+  const avgHealth = avgOf((i) => pillarVal(i, "overall"));
+  const avgCap    = avgOf((i) => pillarVal(i, "capacity_redundancy"));
+  const avgIgbt   = avgOf((i) => pillarVal(i, "igbt"));
+  const avgAc     = avgOf((i) => pillarVal(i, "ac_switchgear"));
+  const avgCool   = avgOf((i) => pillarVal(i, "cooling"));
 
   const latestActivePmsRow = pmsRows.find((r) => Object.values(r?.datesByInv || {}).some(Boolean)) || pmsRows[0] || null;
   const latestPmsPeriod = latestActivePmsRow?.period || "Current";
@@ -1309,7 +1317,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const subEntries = [
     {
       lbl: "Inverter Capacity", val: avgCap, formula: null, weight: wPct("capacity_redundancy", 0.30),
-      basis: "Installed & online Power Nodes (N1–N4) during daytime generation (0.917 MWac nominal / 0.998 MW peak per 4-node unit).",
+      basis: "Physical active Power Nodes across all fleet units (4/4=100%, 3/4=75%, 2/4=50%, 0/4=0%; matches Active Nodes & Pnominal MWac).",
     },
     {
       lbl: "Power Module IGBTs", val: avgIgbt, formula: `ROUND(M${SC_TOTAL_ROW},1)`, weight: wPct("igbt", 0.28),
@@ -1368,7 +1376,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     {
       c1: 2, c2: 4, accent: EC.greenBadge, label: "FLEET HEALTH INDEX",
       val: { formula: `'Fleet Scorecard'!F${SC_TOTAL_ROW}`, result: avgHealth },
-      numFmt: '0.0"%"', valColor: EC.navyDeep, sub: `${opCount} Operating  ·  ${healthyCount} Healthy`,
+      numFmt: '0.0"%"', valColor: EC.navyDeep, sub: `${invCount} Fleet Units (${opCount} Operating · ${healthyCount} Healthy)`,
     },
     {
       c1: 5, c2: 7, accent: EC.navyMid, label: "OPERATING UNITS",
@@ -1781,8 +1789,11 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       const hp = Math.round(Number(inv.health_pct) * 10) / 10;
       setC(6, hp, { numFmt: '0.0"%"', font: _eFont(9.5, { bold: true, color: tSt.font.color.argb }) });
       chart1Values.push(hp);
+    } else if (!isDecomm) {
+      setC(6, 0, { numFmt: '0.0"%"', font: _eFont(9.5, { bold: true, color: EC.redDeep }) });
+      chart1Values.push(0);
     } else {
-      setC(6, isDecomm ? "DECOMM" : "OFF", { font: _eFont(9.5, { bold: true, color: EC.inkMuted }) });
+      setC(6, "DECOMM", { font: _eFont(9.5, { bold: true, color: EC.inkMuted }) });
       chart1Values.push(0);
     }
 
@@ -1808,8 +1819,14 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
     [["igbt", 13], ["ac_switchgear", 14], ["cooling", 15]].forEach(([pk, cIdx]) => {
       const p = inv.pillars?.[pk];
-      if (isOff || !p || p.health_pct == null) setC(cIdx, "—", { font: _eFont(9.5, { color: EC.inkFaint }) });
-      else {
+      if (isDecomm) {
+        setC(cIdx, "—", { font: _eFont(9.5, { color: EC.inkFaint }) });
+      } else if (isOff) {
+        const valOff = p?.health_pct != null && Number.isFinite(Number(p.health_pct)) ? Math.round(Number(p.health_pct) * 10) / 10 : 0;
+        setC(cIdx, valOff, { numFmt: '0"%"', font: _eFont(9.5, { bold: true, color: EC.inkMuted }) });
+      } else if (!p || p.health_pct == null) {
+        setC(cIdx, "—", { font: _eFont(9.5, { color: EC.inkFaint }) });
+      } else {
         const pct = Math.round(Number(p.health_pct) * 10) / 10;
         setC(cIdx, pct, { numFmt: '0"%"', font: _eFont(9.5, { bold: p.tier !== "healthy", color: PILLAR_CLR[p.tier] || EC.inkSecond }) });
       }
@@ -1920,7 +1937,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     { label: "Watch (50–74%)",       span: 4, ...E_HEAT_STYLE.watch,    borderColor: EC.amberBdr },
     { label: "Degraded (25–49%)",    span: 4, ...E_HEAT_STYLE.degraded, borderColor: EC.orangeBdr },
     { label: "Urgent (0–24%)",       span: 4, ...E_HEAT_STYLE.urgent,   borderColor: EC.redBdr },
-    { label: "Out of Service (OFF)", span: 4, ...E_HEAT_STYLE.offline,  borderColor: EC.borderDark },
+    { label: "Out of Service (0%)",  span: 4, ...E_HEAT_STYLE.offline,  borderColor: EC.borderDark },
   ], hsCols);
   wsHs.getRow(5).height = 7;
 
@@ -1940,9 +1957,13 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
   const rHsLatAvg = _writeMetaRow(7, "Latest Health", EC.white, (c, n) => {
     const invObj = invByNum.get(n); const scR = scRowByInv.get(n);
-    const isOff = !invObj || invObj.tier === "offline" || invObj.tier === "decommissioned";
-    if (isOff) { c.value = "OFF"; c.fill = E_HEAT_STYLE.offline.fill; c.font = E_HEAT_STYLE.offline.font; }
-    else {
+    const isDecommInv = invObj?.tier === "decommissioned";
+    const isOff = !invObj || invObj.tier === "offline" || isDecommInv;
+    if (isDecommInv) { c.value = "DECOMM"; c.fill = E_HEAT_STYLE.decommissioned.fill; c.font = E_HEAT_STYLE.decommissioned.font; }
+    else if (isOff) {
+      c.value = scR ? { formula: `'Fleet Scorecard'!F${scR}`, result: 0 } : 0;
+      c.numFmt = '0.0"%"'; c.fill = E_HEAT_STYLE.offline.fill; c.font = E_HEAT_STYLE.offline.font;
+    } else {
       const hp = Math.round(Number(invObj.health_pct) * 10) / 10; const st = _eHeatStyleFor(invObj.tier, hp);
       c.value = scR ? { formula: `'Fleet Scorecard'!F${scR}`, result: hp } : hp; c.numFmt = '0.0"%"'; c.fill = st.fill; c.font = st.font;
     }
@@ -1975,8 +1996,10 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       const invObj = invByNum.get(n);
       const entry = (dStr === reportDate && invObj) ? { tier: invObj.tier, health_pct: invObj.health_pct, isToday: true } : (healthCellsByInv[n]?.[dStr] || null);
       if (!entry) return;
-      if (entry.tier === "offline" || entry.tier === "decommissioned" || entry.health_pct == null) { cell.value = "OFF"; cell.fill = E_HEAT_STYLE.offline.fill; cell.font = E_HEAT_STYLE.offline.font; }
-      else {
+      if (entry.tier === "decommissioned") { cell.value = "DECOMM"; cell.fill = E_HEAT_STYLE.decommissioned.fill; cell.font = E_HEAT_STYLE.decommissioned.font; }
+      else if (entry.tier === "offline" || entry.health_pct == null) {
+        cell.value = 0; cell.numFmt = entry.isToday ? '0.0"%"' : '0"%"'; cell.fill = E_HEAT_STYLE.offline.fill; cell.font = E_HEAT_STYLE.offline.font; nums.push(0);
+      } else {
         const pct = entry.isToday ? Math.round(Number(entry.health_pct) * 10) / 10 : Math.round(Number(entry.health_pct));
         const st = _eHeatStyleFor(entry.tier, pct);
         cell.value = pct; cell.numFmt = entry.isToday ? '0.0"%"' : '0"%"'; cell.fill = st.fill; cell.font = st.font; nums.push(pct);
@@ -2978,7 +3001,7 @@ function _buildTrendLineChartXml({ title, sheetName, startRow, endRow, labels, s
   }).join("");
 
   const titleXml = title
-    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1050" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1050" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`
+    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1050" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1050" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Aptos"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`
     : `<c:autoTitleDeleted val="1"/>`;
 
   return [
@@ -3009,7 +3032,7 @@ function _buildTrendLineChartXml({ title, sheetName, startRow, endRow, labels, s
     `<c:minorTickMark val="none"/>`,
     `<c:tickLblPos val="nextTo"/>`,
     `<c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr>`,
-    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="475569"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="475569"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
     `<c:crossAx val="100002"/>`,
     `<c:crosses val="autoZero"/>`,
     `<c:auto val="1"/>`,
@@ -3029,7 +3052,7 @@ function _buildTrendLineChartXml({ title, sheetName, startRow, endRow, labels, s
     `<c:minorTickMark val="none"/>`,
     `<c:tickLblPos val="nextTo"/>`,
     `<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>`,
-    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="475569"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="475569"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
     `<c:crossAx val="100001"/>`,
     `<c:crosses val="autoZero"/>`,
     `<c:crossBetween val="between"/>`,
@@ -3041,7 +3064,7 @@ function _buildTrendLineChartXml({ title, sheetName, startRow, endRow, labels, s
     `<c:legendPos val="t"/>`,
     `<c:overlay val="0"/>`,
     `<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>`,
-    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="333333"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="333333"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
     `</c:legend>`,
     `<c:plotVisOnly val="1"/>`,
     `<c:dispBlanksAs val="gap"/>`,
@@ -3066,7 +3089,7 @@ function _buildSubsystemBarChartXml({ title, sheetName, startRow, endRow, labels
     .join("");
 
   const titleXml = title
-    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1000" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1000" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`
+    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1000" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1000" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Aptos"/></a:rPr><a:t>${_xmlEsc(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`
     : `<c:autoTitleDeleted val="1"/>`;
 
   return [
@@ -3091,7 +3114,7 @@ function _buildSubsystemBarChartXml({ title, sheetName, startRow, endRow, labels
     dPtsXml,
     `<c:dLbls>`,
     `<c:numFmt formatCode="0.0&quot;%&quot;" sourceLinked="0"/>`,
-    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
     `<c:dLblPos val="outEnd"/>`,
     `<c:showLegendKey val="0"/>`,
     `<c:showVal val="1"/>`,
@@ -3116,7 +3139,7 @@ function _buildSubsystemBarChartXml({ title, sheetName, startRow, endRow, labels
     `<c:minorTickMark val="none"/>`,
     `<c:tickLblPos val="nextTo"/>`,
     `<c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr>`,
-    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="1"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
     `<c:crossAx val="200002"/>`,
     `<c:crosses val="autoZero"/>`,
     `<c:auto val="1"/>`,
@@ -3135,7 +3158,7 @@ function _buildSubsystemBarChartXml({ title, sheetName, startRow, endRow, labels
     `<c:minorTickMark val="none"/>`,
     `<c:tickLblPos val="nextTo"/>`,
     `<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>`,
-    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="64748B"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850"><a:solidFill><a:srgbClr val="64748B"/></a:solidFill><a:latin typeface="Aptos"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>`,
     `<c:crossAx val="200001"/>`,
     `<c:crosses val="max"/>`,
     `<c:crossBetween val="between"/>`,
@@ -3447,18 +3470,18 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     }
     const cTop = wsSum.getRow(4).getCell(card.c1);
     cTop.value = card.label;
-    cTop.font = { name: "Calibri", size: 8.5, bold: true, color: { argb: card.big ? card.fg : "FF475569" } };
+    cTop.font = { name: "Aptos", size: 8.5, bold: true, color: { argb: card.big ? card.fg : "FF475569" } };
     cTop.alignment = { vertical: "middle", horizontal: "center" };
 
     const cMid = wsSum.getRow(5).getCell(card.c1);
     cMid.value = typeof card.value === "number" ? card.value : _safeCell(card.value);
     if (card.numFmt && typeof card.value === "number") cMid.numFmt = card.numFmt;
-    cMid.font = { name: "Calibri", size: card.big ? 19 : 12.5, bold: true, color: { argb: card.fg } };
+    cMid.font = { name: "Aptos", size: card.big ? 19 : 12.5, bold: true, color: { argb: card.fg } };
     cMid.alignment = { vertical: "middle", horizontal: "center" };
 
     const cBot = wsSum.getRow(6).getCell(card.c1);
     cBot.value = _safeCell(card.sub);
-    cBot.font = { name: "Calibri", size: 8.5, bold: Boolean(card.big), color: { argb: card.big ? card.fg : "FF475569" } };
+    cBot.font = { name: "Aptos", size: 8.5, bold: Boolean(card.big), color: { argb: card.big ? card.fg : "FF475569" } };
     cBot.alignment = { vertical: "middle", horizontal: "center" };
   }
 
@@ -3473,7 +3496,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     const bRow = wsSum.getRow(curRow);
     const bCell = bRow.getCell(1);
     bCell.value = _safeCell(bannerTxt);
-    bCell.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF991B1B" } };
+    bCell.font = { name: "Aptos", size: 9.5, bold: true, color: { argb: "FF991B1B" } };
     bCell.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
     for (let c = 1; c <= totalCols; c++) {
       const ck = bRow.getCell(c);
@@ -3551,7 +3574,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     const c = subHdr.getCell(idx + 1);
     c.value = lbl;
     c.fill = RANK_ROW_FILL;
-    c.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF0F172A" } };
+    c.font = { name: "Aptos", size: 9.5, bold: true, color: { argb: "FF0F172A" } };
     c.alignment = { vertical: "middle", horizontal: idx === 0 ? "left" : "center", indent: idx === 0 ? 1 : 0 };
     c.border = THIN_BORDER;
   });
@@ -3579,7 +3602,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     const c0 = r.getCell(1);
     c0.value = _safeCell(p.label || "");
     c0.fill = pFill;
-    c0.font = { name: "Calibri", size: 10, bold: true, color: { argb: "FF0F172A" } };
+    c0.font = { name: "Aptos", size: 10, bold: true, color: { argb: "FF0F172A" } };
     c0.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
     c0.border = THIN_BORDER;
 
@@ -3609,7 +3632,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     if (rNum != null) {
       c3.value = rNum;
       c3.numFmt = "0.0";
-      c3.font = { name: "Calibri", size: 9.5, bold: rNum >= 25, color: { argb: rNum >= 50 ? "FFB91C1C" : (rNum >= 25 ? "FFC2410C" : "FF475569") } };
+      c3.font = { name: "Aptos", size: 9.5, bold: rNum >= 25, color: { argb: rNum >= 50 ? "FFB91C1C" : (rNum >= 25 ? "FFC2410C" : "FF475569") } };
     } else {
       c3.value = "—";
       c3.font = MUTED_DASH_FONT;
@@ -3658,7 +3681,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   }
   const mcHdrCell = mcHdr.getCell(1);
   mcHdrCell.value = "Maintenance, PMS & Power Block Context";
-  mcHdrCell.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF0F172A" } };
+  mcHdrCell.font = { name: "Aptos", size: 9.5, bold: true, color: { argb: "FF0F172A" } };
   mcHdrCell.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
   curRow++;
 
@@ -3669,14 +3692,14 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     const ck = r.getCell(1);
     ck.value = k;
     ck.fill = TOTAL_ROW_FILL;
-    ck.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF334155" } };
+    ck.font = { name: "Aptos", size: 9.5, bold: true, color: { argb: "FF334155" } };
     ck.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
     ck.border = THIN_BORDER;
 
     const cv = r.getCell(2);
     cv.value = _safeCell(v);
     cv.font = {
-      name: "Calibri",
+      name: "Aptos",
       size: 9.5,
       bold: k === "New Power Blocks" && newPbList.length > 0,
       color: { argb: k === "New Power Blocks" && newPbList.length > 0 ? "FF15803D" : "FF1E293B" },
@@ -3724,7 +3747,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     const c = nmHdr.getCell(idx + 1);
     c.value = col.lbl;
     c.fill = RANK_ROW_FILL;
-    c.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF0F172A" } };
+    c.font = { name: "Aptos", size: 9.5, bold: true, color: { argb: "FF0F172A" } };
     c.alignment = { vertical: "middle", horizontal: col.align, indent: col.align === "left" ? 1 : 0 };
     c.border = THIN_BORDER;
   });
@@ -3760,7 +3783,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
 
     const cNode = r.getCell(1);
     cNode.value = _safeCell(nodeLbl);
-    cNode.font = { name: "Calibri", size: 10, bold: true, color: { argb: pb?.is_new_power_block ? "FF15803D" : "FF0F172A" } };
+    cNode.font = { name: "Aptos", size: 10, bold: true, color: { argb: pb?.is_new_power_block ? "FF15803D" : "FF0F172A" } };
     cNode.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
 
     const cStat = r.getCell(2);
@@ -3799,7 +3822,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     const cDer = r.getCell(6);
     cDer.value = st.configured ? (st.thermal_derate_min ? `${st.thermal_derate_min}m` : "0") : "—";
     cDer.font = st.configured && st.thermal_derate_min > 0
-      ? { name: "Calibri", size: 9.5, bold: true, color: { argb: "FFC2410C" } }
+      ? { name: "Aptos", size: 9.5, bold: true, color: { argb: "FFC2410C" } }
       : (st.configured ? BODY_FONT : MUTED_DASH_FONT);
     cDer.alignment = { vertical: "middle", horizontal: "center" };
 
@@ -3810,7 +3833,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
 
     const cIss = r.getCell(8);
     cIss.value = _safeCell(issueTxt);
-    cIss.font = { name: "Calibri", size: 9.5, color: { argb: st.configured ? "FF1E293B" : "FF64748B" } };
+    cIss.font = { name: "Aptos", size: 9.5, color: { argb: st.configured ? "FF1E293B" : "FF64748B" } };
     cIss.alignment = { vertical: "middle", horizontal: "left", wrapText: true };
 
     r.height = _calcRowHeightFromCells(
@@ -3833,7 +3856,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     r.height = 22;
     const c = r.getCell(1);
     c.value = "No active degradation findings in this window.";
-    c.font = { name: "Calibri", size: 9.5, italic: true, color: { argb: "FF15803D" } };
+    c.font = { name: "Aptos", size: 9.5, italic: true, color: { argb: "FF15803D" } };
     c.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
     for (let col = 1; col <= totalCols; col++) {
       r.getCell(col).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF0FDF4" } };
@@ -3858,13 +3881,13 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
       const cSev = r.getCell(1);
       cSev.value = st.lbl;
       cSev.fill = { type: "pattern", pattern: "solid", fgColor: { argb: st.bg } };
-      cSev.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: st.fg } };
+      cSev.font = { name: "Aptos", size: 9.5, bold: true, color: { argb: st.fg } };
       cSev.alignment = { vertical: "middle", horizontal: "center" };
       cSev.border = THIN_BORDER;
 
       const cTxt = r.getCell(2);
       cTxt.value = _safeCell(f.text || "");
-      cTxt.font = { name: "Calibri", size: 9.5, color: { argb: "FF1E293B" } };
+      cTxt.font = { name: "Aptos", size: 9.5, color: { argb: "FF1E293B" } };
       cTxt.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
       for (let col = 2; col <= totalCols; col++) {
         r.getCell(col).fill = fill;
@@ -3890,7 +3913,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     r.height = 22;
     const c = r.getCell(1);
     c.value = "Continue standard preventive maintenance schedule.";
-    c.font = { name: "Calibri", size: 9.5, italic: true, color: { argb: "FF475569" } };
+    c.font = { name: "Aptos", size: 9.5, italic: true, color: { argb: "FF475569" } };
     c.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
     for (let col = 1; col <= totalCols; col++) {
       r.getCell(col).fill = NOTE_ROW_FILL;
@@ -3915,13 +3938,13 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
       const cSev = r.getCell(1);
       cSev.value = ast.lbl;
       cSev.fill = { type: "pattern", pattern: "solid", fgColor: { argb: ast.bg } };
-      cSev.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: ast.fg } };
+      cSev.font = { name: "Aptos", size: 9.5, bold: true, color: { argb: ast.fg } };
       cSev.alignment = { vertical: "middle", horizontal: "center" };
       cSev.border = THIN_BORDER;
 
       const cTxt = r.getCell(2);
       cTxt.value = _safeCell(a.action || "");
-      cTxt.font = { name: "Calibri", size: 9.5, color: { argb: "FF1E293B" } };
+      cTxt.font = { name: "Aptos", size: 9.5, color: { argb: "FF1E293B" } };
       cTxt.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
       for (let col = 2; col <= totalCols; col++) {
         r.getCell(col).fill = fill;
@@ -3943,13 +3966,13 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     const cLbl = r.getCell(1);
     cLbl.value = "Suggested Spares";
     cLbl.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEFF6FF" } };
-    cLbl.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF1D4ED8" } };
+    cLbl.font = { name: "Aptos", size: 9.5, bold: true, color: { argb: "FF1D4ED8" } };
     cLbl.alignment = { vertical: "middle", horizontal: "center" };
     cLbl.border = THIN_BORDER;
 
     const cVal = r.getCell(2);
     cVal.value = _safeCell(spTxt);
-    cVal.font = { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF1E3A5F" } };
+    cVal.font = { name: "Aptos", size: 9.5, bold: true, color: { argb: "FF1E3A5F" } };
     cVal.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
     for (let col = 2; col <= totalCols; col++) {
       r.getCell(col).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8FAFC" } };
@@ -3994,7 +4017,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
       }
       const cell = r.getCell(colStart);
       cell.value = _safeCell(txt);
-      cell.font = isKey ? { name: "Calibri", size: 9.5, bold: true, color: { argb: "FF334155" } } : BODY_FONT;
+      cell.font = isKey ? { name: "Aptos", size: 9.5, bold: true, color: { argb: "FF334155" } } : BODY_FONT;
       cell.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
     };
     setKv(1, 1, k1, true);
@@ -4023,7 +4046,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     const noteStr = _formatCellLines(extNotes.map((n) => n.text));
     const c = r.getCell(1);
     c.value = noteStr;
-    c.font = { name: "Calibri", size: 9, color: { argb: "FF475569" } };
+    c.font = { name: "Aptos", size: 9, color: { argb: "FF475569" } };
     c.alignment = { vertical: "middle", horizontal: "left", wrapText: true, indent: 1 };
     for (let col = 1; col <= totalCols; col++) {
       r.getCell(col).fill = NOTE_ROW_FILL;
@@ -4138,7 +4161,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
     emptyR.height = 24;
     const ec = emptyR.getCell(1);
     ec.value = "No solar-window hardware critical alarms recorded in this window.";
-    ec.font = { name: "Calibri", size: 9.5, italic: true, color: { argb: "FF15803D" } };
+    ec.font = { name: "Aptos", size: 9.5, italic: true, color: { argb: "FF15803D" } };
     ec.alignment = { vertical: "middle", horizontal: "center" };
     for (let c = 1; c <= 6; c++) {
       emptyR.getCell(c).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF0FDF4" } };

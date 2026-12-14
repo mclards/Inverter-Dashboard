@@ -1367,7 +1367,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
 
     if (tierCounts[invResult.tier] != null) tierCounts[invResult.tier]++;
     else tierCounts.offline++;
-    if (invResult.health_pct != null && invResult.tier !== "offline" && invResult.tier !== "decommissioned") {
+    if (invResult.health_pct != null && invResult.tier !== "decommissioned") {
       healthSum += invResult.health_pct;
       healthCount++;
     }

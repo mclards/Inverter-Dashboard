@@ -30238,7 +30238,7 @@ function renderInverterHealthKpiStrip(data) {
     </div>
     ${decommStatHtml}
     <span class="inv-hstat-sep" aria-hidden="true"></span>
-    <div class="inv-hstat" title="Average health across active inverters">
+    <div class="inv-hstat" title="Average health across all fleet inverters (including Out of Service)">
       <span class="inv-hstat-lbl">Avg Health</span><b class="inv-hstat-val">${avgHealth}</b>
     </div>
     <div class="inv-hstat" title="Active nodes out of ${s.total_bays || 108} total (${lostMw} MW max capacity unavailable)">

@@ -1748,12 +1748,12 @@ function computeInverterHealth(inputs = {}) {
   const totalBaysForAsset = TOTAL_STAGE_BAYS_PER_INVERTER;
   const missingBays = Math.max(0, TOTAL_STAGE_BAYS_PER_INVERTER - configuredCount);
   const lostCapacityKw = _round1(missingBays * ratedKw);
-  let capacityPillarRisk = 0;
-  if (configuredCount === 0) capacityPillarRisk = 100;
-  else if (configuredCount === 1) capacityPillarRisk = 85;
-  else if (configuredCount === 2) capacityPillarRisk = 68;
-  else if (configuredCount === 3) capacityPillarRisk = 38;
-  else capacityPillarRisk = 0;
+  let capacityPillarRisk = _clamp(Math.round((missingBays / TOTAL_STAGE_BAYS_PER_INVERTER) * 100));
+  if (!isOutOfService && configuredCount > 0) {
+    if (missingBays >= 3) hardVetoFloor = Math.max(hardVetoFloor, 75);
+    else if (missingBays === 2) hardVetoFloor = Math.max(hardVetoFloor, 51);
+    else if (missingBays === 1) hardVetoFloor = Math.max(hardVetoFloor, 26);
+  }
 
   // Live daytime outage of configured nodes adds urgency
   const liveOfflineConfigured = Math.max(0, configuredCount - onlineStageCount);
@@ -1803,9 +1803,9 @@ function computeInverterHealth(inputs = {}) {
 
   // ── Pure 4-Pillar Inverter Hardware Composite Score (Worst-Pillar-Dominant + Breadth) ──
   const pillarValues = {
-    igbt: isOutOfService ? null : _round1(igbtPillarRisk),
-    ac_switchgear: isOutOfService ? null : _round1(acPillarRisk),
-    cooling: isOutOfService ? null : _round1(coolPillarRisk),
+    igbt: isOutOfService ? 100 : _round1(igbtPillarRisk),
+    ac_switchgear: isOutOfService ? 100 : _round1(acPillarRisk),
+    cooling: isOutOfService ? 100 : _round1(coolPillarRisk),
     capacity_redundancy: _round1(capacityPillarRisk),
   };
 
@@ -1900,7 +1900,7 @@ function computeInverterHealth(inputs = {}) {
     ? Math.floor((now - lastParamTsMax) / 60000)
     : null;
 
-  const mkPillar = (key, label, risk, metrics) => {
+  const mkPillar = (key, label, risk, metrics, forceOffline = false) => {
     if (risk == null) {
       return {
         key,
@@ -1913,13 +1913,14 @@ function computeInverterHealth(inputs = {}) {
         metrics,
       };
     }
+    const tierKey = forceOffline ? "offline" : tierForRisk(risk);
     return {
       key,
       label,
       risk: _round1(risk),
       health_pct: _round1(100 - risk),
-      tier: tierForRisk(risk),
-      tier_label: tierLabel(tierForRisk(risk)),
+      tier: tierKey,
+      tier_label: forceOffline ? "Offline" : tierLabel(tierKey),
       findings: findings.filter((f) => f.pillar === key).slice(0, 6),
       metrics,
     };
@@ -1939,20 +1940,20 @@ function computeInverterHealth(inputs = {}) {
       prev_health_pct_7d: prevRisk7d != null ? _round1(100 - prevRisk7d) : null,
     },
     pillars: {
-      igbt: mkPillar("igbt", "Power Module IGBTs", isOutOfService ? null : igbtPillarRisk, {
+      igbt: mkPillar("igbt", "Power Module IGBTs", isOutOfService ? 100 : igbtPillarRisk, {
         worst_node_risk: igbtNodeRisks.length ? _round1(Math.max(...igbtNodeRisks)) : null,
         max_imbalance_pct: _round2(Math.max(0, ...stageSummaries.map((s) => s.iac_imbalance_pct || 0))) || null,
-      }),
-      ac_switchgear: mkPillar("ac_switchgear", "AC Contactors (K1)", isOutOfService ? null : acPillarRisk, {
+      }, isOutOfService),
+      ac_switchgear: mkPillar("ac_switchgear", "AC Contactors (K1)", isOutOfService ? 100 : acPillarRisk, {
         worst_node_risk: acNodeRisks.length ? _round1(Math.max(...acNodeRisks)) : null,
         max_vac_spread_pct: _round2(Math.max(0, ...stageSummaries.map((s) => s.vac_imbalance_pct || 0))) || null,
-      }),
-      cooling: mkPillar("cooling", "Cooling & Thermal", isOutOfService ? null : coolPillarRisk, {
+      }, isOutOfService),
+      cooling: mkPillar("cooling", "Cooling & Thermal", isOutOfService ? 100 : coolPillarRisk, {
         worst_peer_temp_delta_c: worstPeerTempDelta,
         thermal_derate_min_14d: totalThermalDerateMin,
         hot_cabinet_nodes: hotCabinetNodes,
         hot_heatsink_nodes: hotHeatsinkNodes,
-      }),
+      }, isOutOfService),
       capacity_redundancy: mkPillar("capacity_redundancy", "Inverter Capacity", capacityPillarRisk, {
         configured_stages: configuredCount,
         total_bays: totalBaysForAsset,

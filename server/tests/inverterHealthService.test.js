@@ -1304,6 +1304,24 @@ async function run() {
         assert.strictEqual(asyncRes.days_backfilled, syncRes.days_backfilled, "Async backfill days_backfilled must match sync");
         assert.strictEqual(asyncRes.rows_inserted, syncRes.rows_inserted, "Async backfill rows_inserted must match sync");
         assert.deepStrictEqual(asyncRows, syncRows, "Async backfill persisted rows must match sync backfill rows");
+
+        // Verify live assessment (no explicit opts.now) strictly excludes running today rows and anchors to yesterday
+        svc.invalidateInverterHealthCache(env4.db);
+        const nowReal = Date.now();
+        const manilaYest = new Date(nowReal + 8 * 3600_000 - 86_400_000).toISOString().slice(0, 10);
+        const manilaToday = new Date(nowReal + 8 * 3600_000).toISOString().slice(0, 10);
+        env4.db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+          nowReal - 60_000, null, 2, 1, 0x0080,
+        );
+        env4.db.prepare(`INSERT OR REPLACE INTO daily_report (date, inverter, availability_pct, expected_nodes, energy_kwh) VALUES (?, ?, ?, ?, ?)`).run(
+          manilaToday, 2, 50.0, 4, 100.0,
+        );
+        const liveRes = svc.computeFleetInverterHealth(env4.ctx, { windowDays: "all", includeExportEvents: true });
+        assert.strictEqual(liveRes.as_of_date, manilaYest, "Live assessment as_of_date must be last completed Manila day (yesterday)");
+        const liveInv2 = liveRes.inverters.find((i) => i.inverter === 2);
+        assert.strictEqual(liveInv2.critical_alarms.live_mask, 0, "Running today's alarm must NOT be included in last-full-day live assessment");
+        const hsDates = liveRes.export_events?.daily_matrix?.dates || [];
+        assert.ok(hsDates.length > 0 && hsDates.every((d) => d <= manilaYest), `Health Trend Matrix dates must not include running today (${manilaToday}); max=${hsDates[hsDates.length - 1]}`);
       } finally {
         env4.cleanup();
       }

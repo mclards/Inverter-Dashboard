@@ -1783,15 +1783,14 @@ function computeInverterHealth(inputs = {}) {
     else if (missingBays === 1) hardVetoFloor = Math.max(hardVetoFloor, 26);
   }
 
-  // Live daytime outage of configured nodes adds urgency
-  const liveOfflineConfigured = Math.max(0, configuredCount - onlineStageCount);
-  if (!isOutOfService && plantGeneratingNow && configuredCount > 0 && liveOfflineConfigured > 0) {
-    const liveDropPenalty = (liveOfflineConfigured / configuredCount) * 45;
-    capacityPillarRisk = _clamp(Math.max(capacityPillarRisk, capacityPillarRisk + liveDropPenalty * 0.6));
+  // Live daytime full-inverter outage finding only when ALL configured nodes are offline while peers generate.
+  // Physical Inverter Capacity (capacityPillarRisk) stays strictly linear configured_nodes / 4 at all hours,
+  // preventing normal morning low-irradiance staged Power Block wake-up from causing fake capacity drops.
+  if (!isOutOfService && plantGeneratingNow && configuredCount > 0 && onlineStageCount === 0) {
     findings.push(_finding(
-      liveOfflineConfigured === configuredCount ? "urgent" : "degraded",
+      "urgent",
       "capacity_redundancy", 0,
-      `${liveOfflineConfigured}/${configuredCount} configured node${liveOfflineConfigured > 1 ? "s" : ""} offline during daytime generation`,
+      `All ${configuredCount} configured node${configuredCount > 1 ? "s" : ""} offline during daytime generation`,
       "Check AC/DC breakers, network connection, and any tripped alarms on the inverter.",
       null,
     ));

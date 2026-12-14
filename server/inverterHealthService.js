@@ -341,30 +341,36 @@ function _resolveFleetInventory(ipConfig, totalInverters = 27) {
  */
 function _loadAlarmsArchiveAware(ctx, cutoffMs, nowMs, inverter = null, cacheOpts = {}) {
   const exec = () => {
+    let rows = null;
     if (typeof ctx.queryAllAlarmsArchiveAware === "function") {
       try {
-        return ctx.queryAllAlarmsArchiveAware(cutoffMs, nowMs, inverter ? { inverter } : {});
-      } catch (_) {}
+        rows = ctx.queryAllAlarmsArchiveAware(cutoffMs, nowMs, inverter ? { inverter } : {});
+      } catch (_) { rows = null; }
     }
-    const db = ctx.db;
-    if (inverter) {
-      return _safeAll(db, `
-        SELECT id, ts, cleared_ts, inverter, unit, alarm_value
-          FROM alarms
-         WHERE inverter = ? AND (ts >= ? OR cleared_ts IS NULL)
-         ORDER BY ts ASC
-      `, [Number(inverter), cutoffMs]);
+    if (!Array.isArray(rows)) {
+      const db = ctx.db;
+      if (inverter) {
+        rows = _safeAll(db, `
+          SELECT id, ts, cleared_ts, inverter, unit, alarm_value
+            FROM alarms
+           WHERE inverter = ? AND (ts >= ? OR cleared_ts IS NULL) AND ts <= ?
+           ORDER BY ts ASC
+        `, [Number(inverter), cutoffMs, nowMs]);
+      } else {
+        rows = _safeAll(db, `
+          SELECT id, ts, cleared_ts, inverter, unit, alarm_value
+            FROM alarms
+           WHERE (ts >= ? OR cleared_ts IS NULL) AND ts <= ?
+           ORDER BY ts ASC
+        `, [cutoffMs, nowMs]);
+      }
     }
-    return _safeAll(db, `
-      SELECT id, ts, cleared_ts, inverter, unit, alarm_value
-        FROM alarms
-       WHERE ts >= ? OR cleared_ts IS NULL
-       ORDER BY ts ASC
-    `, [cutoffMs]);
+    return rows.filter((r) => Number(r?.ts || 0) <= nowMs);
   };
   if (cacheOpts.useArchiveCache && !inverter && ctx.db) {
     const bucket = cutoffMs <= 0 ? "all" : Math.floor(cutoffMs / 300_000);
-    return _getArchiveCached(ctx.db, `alarms|${bucket}`, ARCHIVE_BULK_CACHE_TTL_MS, exec);
+    const endDateStr = _manilaDateDaysAgo(nowMs, 0);
+    return _getArchiveCached(ctx.db, `alarms|${bucket}|${endDateStr}`, ARCHIVE_BULK_CACHE_TTL_MS, exec);
   }
   return exec();
 }
@@ -452,7 +458,8 @@ function _loadCriticalStopEventsBulk(ctx, cutoffMs, nowMs, cacheOpts = {}) {
   };
   if (cacheOpts.useArchiveCache && ctx.db) {
     const bucket = cutoffMs <= 0 ? "all" : Math.floor(cutoffMs / 300_000);
-    return _getArchiveCached(ctx.db, `stops|${bucket}`, ARCHIVE_BULK_CACHE_TTL_MS, exec);
+    const endDateStr = _manilaDateDaysAgo(nowMs, 0);
+    return _getArchiveCached(ctx.db, `stops|${bucket}|${endDateStr}`, ARCHIVE_BULK_CACHE_TTL_MS, exec);
   }
   return exec();
 }
@@ -865,19 +872,24 @@ function _buildCriticalAlarmsTrendSummary(inverters, episodes, resets, nowMs) {
 function computeFleetInverterHealth(ctx, opts = {}) {
   const db = ctx.db;
   const hasExplicitNow = opts.now != null && Number.isFinite(Number(opts.now));
-  const now = hasExplicitNow ? Number(opts.now) : Date.now();
+  const rawNow = hasExplicitNow ? Number(opts.now) : Date.now();
+  // Live assessments & exports strictly cover completed full Manila days through yesterday
+  // (23:59:59.999 PHT), excluding the running/incomplete current day.
+  const useLastFullDay = !hasExplicitNow && opts.includeRunningDay !== true;
+  const maxDateStr = useLastFullDay ? _manilaDateDaysAgo(rawNow, 1) : _manilaDateDaysAgo(rawNow, 0);
+  const now = useLastFullDay ? _manilaEndOfDayMs(maxDateStr) : rawNow;
   const win = parseHealthWindowOption(opts.windowDays);
   const cutoffMs = win.allHistory ? 0 : (now - win.windowDays * 86_400_000);
   const ratedKw = Number(ctx.ratedKwPerNode) > 0 ? Number(ctx.ratedKwPerNode) : 249.41;
 
   // Serve cached full-fleet result on live requests (bypassed on explicit now, onlyInverter, force, or maintenance mutation)
   const canUseCache = Boolean(db && !hasExplicitNow && !opts.onlyInverter && !opts._returnPlantWideBuckets && !opts.force);
-  const fleetCacheKey = `${win.allHistory ? "all" : win.windowDays}|${opts.includeExportEvents ? "exp" : "std"}`;
+  const fleetCacheKey = `${win.allHistory ? "all" : win.windowDays}|${opts.includeExportEvents ? "exp" : "std"}|${maxDateStr}`;
   const fleetCacheTtlMs = win.allHistory ? FLEET_ALL_CACHE_TTL_MS : FLEET_CACHE_TTL_MS;
   if (canUseCache) {
     const dbMap = _fleetResultCache.get(db);
     const cached = dbMap?.get(fleetCacheKey);
-    if (cached && (now - cached.ts) < fleetCacheTtlMs) {
+    if (cached && (rawNow - cached.ts) < fleetCacheTtlMs) {
       return cached.result;
     }
   }
@@ -893,7 +905,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
 
   const canUseTelCache = Boolean(db && !hasExplicitNow && !opts.force);
   const telCached = canUseTelCache ? _telemetryCache.get(db) : null;
-  if (telCached && (now - telCached.ts) < TELEMETRY_CACHE_TTL_MS && telCached.ratedKw === ratedKw) {
+  if (telCached && (rawNow - telCached.ts) < TELEMETRY_CACHE_TTL_MS && telCached.ratedKw === ratedKw && telCached.maxDateStr === maxDateStr) {
     peerMetricsMap = telCached.peerMetricsMap;
     plantGeneratingNow = telCached.plantGeneratingNow;
     conexByNode = telCached.conexByNode;
@@ -907,13 +919,13 @@ function computeFleetInverterHealth(ctx, opts = {}) {
              zpos_kohm_min, zpos_kohm_last, zneg_kohm_min, zneg_kohm_last,
              vpv_p_v_avg, vpv_n_v_avg, power_reduction_bits_last
         FROM inverter_5min_param
-       WHERE date_local >= ?
-    `, [peerStartDate]);
+       WHERE date_local >= ? AND date_local <= ?
+    `, [peerStartDate, maxDateStr]);
 
     // If the last 14 days have zero 5-min param rows (e.g. offline/historical analysis DB),
-    // fall back to the most recent 14 distinct dates present in inverter_5min_param!
+    // fall back to the most recent 14 distinct dates present up to maxDateStr!
     if (paramRows.length === 0) {
-      const latestDateRow = _safeGet(db, `SELECT MAX(date_local) AS d FROM inverter_5min_param`);
+      const latestDateRow = _safeGet(db, `SELECT MAX(date_local) AS d FROM inverter_5min_param WHERE date_local <= ?`, [maxDateStr]);
       if (latestDateRow?.d) {
         const anchorMs = _manilaEndOfDayMs(latestDateRow.d);
         const fallbackStart = _manilaDateDaysAgo(anchorMs, PEER_WINDOW_DAYS);
@@ -940,20 +952,19 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     for (const m of peerMetricsMap.values()) {
       if (m.is_online_now && (m.latest_pac_w || 0) >= 15000) liveGeneratingNodes++;
     }
-    plantGeneratingNow = liveGeneratingNodes >= 3;
+    plantGeneratingNow = useLastFullDay ? false : (liveGeneratingNodes >= 3);
 
-    // Sample only boundary days (2 days at 30d start + 3 most recent days) for K1 monotone cycle rate
-    // — 6× fewer rows than scanning all 30 days (~289k rows) with identical cycle-rate accuracy!
+    // Sample only boundary days (2 days at 30d start + 3 most recent completed days) for K1 monotone cycle rate
     const conexStartDate = _manilaDateDaysAgo(now, CONEX_WINDOW_DAYS);
     const conexStartEnd  = _manilaDateDaysAgo(now, Math.max(0, CONEX_WINDOW_DAYS - 2));
     const conexRecentStart = _manilaDateDaysAgo(now, 3);
     const conexRowsAll = _safeAll(db, `
       SELECT inverter_ip, slave, ts_ms, conex_lifetime_last
         FROM inverter_5min_param
-       WHERE ((date_local >= ? AND date_local <= ?) OR date_local >= ?)
+       WHERE ((date_local >= ? AND date_local <= ?) OR (date_local >= ? AND date_local <= ?))
          AND conex_lifetime_last IS NOT NULL
        ORDER BY ts_ms ASC
-    `, [conexStartDate, conexStartEnd, conexRecentStart]);
+    `, [conexStartDate, conexStartEnd, conexRecentStart, maxDateStr]);
     conexByNode = new Map();
     for (const r of conexRowsAll) {
       const key = `${r.inverter_ip}|${Number(r.slave)}`;
@@ -966,7 +977,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     }
 
     if (canUseTelCache) {
-      _telemetryCache.set(db, { ts: now, ratedKw, peerMetricsMap, plantGeneratingNow, conexByNode });
+      _telemetryCache.set(db, { ts: rawNow, ratedKw, maxDateStr, peerMetricsMap, plantGeneratingNow, conexByNode });
     }
   }
 
@@ -1033,14 +1044,14 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     list.push(r);
   }
 
-  // 7. Full-history & 14-day daytime availability + energy performance from daily_report
+  // 7. Full-history & 14-day daytime availability + energy performance from daily_report (up to maxDateStr)
   const availStartDate14 = _manilaDateDaysAgo(now, PEER_WINDOW_DAYS);
   const report14Rows = _safeAll(db, `
     SELECT inverter, AVG(availability_pct) AS avg_avail, AVG(performance_pct) AS avg_perf, COUNT(*) AS day_count
       FROM daily_report
-     WHERE date >= ? AND expected_nodes > 0
+     WHERE date >= ? AND date <= ? AND expected_nodes > 0
      GROUP BY inverter
-  `, [availStartDate14]);
+  `, [availStartDate14, maxDateStr]);
   const avail14ByInv = new Map();
   for (const r of report14Rows) {
     avail14ByInv.set(Number(r.inverter), {
@@ -1051,9 +1062,9 @@ function computeFleetInverterHealth(ctx, opts = {}) {
   }
 
   const reportWinSql = win.allHistory
-    ? `SELECT inverter, AVG(availability_pct) AS avg_avail, AVG(performance_pct) AS avg_perf, SUM(kwh_total) AS total_kwh, SUM(alarm_count) AS total_alarms, COUNT(*) AS day_count, MIN(date) AS first_date, MAX(date) AS last_date FROM daily_report WHERE expected_nodes > 0 GROUP BY inverter`
-    : `SELECT inverter, AVG(availability_pct) AS avg_avail, AVG(performance_pct) AS avg_perf, SUM(kwh_total) AS total_kwh, SUM(alarm_count) AS total_alarms, COUNT(*) AS day_count, MIN(date) AS first_date, MAX(date) AS last_date FROM daily_report WHERE date >= ? AND expected_nodes > 0 GROUP BY inverter`;
-  const reportWinRows = _safeAll(db, reportWinSql, win.allHistory ? [] : [_manilaDateDaysAgo(now, win.windowDays)]);
+    ? `SELECT inverter, AVG(availability_pct) AS avg_avail, AVG(performance_pct) AS avg_perf, SUM(kwh_total) AS total_kwh, SUM(alarm_count) AS total_alarms, COUNT(*) AS day_count, MIN(date) AS first_date, MAX(date) AS last_date FROM daily_report WHERE date <= ? AND expected_nodes > 0 GROUP BY inverter`
+    : `SELECT inverter, AVG(availability_pct) AS avg_avail, AVG(performance_pct) AS avg_perf, SUM(kwh_total) AS total_kwh, SUM(alarm_count) AS total_alarms, COUNT(*) AS day_count, MIN(date) AS first_date, MAX(date) AS last_date FROM daily_report WHERE date >= ? AND date <= ? AND expected_nodes > 0 GROUP BY inverter`;
+  const reportWinRows = _safeAll(db, reportWinSql, win.allHistory ? [maxDateStr] : [_manilaDateDaysAgo(now, win.windowDays), maxDateStr]);
   const reportWinByInv = new Map();
   for (const r of reportWinRows) {
     reportWinByInv.set(Number(r.inverter), {
@@ -1066,9 +1077,9 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     });
   }
 
-  // 8. Bulk APC / Grid-control verification reliability
-  const apcRows = _safeAll(db, `SELECT inverter_ip, result FROM apc_verify_log WHERE write_ts_ms >= ?`, [cutoffMs]);
-  const gcRows = _safeAll(db, `SELECT inverter_ip, result FROM grid_control_verify_log WHERE write_ts_ms >= ?`, [cutoffMs]);
+  // 8. Bulk APC / Grid-control verification reliability (up to completed day cutoff)
+  const apcRows = _safeAll(db, `SELECT inverter_ip, result FROM apc_verify_log WHERE write_ts_ms >= ? AND write_ts_ms <= ?`, [cutoffMs, now]);
+  const gcRows = _safeAll(db, `SELECT inverter_ip, result FROM grid_control_verify_log WHERE write_ts_ms >= ? AND write_ts_ms <= ?`, [cutoffMs, now]);
   const cmdStatsByIp = new Map();
   for (const r of [...apcRows, ...gcRows]) {
     if (!r.inverter_ip || r.result === "pending") continue;
@@ -1420,7 +1431,9 @@ function computeFleetInverterHealth(ctx, opts = {}) {
 
   const out = {
     ok: true,
-    generated_at_ms: now,
+    generated_at_ms: rawNow,
+    as_of_date: maxDateStr,
+    data_cutoff_ms: now,
     rolling_window_days: win.allHistory ? 0 : win.windowDays,
     window_label: win.label,
     all_history: win.allHistory,
@@ -1533,7 +1546,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       `, [cutoffMs, now]);
     };
     archiveActivityRows = (canUseCache && db)
-      ? _getArchiveCached(db, `activity|${cutoffMs <= 0 ? "all" : Math.floor(cutoffMs / 300_000)}`, ARCHIVE_BULK_CACHE_TTL_MS, loadDailyActivity)
+      ? _getArchiveCached(db, `activity|${cutoffMs <= 0 ? "all" : Math.floor(cutoffMs / 300_000)}|${todayDateStr}`, ARCHIVE_BULK_CACHE_TTL_MS, loadDailyActivity)
       : loadDailyActivity();
 
     const earliestCandidates = [
@@ -2101,7 +2114,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       dbMap = new Map();
       _fleetResultCache.set(db, dbMap);
     }
-    dbMap.set(fleetCacheKey, { ts: now, result: out });
+    dbMap.set(fleetCacheKey, { ts: rawNow, result: out });
   }
   return out;
 }
@@ -2911,7 +2924,8 @@ function captureInverterHealthSnapshots(ctx, nowMs) {
   const db = ctx.db;
   if (!db || !db.open) return 0;
   const hasExplicitNow = nowMs != null && Number.isFinite(Number(nowMs));
-  const tsNow = hasExplicitNow ? Number(nowMs) : Date.now();
+  const lastFullDayStr = _manilaDateDaysAgo(Date.now(), 1);
+  const tsNow = hasExplicitNow ? Number(nowMs) : _manilaEndOfDayMs(lastFullDayStr);
   const fleetOpts = { windowDays: DEFAULT_WINDOW_DAYS };
   if (hasExplicitNow) fleetOpts.now = tsNow;
   const fleet = computeFleetInverterHealth(ctx, fleetOpts);

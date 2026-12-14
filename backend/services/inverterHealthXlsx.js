@@ -599,6 +599,16 @@ const _eFont = (size, opts = {}) => ({
   italic: Boolean(opts.italic),
   color: { argb: opts.color || EC.inkPrimary },
 });
+function _enforceWorkbookFont(wb, fontName = EXEC_FONT) {
+  for (const ws of wb.worksheets || []) {
+    ws.eachRow((row) => {
+      row.eachCell((cell) => {
+        const f = cell.font && typeof cell.font === "object" ? cell.font : {};
+        if (f.name !== fontName) cell.font = { ...f, name: fontName };
+      });
+    });
+  }
+}
 const _eBox = (argb) => ({
   top: { style: "thin", color: { argb } },
   bottom: { style: "thin", color: { argb } },
@@ -1161,8 +1171,9 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const genMs = Number(fleetData?.generated_at_ms) || Date.now();
   const generatedPht = `${_fmtManilaTs(genMs)} PHT`;
   const reportDate = _fmtManilaDate(genMs);
-  const earliestDate = fleetData?.history_coverage?.earliest_date || reportDate;
-  const periodLabel = `${_eFmtMonthYear(earliestDate)} – ${_eFmtMonthYear(reportDate)}`;
+  const dataAsOfDate = fleetData?.as_of_date || (fleetData?.data_cutoff_ms ? _fmtManilaDate(fleetData.data_cutoff_ms) : reportDate);
+  const earliestDate = fleetData?.history_coverage?.earliest_date || dataAsOfDate;
+  const periodLabel = `${_eFmtMonthYear(earliestDate)} – ${_eFmtMonthYear(dataAsOfDate)}`;
 
   const invertersByUrgency = [...inverters].sort((a, b) => {
     const aOos = a?.future_proofing?.is_out_of_service ? 1 : 0;
@@ -1378,7 +1389,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   wsExec.mergeCells("B3:O3"); wsExec.mergeCells("P3:R3");
   const er3 = wsExec.getRow(3); er3.height = 22;
   for (let c = 2; c <= 18; c++) { er3.getCell(c).fill = _eFill(EC.canvasSoft); er3.getCell(c).border = { bottom: { style: "medium", color: { argb: EC.goldRule } } }; }
-  er3.getCell(2).value = `  Fleet Scope: ${invCount} × INGECON SUN PMax (${totalBays} Power Nodes · ${installedNomMw} MWac Nominal)   |   Report Period: ${periodLabel}`;
+  er3.getCell(2).value = `  Fleet Scope: ${invCount} × INGECON SUN PMax (${totalBays} Power Nodes · ${installedNomMw} MWac Nominal)   |   Report Period: ${periodLabel}   |   Through: ${dataAsOfDate} (Last Full Day)`;
   er3.getCell(2).font = _eFont(9.5, { color: EC.inkSecond }); er3.getCell(2).alignment = { vertical: "middle", horizontal: "left" };
   er3.getCell(16).value = `Report Date: ${reportDate}  `;
   er3.getCell(16).font = _eFont(9.5, { bold: true, color: EC.navyMid }); er3.getCell(16).alignment = { vertical: "middle", horizontal: "right" };
@@ -1719,7 +1730,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   _eWriteSheetBanner(
     wsSc, scCols.length,
     `${plantName} — COMPLETE FLEET INVERTER HEALTH SCORECARD (${invCount} UNITS)`,
-    `Ranked highest priority (lowest health) first  |  Report Period: ${periodLabel}  |  Generated: ${generatedPht}`,
+    `Ranked highest priority (lowest health) first  |  Data Through: ${dataAsOfDate} (Last Full Day)  |  Generated: ${generatedPht}`,
   );
 
   _eWriteLegendBar(wsSc, 4, [
@@ -2864,6 +2875,9 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   });
   wsDt.views = [{ state: "frozen", xSplit: 1, ySplit: 9 }];
   _eApplyPrint(wsDt, "6:9");
+
+  // Enforce Aptos across every populated cell on all 8 sheets before serialization
+  _enforceWorkbookFont(wb, EXEC_FONT);
 
   // ─── Inject Live Native Vector Charts onto Executive Summary (Sheet 1) & Critical Alarms Trend (Sheet 6) ──
   const rawBuf = Buffer.from(await wb.xlsx.writeBuffer());

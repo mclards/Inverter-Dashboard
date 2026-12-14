@@ -757,5 +757,35 @@ test("4-pillar hardware weights sum to 1.00 (30% Capacity, 28% IGBTs, 22% AC Con
   assert.strictEqual(invRes.pillars.cooling.label, "Cooling & Thermal");
 });
 
+test("Daytime staged wake-up keeps physical Inverter Capacity intact and only flags full-inverter outages", () => {
+  const now = Date.UTC(2026, 11, 14, 23, 17, 0); // 07:17 PHT morning ramp-up
+  const awakeN1 = makeHealthyNode(1, now);
+  const sleepingN2 = { ...makeHealthyNode(2, now), is_online_now: false, peer: { ...makeHealthyNode(2, now).peer, is_online_now: false } };
+  const sleepingN3 = { ...makeHealthyNode(3, now), is_online_now: false, peer: { ...makeHealthyNode(3, now).peer, is_online_now: false } };
+  const awakeN4 = makeHealthyNode(4, now);
+
+  // 2/4 nodes awake during morning ramp-up: NO false breaker alert & capacity remains 100%
+  const rampRes = ih.computeInverterHealth({
+    inverter: 1, ip: "192.168.1.101", configured_slaves: [1, 2, 3, 4],
+    nodes: [awakeN1, sleepingN2, sleepingN3, awakeN4],
+    plant_generating_now: true,
+    now,
+  });
+  assert.strictEqual(rampRes.pillars.capacity_redundancy.health_pct, 100);
+  assert.strictEqual(rampRes.tier, "healthy");
+  assert.ok(!rampRes.top_findings.some((f) => /offline during daytime/i.test(f.text)), "Partial staged wake-up must NOT trigger daytime offline alert");
+
+  // 0/4 configured nodes awake while plant generates: flags full inverter offline, physical capacity remains 100% (4/4 configured)
+  const allOff = [1, 2, 3, 4].map((s) => ({ ...makeHealthyNode(s, now), is_online_now: false, peer: { ...makeHealthyNode(s, now).peer, is_online_now: false } }));
+  const offRes = ih.computeInverterHealth({
+    inverter: 10, ip: "192.168.1.110", configured_slaves: [1, 2, 3, 4],
+    nodes: allOff,
+    plant_generating_now: true,
+    now,
+  });
+  assert.strictEqual(offRes.pillars.capacity_redundancy.health_pct, 100);
+  assert.ok(offRes.top_findings.some((f) => /All 4 configured nodes offline during daytime generation/i.test(f.text)));
+});
+
 console.log(`\n[inverterHealthCore.test.js] ${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);

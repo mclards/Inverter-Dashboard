@@ -817,10 +817,10 @@ function _deriveFiveYearOutlook(inv) {
   const miss = Math.max(0, (inv.future_proofing?.total_bays ?? 4) - cfg);
   if (isOos) return "Replace Unit";
   if (inv.tier === "eol" || inv.tier === "aging") {
-    return miss > 0 ? `Priority Upgrade (${miss} Bays Missing)` : "Priority Intervention";
+    return miss > 0 ? `Priority Upgrade (${miss} Node${miss > 1 ? "s" : ""} Missing)` : "Priority Intervention";
   }
   if (inv.tier === "watch") {
-    return miss > 0 ? `Watch (${miss} Bay${miss > 1 ? "s" : ""} Missing)` : "Watch (Fault Monitoring)";
+    return miss > 0 ? `Watch (${miss} Node${miss > 1 ? "s" : ""} Missing)` : "Watch (Fault Monitoring)";
   }
   return "5-Yr Reliable";
 }
@@ -1309,7 +1309,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const subEntries = [
     {
       lbl: "Inverter Capacity", val: avgCap, formula: null, weight: wPct("capacity_redundancy", 0.30),
-      basis: "Installed & online Power Nodes (N1–N4 of 4 bays) during daytime generation (0.917 MWac nominal / 0.998 MW peak per 4-node unit).",
+      basis: "Installed & online Power Nodes (N1–N4) during daytime generation (0.917 MWac nominal / 0.998 MW peak per 4-node unit).",
     },
     {
       lbl: "Power Module IGBTs", val: avgIgbt, formula: `ROUND(M${SC_TOTAL_ROW},1)`, weight: wPct("igbt", 0.28),
@@ -1378,7 +1378,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     {
       c1: 8, c2: 10, accent: EC.amberBadge, label: "ACTIVE POWER NODES",
       val: `${activeStages} / ${totalBays}`, valColor: EC.amberDeep,
-      sub: `${missingBaysTotal} Offline Bays  ·  -${lostPeakMw} MW Peak`,
+      sub: `${missingBaysTotal} Offline Nodes  ·  -${lostPeakMw} MW Peak`,
     },
     {
       c1: 11, c2: 12, accent: EC.tealDeep, label: "PNOMINAL (MWac)",
@@ -1705,7 +1705,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     { label: "GREEN = 5-Yr Reliable (75–100%)", span: 3, fill: _eFill(EC.greenBadge),  font: _eFont(9, { bold: true, color: EC.white }), borderColor: EC.greenDeep },
     { label: "YELLOW ALERT = Watch (50–74%)",   span: 3, fill: _eFill(EC.amberBadge),  font: _eFont(9, { bold: true, color: EC.white }), borderColor: EC.amberDeep },
     { label: "RED FLAG = Priority / OOS (<50%)",span: 3, fill: _eFill(EC.redBadge),    font: _eFont(9, { bold: true, color: EC.white }), borderColor: EC.redDeep },
-    { label: "Out of Service / Empty Bay",      span: 3, fill: _eFill(EC.oosFill),     font: _eFont(9, { bold: true, color: EC.oosText }), borderColor: EC.borderDark },
+    { label: "Out of Service / Missing Node",    span: 3, fill: _eFill(EC.oosFill),     font: _eFont(9, { bold: true, color: EC.oosText }), borderColor: EC.borderDark },
     { label: "+% Improving / -% Worsening (7d)",span: 4, fill: _eFill(EC.canvasSoft),  font: _eFont(9, { bold: true, color: EC.navyMid }), borderColor: EC.borderMed },
     { label: "Live-linked to detail tabs",      span: 6, fill: _eFill(EC.canvasSoft),  font: _eFont(8.8, { color: EC.inkMuted }), borderColor: EC.borderMed },
   ], scCols.length);

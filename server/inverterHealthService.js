@@ -623,10 +623,10 @@ function _deriveFiveYearOutlook(inv) {
   const cfg = inv?.future_proofing?.configured_stages ?? 0;
   const miss = Math.max(0, (inv?.future_proofing?.total_bays ?? 4) - cfg);
   if (inv?.tier === "eol" || inv?.tier === "aging") {
-    return miss > 0 ? `Priority Upgrade (${miss} Bays Missing)` : "Priority Intervention";
+    return miss > 0 ? `Priority Upgrade (${miss} Node${miss > 1 ? "s" : ""} Missing)` : "Priority Intervention";
   }
   if (inv?.tier === "watch") {
-    return miss > 0 ? `Watch (${miss} Bay${miss > 1 ? "s" : ""} Missing)` : "Watch (Fault Monitoring)";
+    return miss > 0 ? `Watch (${miss} Node${miss > 1 ? "s" : ""} Missing)` : "Watch (Fault Monitoring)";
   }
   return "5-Yr Reliable";
 }

@@ -8337,17 +8337,18 @@ function normalizeForecastDbWindow() {
   try {
     // Forecast window is 05:00..18:00 (5-minute window, typically ending at 17:55 slot).
     // Keep slots 60..216 inclusive so 18:00 boundary rows (if any) are preserved.
-    const infoDayAhead = db
-      .prepare(
-        "DELETE FROM forecast_dayahead WHERE slot < 60 OR slot > 216",
-      )
-      .run();
-    const infoIntraday = db
-      .prepare(
-        "DELETE FROM forecast_intraday_adjusted WHERE slot < 60 OR slot > 216",
-      )
-      .run();
-    return Number(infoDayAhead?.changes || 0) + Number(infoIntraday?.changes || 0);
+    let changes = 0;
+    if (db.prepare("SELECT 1 FROM forecast_dayahead WHERE slot < 60 OR slot > 216 LIMIT 1").get()) {
+      changes += Number(
+        db.prepare("DELETE FROM forecast_dayahead WHERE slot < 60 OR slot > 216").run()?.changes || 0,
+      );
+    }
+    if (db.prepare("SELECT 1 FROM forecast_intraday_adjusted WHERE slot < 60 OR slot > 216 LIMIT 1").get()) {
+      changes += Number(
+        db.prepare("DELETE FROM forecast_intraday_adjusted WHERE slot < 60 OR slot > 216").run()?.changes || 0,
+      );
+    }
+    return changes;
   } catch (e) {
     console.warn("[Forecast] DB window normalization failed:", e.message);
     return 0;
@@ -16621,9 +16622,22 @@ async function backfillThermalBaselineOnStartup() {
     const earliestStr = earliest.toISOString().slice(0, 10);
     const yesterdayStr = new Date(today.getTime() - 86400_000).toISOString().slice(0, 10);
 
+    // Bounded rolling catch-up: when igbt_thermal_baseline is already populated, scan
+    // from (MAX(date_local) - 7d) instead of re-reading hundreds of historical days on HDD.
+    let scanStartStr = earliestStr;
+    const maxRow = db.prepare("SELECT MAX(date_local) AS max_d FROM igbt_thermal_baseline").get();
+    const maxDateStr = String(maxRow?.max_d || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(maxDateStr)) {
+      const rollingMs = new Date(`${maxDateStr}T00:00:00Z`).getTime() - 7 * 86400_000;
+      if (Number.isFinite(rollingMs)) {
+        const rollingStartStr = new Date(rollingMs).toISOString().slice(0, 10);
+        if (rollingStartStr > scanStartStr) scanStartStr = rollingStartStr;
+      }
+    }
+
     const paramDates = db.prepare(
       `SELECT DISTINCT date_local AS d FROM inverter_5min_param WHERE date_local >= ? AND date_local <= ? ORDER BY d ASC`
-    ).all(earliestStr, yesterdayStr).map((r) => r.d);
+    ).all(scanStartStr, yesterdayStr).map((r) => r.d);
     if (paramDates.length === 0) {
       console.log("[IGBT thermal] backfill skipped: no param history in range");
       return;
@@ -16632,7 +16646,7 @@ async function backfillThermalBaselineOnStartup() {
     let totalScanned = 0, totalNew = 0;
     for (const n of nodes) {
       if (!db || !db.open) return;
-      const haveDates = getIgbtThermalBaselineDateSet(n.ip, n.slave, earliestStr, yesterdayStr);
+      const haveDates = getIgbtThermalBaselineDateSet(n.ip, n.slave, scanStartStr, yesterdayStr);
       let processedNode = false;
       for (const dStr of paramDates) {
         totalScanned++;
@@ -16647,7 +16661,7 @@ async function backfillThermalBaselineOnStartup() {
         }
       }
       if (processedNode) {
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => setTimeout(resolve, 10));
       }
     }
     console.log(`[IGBT thermal] backfill: scanned ${totalScanned} (node, day) pairs (${paramDates.length} dates), wrote ${totalNew} new rows`);
@@ -25744,36 +25758,39 @@ const httpServer = app.listen(PORT, () => {
   } catch (e) {
     console.warn("[IPCONFIG] startup migration failed:", e.message);
   }
-  try {
-    if (readOperationMode() === "remote") {
-      console.log("[Forecast] Remote mode active; skipped startup forecast DB sync.");
-    } else {
-      if (readForecastProvider() !== "solcast") {
-        const storedRows = countStoredForecastRows("forecast_dayahead");
-        const incompleteDays = getIncompleteDayAheadContextDays();
-        if (storedRows <= 0 || incompleteDays.length > 0) {
-          const r = syncDayAheadFromContextIfNewer(true);
-          if (r?.changed) {
+  setTimeout(() => {
+    try {
+      if (!db || !db.open) return;
+      if (readOperationMode() === "remote") {
+        console.log("[Forecast] Remote mode active; skipped startup forecast DB sync.");
+      } else {
+        if (readForecastProvider() !== "solcast") {
+          const storedRows = countStoredForecastRows("forecast_dayahead");
+          const incompleteDays = getIncompleteDayAheadContextDays();
+          if (storedRows <= 0 || incompleteDays.length > 0) {
+            const r = syncDayAheadFromContextIfNewer(true);
+            if (r?.changed) {
+              console.log(
+                `[Forecast] Day-ahead sync -> DB: days=${Number(r.days || 0)} rows=${Number(r.rows || 0)}`,
+              );
+            }
+          } else {
             console.log(
-              `[Forecast] Day-ahead sync -> DB: days=${Number(r.days || 0)} rows=${Number(r.rows || 0)}`,
+              `[Forecast] Startup legacy context import skipped; forecast_dayahead already has ${storedRows} stored row(s) and no incomplete context day(s).`,
             );
           }
         } else {
-          console.log(
-            `[Forecast] Startup legacy context import skipped; forecast_dayahead already has ${storedRows} stored row(s) and no incomplete context day(s).`,
-          );
+          console.log("[Forecast] Solcast provider selected; skipped legacy context sync.");
         }
-      } else {
-        console.log("[Forecast] Solcast provider selected; skipped legacy context sync.");
+        const trimmed = normalizeForecastDbWindow();
+        if (trimmed > 0) {
+          console.log(`[Forecast] Normalized DB forecast window (removed ${trimmed} row(s) outside 05:00-18:00).`);
+        }
       }
-      const trimmed = normalizeForecastDbWindow();
-      if (trimmed > 0) {
-        console.log(`[Forecast] Normalized DB forecast window (removed ${trimmed} row(s) outside 05:00-18:00).`);
-      }
+    } catch (e) {
+      console.warn("[Forecast] startup sync failed:", e.message);
     }
-  } catch (e) {
-    console.warn("[Forecast] startup sync failed:", e.message);
-  }
+  }, 20 * 1000).unref();
   startKeepAlive();
   if (plantCapController) {
     plantCapController.start();
@@ -26904,7 +26921,7 @@ function _repairBackupStalledEnergyHistoryOnce() {
     console.warn("[DB:repair] Backup-stall energy reconciliation failed:", err?.message || err);
   }
 }
-setTimeout(_repairBackupStalledEnergyHistoryOnce, 2000).unref();
+setTimeout(_repairBackupStalledEnergyHistoryOnce, 35 * 1000).unref();
 
 // v2.10.0 Slice B — periodic retention pruner for the Stop Reason tables.
 // Defaults: 365 d for inverter_stop_reasons, 90 d for inverter_stop_histogram.
@@ -27083,12 +27100,6 @@ async function _backfillAndCaptureInverterHealth() {
     console.warn("[inverter-health] initial snapshot capture failed:", err?.message || err);
   }
 }
-function _warmInverterHealthArchiveCache() {
-  if (isRemoteMode() || !db || !db.open) return;
-  try {
-    inverterHealthService.computeFleetInverterHealth(_buildInverterHealthCtx(), { windowDays: "all" });
-  } catch (_) {}
-}
 function _captureInverterHealthPeriodic() {
   if (isRemoteMode() || !db || !db.open) return;
   try {
@@ -27107,7 +27118,6 @@ function _pruneInverterHealthPeriodic() {
   }
 }
 setTimeout(() => { _backfillAndCaptureInverterHealth().catch(() => {}); }, 75 * 1000).unref();
-setTimeout(_warmInverterHealthArchiveCache, 90 * 1000).unref();
 setInterval(_captureInverterHealthPeriodic, 30 * 60 * 1000).unref();
 setTimeout(_pruneInverterHealthPeriodic, 12 * 60 * 1000).unref();
 setInterval(_pruneInverterHealthPeriodic, 6 * 60 * 60 * 1000).unref();

@@ -1688,8 +1688,8 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     { key: "dt",      label: "Downtime",           width: 11.5, align: "center" },
     { key: "pms",     label: "Last PMS",           width: 11.5, align: "center" },
     { key: "cms",     label: "CMS",                width: 7.0,  align: "center" },
-    { key: "outlook", label: "5-Yr Outlook",       width: 24.0, align: "left" },
-    { key: "spares",  label: "Recommended Spares", width: 28.0, align: "left" },
+    { key: "outlook", label: "5-Yr Outlook",       width: 28.0, align: "left" },
+    { key: "spares",  label: "Recommended Spares", width: 34.0, align: "left" },
     { key: "issue",   label: "Primary Issue",      width: 64.0, align: "left" },
     { key: "action",  label: "Recommended Action", width: 62.0, align: "left" },
   ];
@@ -1704,10 +1704,10 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   _eWriteLegendBar(wsSc, 4, [
     { label: "GREEN = 5-Yr Reliable (75–100%)", span: 3, fill: _eFill(EC.greenBadge),  font: _eFont(9, { bold: true, color: EC.white }), borderColor: EC.greenDeep },
     { label: "YELLOW ALERT = Watch (50–74%)",   span: 3, fill: _eFill(EC.amberBadge),  font: _eFont(9, { bold: true, color: EC.white }), borderColor: EC.amberDeep },
-    { label: "RED FLAG = Priority / OOS (<50%)",span: 3, fill: _eFill(EC.redBadge),    font: _eFont(9, { bold: true, color: EC.white }), borderColor: EC.redDeep },
-    { label: "Out of Service / Missing Node",    span: 3, fill: _eFill(EC.oosFill),     font: _eFont(9, { bold: true, color: EC.oosText }), borderColor: EC.borderDark },
+    { label: "RED FLAG = Priority / OOS (<50%)",span: 5, fill: _eFill(EC.redBadge),    font: _eFont(9, { bold: true, color: EC.white }), borderColor: EC.redDeep },
+    { label: "Out of Service / Missing Node",   span: 4, fill: _eFill(EC.oosFill),     font: _eFont(9, { bold: true, color: EC.oosText }), borderColor: EC.borderDark },
     { label: "+% Improving / -% Worsening (7d)",span: 4, fill: _eFill(EC.canvasSoft),  font: _eFont(9, { bold: true, color: EC.navyMid }), borderColor: EC.borderMed },
-    { label: "Live-linked to detail tabs",      span: 6, fill: _eFill(EC.canvasSoft),  font: _eFont(8.8, { color: EC.inkMuted }), borderColor: EC.borderMed },
+    { label: "Live-linked to detail tabs",      span: 3, fill: _eFill(EC.canvasSoft),  font: _eFont(8.8, { color: EC.inkMuted }), borderColor: EC.borderMed },
   ], scCols.length);
 
   wsSc.getRow(5).height = 6;
@@ -1732,7 +1732,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         right: col === g.c2 ? { style: "medium", color: { argb: EC.white } } : undefined,
       };
     }
-    grpRow.getCell(g.c1).value = g.lbl; grpRow.getCell(g.c1).font = _eFont(8.5, { bold: true, color: EC.navyDeep }); grpRow.getCell(g.c1).alignment = { vertical: "middle", horizontal: "center" };
+    grpRow.getCell(g.c1).value = g.lbl; grpRow.getCell(g.c1).font = _eFont(8.5, { bold: true, color: EC.navyDeep }); grpRow.getCell(g.c1).alignment = { vertical: "middle", horizontal: g.c1 === 20 ? "left" : "center", ...(g.c1 === 20 ? { indent: 1 } : {}) };
   }
 
   const scHdr = wsSc.getRow(8); scHdr.height = 26;
@@ -1837,11 +1837,11 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     setC(23, _eSafeText(actionText), { align: "left", wrap: true, font: _eFont(9, { color: EC.inkSecond }) });
 
     r.height = _eCalcRowHeight([
-      { text: outlookTxt, colW: 24, fontSize: 9, bold: true },
-      { text: sparesTxt,  colW: 28, fontSize: 8.8, bold: sparesTxt !== "—" },
+      { text: outlookTxt, colW: 26, fontSize: 9, bold: true },
+      { text: sparesTxt,  colW: 31, fontSize: 8.8, bold: sparesTxt !== "—" },
       { text: issueText,  colW: 64, fontSize: 9, bold: isOff || primarySev === "urgent" },
       { text: actionText, colW: 62, fontSize: 9, bold: false },
-    ], { minHeight: 21, maxHeight: 110, lineHeight: 12.8, pad: 6 });
+    ], { minHeight: 22, maxHeight: 115, lineHeight: 13.5, pad: 8 });
   });
 
   // Fleet Totals Row

@@ -22,6 +22,10 @@ runuser -u "${APP_USER}" -- git -C "${APP_DIR}" config core.fileMode false 2>/de
     exit 1
 }
 runuser -u "${APP_USER}" -- git -C "${APP_DIR}" fetch origin main
+if ! runuser -u "${APP_USER}" -- git -C "${APP_DIR}" symbolic-ref -q HEAD >/dev/null 2>&1; then
+    echo "[update] Detached HEAD detected; attaching local main branch before fast-forwarding..."
+    runuser -u "${APP_USER}" -- git -C "${APP_DIR}" checkout -B main HEAD
+fi
 runuser -u "${APP_USER}" -- git -C "${APP_DIR}" merge --ff-only origin/main
 
 INVERTER_SKIP_SYSTEM_PACKAGES=1 "${APP_DIR}/deploy/linux/setup.sh"

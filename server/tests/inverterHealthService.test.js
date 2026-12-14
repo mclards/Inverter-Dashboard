@@ -1236,6 +1236,76 @@ async function run() {
         env2.cleanup();
       }
     });
+
+    await test("seedHistoricalMaintenanceData repairs legacy Changed Air Filters row without affecting Power Block resets", () => {
+      const env3 = createFixtureEnv();
+      try {
+        svc.seedHistoricalMaintenanceData(env3.db);
+        const tsBase = env3.now - 10 * 86_400_000;
+        const insM = env3.db.prepare(`
+          INSERT INTO inverter_maintenance_log
+            (inverter, slave, subsystem, action_type, notes, performed_by, performed_at_ms, reset_baseline, record_type, created_at_ms)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        const rAir = insM.run(27, 0, "all", "Changed Air Filters", "Changed Air Filters", "ENG_TEST", tsBase, 1, "maintenance", tsBase);
+        const rPb = insM.run(14, 2, "all", "Replaced Power Block N2", "Installed new Power Block", "ENG_TEST", tsBase, 1, "spare_part", tsBase);
+
+        svc.seedHistoricalMaintenanceData(env3.db);
+
+        const airAfter = env3.db.prepare("SELECT subsystem, reset_baseline FROM inverter_maintenance_log WHERE id = ?").get(rAir.lastInsertRowid);
+        const pbAfter = env3.db.prepare("SELECT subsystem, reset_baseline FROM inverter_maintenance_log WHERE id = ?").get(rPb.lastInsertRowid);
+        assert.strictEqual(airAfter.subsystem, "cooling", "Legacy Changed Air Filters must repair to subsystem='cooling'");
+        assert.strictEqual(airAfter.reset_baseline, 0, "Legacy Changed Air Filters must repair to reset_baseline=0");
+        assert.strictEqual(pbAfter.subsystem, "all", "Replaced Power Block subsystem='all' must remain untouched");
+        assert.strictEqual(pbAfter.reset_baseline, 1, "Replaced Power Block reset_baseline=1 must remain untouched");
+      } finally {
+        env3.cleanup();
+      }
+    });
+
+    await test("computeFleetInverterHealth exposes traffic_light, five_yr_outlook, and reconciled critical_alarms_trend; async backfill matches sync", async () => {
+      const env4 = createFixtureEnv();
+      try {
+        svc.invalidateInverterHealthCache(env4.db);
+        const fleet = svc.computeFleetInverterHealth(env4.ctx, { windowDays: "all", now: env4.now });
+        const tl = fleet.summary?.traffic_light;
+        assert.ok(tl, "Expected summary.traffic_light");
+        const tlCount = (tl.green_units?.length || 0) + (tl.yellow_units?.length || 0) + (tl.red_units?.length || 0);
+        assert.strictEqual(tlCount, fleet.inverters.length, "Traffic-light buckets must sum to total fleet units");
+
+        for (const inv of fleet.inverters) {
+          assert.ok(["GREEN", "YELLOW ALERT", "RED FLAG"].includes(inv.alert_tier), `Invalid alert_tier on INV ${inv.inverter}: ${inv.alert_tier}`);
+          assert.ok(typeof inv.five_yr_outlook === "string" && inv.five_yr_outlook.length > 0, `Expected five_yr_outlook on INV ${inv.inverter}`);
+        }
+
+        const trend = fleet.critical_alarms_trend;
+        assert.ok(trend && Array.isArray(trend.months) && trend.months.length > 0, "Expected critical_alarms_trend.months");
+        assert.ok(Array.isArray(trend.by_inverter) && trend.by_inverter.length === fleet.inverters.length, "by_inverter must cover all inverters");
+        assert.ok(Array.isArray(trend.by_fault_mode), "Expected by_fault_mode array");
+        assert.strictEqual(typeof trend.fleet_prior_75d, "number");
+        assert.strictEqual(typeof trend.fleet_last_15d, "number");
+
+        const sumInvTrend = trend.by_inverter.reduce((acc, r) => acc + Number(r.total || 0), 0);
+        const sumInvEpisodes = fleet.inverters.reduce((acc, inv) => acc + Number(inv.critical_alarms?.total_episodes || 0), 0);
+        assert.strictEqual(trend.fleet_total, sumInvTrend, "trend.fleet_total must equal sum of by_inverter totals");
+        assert.strictEqual(trend.fleet_total, sumInvEpisodes, "trend.fleet_total must reconcile with per-inverter critical_alarms.total_episodes");
+
+        // Compare sync vs async backfill output
+        env4.db.exec("DELETE FROM inverter_health_snapshot");
+        const syncRes = svc.backfillInverterHealthHistory(env4.ctx, { now: env4.now, maxDays: 30 });
+        const syncRows = env4.db.prepare("SELECT timestamp_ms, inverter, health_pct, risk_score, tier FROM inverter_health_snapshot ORDER BY timestamp_ms, inverter").all();
+
+        env4.db.exec("DELETE FROM inverter_health_snapshot");
+        const asyncRes = await svc.backfillInverterHealthHistoryAsync(env4.ctx, { now: env4.now, maxDays: 30 });
+        const asyncRows = env4.db.prepare("SELECT timestamp_ms, inverter, health_pct, risk_score, tier FROM inverter_health_snapshot ORDER BY timestamp_ms, inverter").all();
+
+        assert.strictEqual(asyncRes.days_backfilled, syncRes.days_backfilled, "Async backfill days_backfilled must match sync");
+        assert.strictEqual(asyncRes.rows_inserted, syncRes.rows_inserted, "Async backfill rows_inserted must match sync");
+        assert.deepStrictEqual(asyncRows, syncRows, "Async backfill persisted rows must match sync backfill rows");
+      } finally {
+        env4.cleanup();
+      }
+    });
   } finally {
     env.cleanup();
   }

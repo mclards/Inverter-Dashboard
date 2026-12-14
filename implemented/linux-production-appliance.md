@@ -22,6 +22,36 @@
   entry points compiled, Linux shell syntax passed, and paired browser/health
   assets matched. The original smoke-summary file was preserved.
 
+### Production verification — 2026-12-14
+
+- Deployed `63ed9c16991490970d5e85aace4e31b444f795b8` through the canonical
+  bootstrap. The appliance checkout matched the release and remained clean.
+- Before deployment, backed up the exact synthetic maintenance seed row
+  `decomm:inv19:fire` and the topology under
+  `/var/lib/inverter-dashboard/backups/release-63ed9c1-20261214T080338Z`.
+  After startup, that seed row was absent. The topology's SHA-256 remained
+  `5708952381868481c260fc68fd188c54d8e9726a8c80560583409d8d2ec8cf8d`.
+- The installer initially returned degraded because the gateway exceeded its
+  startup health deadline during synchronous historical backfills. A subsequent
+  canonical health check exited 0: all four dashboard services and Tailscale
+  were active, tailnet connected, and gateway/telemetry/go2rtc HTTP reachable.
+  Two subsequent gateway probes returned HTTP 200. The startup delay remains
+  a follow-up performance issue; the initial installer failure is not hidden.
+- Forecast recovered with zero restarts, fetched weather, and updated the
+  current intraday forecast using canonical runtime data.
+- After confirming the plant route, read-only telemetry samples reported
+  26 connected inverters, 89 fresh frames, and advancing timestamps on 86
+  configured nodes across two samples. No inverter control commands were
+  issued. These observations do not assert that every configured node is online.
+- Local evidence: `.tmp-review/linux-release-9Msx3F/deploy.log`,
+  `post-deploy.log`, `health-recheck.log`, and `final-health.log`.
+
+### Startup latency, detached-HEAD & UI release — v1.0.19 (2026-12-14)
+
+- **Startup Backfill & Export Latency:** Converted `backfillThermalBaselineOnStartup()` in `server/index.js` and `backend/services/index.js` to cooperative `async` scanning only `DISTINCT date_local` present in `inverter_5min_param` with `setImmediate` event-loop yields (`60s` defer), switched `_backfillAndCaptureInverterHealth` to `backfillInverterHealthHistoryAsync` with empty-date short-circuit (`75s` defer), added `_warmInverterHealthArchiveCache` (`90s` defer), and added `_archiveBulkCache` + single-pass `collectEpisodes` in `inverterHealthService.js`.
+- **Legacy Maintenance Baseline Repair:** Added idempotent `"Changed Air Filters"` repair (`subsystem = 'cooling', reset_baseline = 0`) in `seedHistoricalMaintenanceData(db)` so prior air filter cleaning no longer hides critical alarms while preserving Power Block and AC Contactor baseline resets.
+- **UI & Detached-HEAD Hardening:** Shipped the Web UI **5-Year Reliability Outlook** traffic-light strip, `5-Yr Outlook` scorecard column, and **`Alarms Trend`** (`Prior 75d vs. Last 15d`) sub-tab; updated `deploy/linux/install.sh` and `deploy/linux/update.sh` (verified by `server/tests/linuxDeploymentContract.test.js`) to detect detached `HEAD` (`symbolic-ref -q HEAD`) and cleanly attach `main` (`checkout -B main HEAD`) before fast-forwarding without discarding local work.
+
 ## Current contract
 
 - `/opt/inverter-dashboard` remains a Git checkout owned by the dedicated

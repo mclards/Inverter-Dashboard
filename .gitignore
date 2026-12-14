@@ -30,6 +30,9 @@ server/go2rtc/
 *.tar
 *.dav
 docs/hik-cctv-camera/
+docs/PMS/
+docs/RES-Spare-Parts.pdf
+docs/12-2026 Inverter Spare Parts.xlsx
 
 # Database and storage files (active runtime data should never be in git)
 storage/

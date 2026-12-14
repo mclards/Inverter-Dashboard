@@ -16602,8 +16602,10 @@ function captureThermalBaselineForDate(dateStr) {
   return { date: dateStr, nodes: nodes.length, computed, insufficient, excluded, skipped };
 }
 
-function backfillThermalBaselineOnStartup() {
-  // On startup, ensure the last N days are populated. Skip dates already present.
+async function backfillThermalBaselineOnStartup() {
+  if (!db || !db.open) return;
+  // On startup, backfill only dates that actually have 5-min param rows,
+  // yielding between nodes so HTTP health probes and 5-sec telemetry never stall.
   try {
     const ipConfig = loadIpConfigFromDb();
     const nodes = _enumerateConfiguredNodePairs(ipConfig);
@@ -16619,14 +16621,23 @@ function backfillThermalBaselineOnStartup() {
     const earliestStr = earliest.toISOString().slice(0, 10);
     const yesterdayStr = new Date(today.getTime() - 86400_000).toISOString().slice(0, 10);
 
+    const paramDates = db.prepare(
+      `SELECT DISTINCT date_local AS d FROM inverter_5min_param WHERE date_local >= ? AND date_local <= ? ORDER BY d ASC`
+    ).all(earliestStr, yesterdayStr).map((r) => r.d);
+    if (paramDates.length === 0) {
+      console.log("[IGBT thermal] backfill skipped: no param history in range");
+      return;
+    }
+
     let totalScanned = 0, totalNew = 0;
     for (const n of nodes) {
+      if (!db || !db.open) return;
       const haveDates = getIgbtThermalBaselineDateSet(n.ip, n.slave, earliestStr, yesterdayStr);
-      // Walk day-by-day; only fill gaps.
-      for (let t = earliest.getTime(); t <= today.getTime() - 86400_000; t += 86400_000) {
-        const dStr = new Date(t).toISOString().slice(0, 10);
+      let processedNode = false;
+      for (const dStr of paramDates) {
         totalScanned++;
         if (haveDates.has(dStr)) continue;
+        processedNode = true;
         try {
           _captureThermalBaselineOneDay(n.ip, n.slave, dStr);
           totalNew++;
@@ -16635,8 +16646,11 @@ function backfillThermalBaselineOnStartup() {
           console.error(`[IGBT thermal] backfill skip ${n.ip}/${n.slave} ${dStr}: ${err.message}`);
         }
       }
+      if (processedNode) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
     }
-    console.log(`[IGBT thermal] backfill: scanned ${totalScanned} (node, day) pairs, wrote ${totalNew} new rows`);
+    console.log(`[IGBT thermal] backfill: scanned ${totalScanned} (node, day) pairs (${paramDates.length} dates), wrote ${totalNew} new rows`);
   } catch (err) {
     console.error("[IGBT thermal] backfill failed:", err.message);
   }
@@ -16665,10 +16679,10 @@ cron.schedule("0 4 * * 0", async () => {
   }
 });
 
-// Trigger backfill once at boot, deferred so the rest of startup finishes first.
+// Trigger backfill once at boot, deferred past initial health-check grace period and chunked across ticks.
 setTimeout(() => {
-  if (!isRemoteMode()) backfillThermalBaselineOnStartup();
-}, 30 * 1000).unref?.();
+  if (!isRemoteMode()) Promise.resolve(backfillThermalBaselineOnStartup()).catch(() => {});
+}, 60 * 1000).unref?.();
 
 // ─── v2.11.0 Plant Controller — Slice δ + NGCP Compliance endpoints ──────
 // Slice δ: GET /api/apc/verify-status — latest verify rows for the APC card.
@@ -27052,10 +27066,10 @@ if (process.env.NODE_ENV !== "test" && !isRemoteMode() && db && db.open) {
 }
 
 // Whole-Inverter 6-pillar health snapshots & historical backfill (gateway-only).
-function _backfillAndCaptureInverterHealth() {
+async function _backfillAndCaptureInverterHealth() {
   if (isRemoteMode() || !db || !db.open) return;
   try {
-    const bf = inverterHealthService.backfillInverterHealthHistory(_buildInverterHealthCtx());
+    const bf = await inverterHealthService.backfillInverterHealthHistoryAsync(_buildInverterHealthCtx());
     if (bf.rows_inserted > 0) {
       console.log(`[inverter-health] backfilled ${bf.rows_inserted} historical snapshots across ${bf.days_backfilled} days`);
     }
@@ -27063,10 +27077,17 @@ function _backfillAndCaptureInverterHealth() {
     console.warn("[inverter-health] historical backfill failed:", err?.message || err);
   }
   try {
+    if (!db || !db.open) return;
     inverterHealthService.captureInverterHealthSnapshots(_buildInverterHealthCtx());
   } catch (err) {
     console.warn("[inverter-health] initial snapshot capture failed:", err?.message || err);
   }
+}
+function _warmInverterHealthArchiveCache() {
+  if (isRemoteMode() || !db || !db.open) return;
+  try {
+    inverterHealthService.computeFleetInverterHealth(_buildInverterHealthCtx(), { windowDays: "all" });
+  } catch (_) {}
 }
 function _captureInverterHealthPeriodic() {
   if (isRemoteMode() || !db || !db.open) return;
@@ -27085,7 +27106,8 @@ function _pruneInverterHealthPeriodic() {
     console.warn("[inverter-health] prune failed:", err?.message || err);
   }
 }
-setTimeout(_backfillAndCaptureInverterHealth, 45 * 1000).unref();
+setTimeout(() => { _backfillAndCaptureInverterHealth().catch(() => {}); }, 75 * 1000).unref();
+setTimeout(_warmInverterHealthArchiveCache, 90 * 1000).unref();
 setInterval(_captureInverterHealthPeriodic, 30 * 60 * 1000).unref();
 setTimeout(_pruneInverterHealthPeriodic, 12 * 60 * 1000).unref();
 setInterval(_pruneInverterHealthPeriodic, 6 * 60 * 60 * 1000).unref();

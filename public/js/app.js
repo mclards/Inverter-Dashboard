@@ -29617,18 +29617,19 @@ function getActivePeTab() { return _peActiveTab; }
 
 function _normalizePeTab(tab) {
   if (tab === "maintenance") return "pms";
-  if (tab === "igbt" || tab === "contactor" || tab === "inverter" || tab === "pms" || tab === "cms") return tab;
+  if (tab === "igbt" || tab === "contactor" || tab === "inverter" || tab === "pms" || tab === "cms" || tab === "alarms-trend") return tab;
   return "inverter";
 }
 
 function _syncPeToolbarForTab(tab) {
   const isMaint = tab === "pms" || tab === "cms";
+  const hideFilters = isMaint || tab === "alarms-trend";
   const filterBar = $("peFilterToolbar");
-  if (filterBar) filterBar.style.display = isMaint ? "none" : "";
+  if (filterBar) filterBar.style.display = hideFilters ? "none" : "";
   const sortWrap = $("invHealthSortWrap");
   if (sortWrap) sortWrap.style.display = tab === "inverter" ? "" : "none";
   const tierWrap = $("igbtTierFilters");
-  if (tierWrap) tierWrap.style.display = isMaint ? "none" : "";
+  if (tierWrap) tierWrap.style.display = hideFilters ? "none" : "";
   const compWrap = $("peComputedWrap");
   if (compWrap) compWrap.style.display = isMaint ? "none" : "";
   const winWrap = $("peWindowWrap");
@@ -29702,7 +29703,7 @@ function attachInverterHealthControls() {
       const nowDt = new Date();
       const todayIso = nowDt.toISOString().split("T")[0];
       const mmddyyyy = `${String(nowDt.getMonth() + 1).padStart(2, "0")}-${String(nowDt.getDate()).padStart(2, "0")}${nowDt.getFullYear()}`;
-      if (tab === "inverter" || tab === "pms" || tab === "cms") {
+      if (tab === "inverter" || tab === "pms" || tab === "cms" || tab === "alarms-trend") {
         triggerHealthXlsxDownload(
           xlsxBtn,
           `/api/inverter-health/fleet.xlsx?days=${encodeURIComponent(winParam)}`,
@@ -29786,9 +29787,342 @@ function loadAndRenderActivePeTab() {
   if (_peActiveTab === "inverter") return loadAndRenderInverterHealthPage();
   if (_peActiveTab === "pms") return loadAndRenderPmsWorkspace();
   if (_peActiveTab === "cms") return loadAndRenderCmsWorkspace();
+  if (_peActiveTab === "alarms-trend") return loadAndRenderCriticalAlarmsTrendTab();
   return _peActiveTab === "contactor"
     ? loadAndRenderContactorPage()
     : loadAndRenderIgbtHealthPage();
+}
+
+// ─── Critical Alarms Trend Sub-Tab ───────────────────────────────────────────
+
+function _catMonthLabel(ym) {
+  const parts = String(ym || "").split("-");
+  if (parts.length !== 2) return String(ym || "");
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const mIdx = Number(parts[1]) - 1;
+  return `${months[mIdx] || parts[1]} ${parts[0].slice(2)}`;
+}
+
+function _catVerdictClass(verdict) {
+  const v = String(verdict || "").toLowerCase();
+  if (v.includes("worsen")) return "v-worse";
+  if (v.includes("recur") || v.includes("active")) return "v-recur";
+  if (v.includes("isolated")) return "v-iso";
+  if (v.includes("improv")) return "v-impr";
+  if (v.includes("out of service") || v.includes("decomm")) return "v-oos";
+  return "v-clean";
+}
+
+function _catHeatClass(count) {
+  const n = Number(count || 0);
+  if (n >= 6) return "cat-heat-red";
+  if (n >= 3) return "cat-heat-orange";
+  if (n >= 1) return "cat-heat-amber";
+  return "";
+}
+
+function _buildCatMonthlySvg(months, fleetByMonth) {
+  const W = 440;
+  const H = 195;
+  const padL = 28;
+  const padR = 12;
+  const padT = 22;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const list = Array.isArray(months) && months.length ? months : [];
+  if (!list.length) return `<div class="igbt-detail-empty">No monthly data available.</div>`;
+  const vals = list.map((m) => Number(fleetByMonth?.[m] || 0));
+  const maxVal = Math.max(1, ...vals);
+  const step = plotW / list.length;
+  const barW = Math.max(12, Math.min(34, step * 0.62));
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
+    const y = (padT + plotH - frac * plotH).toFixed(1);
+    const lbl = Math.round(frac * maxVal);
+    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(148,163,184,0.16)" stroke-width="1"/>
+      <text x="${padL - 5}" y="${Number(y) + 3}" fill="var(--text3)" font-size="9" text-anchor="end">${lbl}</text>`;
+  }).join("");
+  const bars = list.map((m, idx) => {
+    const val = vals[idx];
+    const barH = (val / maxVal) * plotH;
+    const x = padL + idx * step + (step - barW) / 2;
+    const y = padT + plotH - barH;
+    const fill = val >= 20 ? "#dc2626" : (val >= 10 ? "#d97706" : "#0284c7");
+    const cx = x + barW / 2;
+    return `
+      <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(val > 0 ? 2 : 0, barH).toFixed(1)}" rx="3" fill="${fill}"/>
+      <text x="${cx.toFixed(1)}" y="${Math.max(11, y - 5).toFixed(1)}" fill="var(--text)" font-size="10" font-weight="700" text-anchor="middle">${val}</text>
+      <text x="${cx.toFixed(1)}" y="${H - 9}" fill="var(--text3)" font-size="9.5" text-anchor="middle">${escapeHtmlForPe(_catMonthLabel(m))}</text>
+    `;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" role="img" aria-label="Fleet Monthly Confirmed Critical Faults">${gridLines}${bars}</svg>`;
+}
+
+function _buildCatComparisonSvg(byInverter) {
+  const W = 580;
+  const H = 195;
+  const padL = 28;
+  const padR = 12;
+  const padT = 22;
+  const padB = 30;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const topUnits = (Array.isArray(byInverter) ? byInverter : [])
+    .filter((r) => !r.is_oos && (Number(r.prior_75d || 0) > 0 || Number(r.last_15d || 0) > 0 || Number(r.total || 0) > 0))
+    .slice(0, 12);
+  if (!topUnits.length) return `<div class="igbt-detail-empty">No critical faults on active inverters in this window.</div>`;
+  const maxVal = Math.max(1, ...topUnits.flatMap((r) => [Number(r.prior_75d || 0), Number(r.last_15d || 0)]));
+  const step = plotW / topUnits.length;
+  const barW = Math.max(6, Math.min(16, step * 0.32));
+  const gap = 3;
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
+    const y = (padT + plotH - frac * plotH).toFixed(1);
+    const lbl = Math.round(frac * maxVal);
+    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(148,163,184,0.16)" stroke-width="1"/>
+      <text x="${padL - 5}" y="${Number(y) + 3}" fill="var(--text3)" font-size="9" text-anchor="end">${lbl}</text>`;
+  }).join("");
+  const bars = topUnits.map((r, idx) => {
+    const p = Number(r.prior_75d || 0);
+    const l = Number(r.last_15d || 0);
+    const pH = (p / maxVal) * plotH;
+    const lH = (l / maxVal) * plotH;
+    const cx = padL + idx * step + step / 2;
+    const px = cx - gap / 2 - barW;
+    const lx = cx + gap / 2;
+    const py = padT + plotH - pH;
+    const ly = padT + plotH - lH;
+    return `
+      <rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(p > 0 ? 2 : 0, pH).toFixed(1)}" rx="2" fill="#64748b"/>
+      <text x="${(px + barW / 2).toFixed(1)}" y="${Math.max(11, py - 4).toFixed(1)}" fill="var(--text2)" font-size="9" font-weight="600" text-anchor="middle">${p}</text>
+      <rect x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(l > 0 ? 2 : 0, lH).toFixed(1)}" rx="2" fill="#dc2626"/>
+      <text x="${(lx + barW / 2).toFixed(1)}" y="${Math.max(11, ly - 4).toFixed(1)}" fill="#f87171" font-size="9" font-weight="700" text-anchor="middle">${l}</text>
+      <text x="${cx.toFixed(1)}" y="${H - 10}" fill="var(--text3)" font-size="9.5" text-anchor="middle">${escapeHtmlForPe(r.label || `INV ${String(r.inverter).padStart(2, "0")}`)}</text>
+    `;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" role="img" aria-label="Inverter Fault Trend Prior 75d vs Last 15d">${gridLines}${bars}</svg>`;
+}
+
+function renderCriticalAlarmsTrendWorkspace(data) {
+  const host = $("critAlarmsTrendWorkspace");
+  if (!host) return;
+  const trend = data?.critical_alarms_trend;
+  if (!trend) {
+    host.innerHTML = `<div class="igbt-detail-empty">Critical alarms trend data is not available yet.</div>`;
+    return;
+  }
+
+  const months = Array.isArray(trend.months) ? trend.months : [];
+  const c = trend.counts || {};
+  const pacePct = Number(trend.fleet_pace_pct || 0);
+  const paceSign = pacePct > 0 ? "+" : "";
+  const pct30 = Number(trend.fleet_pct_30d || 0);
+  const pct30Sign = pct30 > 0 ? "+" : "";
+  const monthHeaders = months.map((m) => `<th>${escapeHtmlForPe(_catMonthLabel(m))}</th>`).join("");
+
+  const invRowsHtml = (trend.by_inverter || []).map((r, idx) => {
+    const mCells = months.map((m) => {
+      const n = Number(r.by_month?.[m] || 0);
+      const cls = _catHeatClass(n);
+      return `<td class="${cls}">${n > 0 ? n : "—"}</td>`;
+    }).join("");
+    const totalCls = _catHeatClass(r.total);
+    const last15Cls = _catHeatClass(r.last_15d);
+    const vCls = _catVerdictClass(r.verdict);
+    const quietText = r.days_quiet != null ? `${r.days_quiet} d` : "—";
+    return `
+      <tr class="cat-row-link" data-inverter="${Number(r.inverter)}" title="Click to open ${escapeHtmlForPe(r.label)} Health Passport">
+        <td>${idx + 1}</td>
+        <td><b>${escapeHtmlForPe(r.label)}</b></td>
+        <td>${escapeHtmlForPe(r.status || "—")}</td>
+        ${mCells}
+        <td class="${totalCls}">${Number(r.total || 0) || "—"}</td>
+        <td>${Number(r.prior_75d || 0) || "—"}</td>
+        <td class="${last15Cls}">${Number(r.last_15d || 0) || "—"}</td>
+        <td>${Number(r.last_30d || 0) || "—"}</td>
+        <td>${escapeHtmlForPe(r.last_fault_date || "—")}</td>
+        <td>${escapeHtmlForPe(quietText)}</td>
+        <td><span class="cat-verdict ${vCls}">${escapeHtmlForPe(r.verdict || "—")}</span></td>
+        <td class="left">${escapeHtmlForPe(r.fault_summary || "No confirmed critical faults recorded.")}</td>
+      </tr>
+    `;
+  }).join("");
+
+  const fleetMonthTotalsHtml = months.map((m) => `<td>${Number(trend.fleet_by_month?.[m] || 0)}</td>`).join("");
+
+  const modeRowsHtml = (trend.by_fault_mode || []).map((fm) => {
+    const mCells = months.map((m) => {
+      const n = Number(fm.by_month?.[m] || 0);
+      return `<td class="${_catHeatClass(n)}">${n > 0 ? n : "—"}</td>`;
+    }).join("");
+    const vCls = _catVerdictClass(fm.verdict);
+    return `
+      <tr>
+        <td><b>${escapeHtmlForPe(fm.hex)}</b></td>
+        <td class="left">${escapeHtmlForPe(fm.label)}</td>
+        ${mCells}
+        <td><b>${Number(fm.total || 0)}</b></td>
+        <td>${Number(fm.prior_75d || 0) || "—"}</td>
+        <td class="${_catHeatClass(fm.last_15d)}">${Number(fm.last_15d || 0) || "—"}</td>
+        <td>${Number(fm.share_pct || 0).toFixed(1)}%</td>
+        <td>${escapeHtmlForPe(fm.last_seen || "—")}</td>
+        <td><span class="cat-verdict ${vCls}">${escapeHtmlForPe(fm.verdict || "—")}</span></td>
+        <td class="left">${escapeHtmlForPe(fm.affected_inverters || "—")}</td>
+      </tr>
+    `;
+  }).join("");
+
+  host.innerHTML = `
+    <div class="cat-kpi-grid">
+      <div class="cat-kpi-card accent-red">
+        <div class="cat-kpi-lbl">Confirmed Critical Faults</div>
+        <div class="cat-kpi-val">${Number(trend.fleet_total || 0)}</div>
+        <div class="cat-kpi-sub">Matches Fleet Scorecard &amp; Alarms Tab</div>
+      </div>
+      <div class="cat-kpi-card ${Number(trend.fleet_last_15d || 0) > 0 ? "accent-orange" : "accent-green"}">
+        <div class="cat-kpi-lbl">Last 15 Days</div>
+        <div class="cat-kpi-val">${Number(trend.fleet_last_15d || 0)}</div>
+        <div class="cat-kpi-sub">vs. ${Number(trend.fleet_prior_75d || 0)} Prior 75d (${paceSign}${pacePct}% vs. pace)</div>
+      </div>
+      <div class="cat-kpi-card accent-green">
+        <div class="cat-kpi-lbl">Last 30 Days</div>
+        <div class="cat-kpi-val">${Number(trend.fleet_last_30d || 0)}</div>
+        <div class="cat-kpi-sub">vs. ${Number(trend.fleet_prior_30d || 0)} Prior 30d (${pct30Sign}${pct30}% Trend)</div>
+      </div>
+      <div class="cat-kpi-card ${Number(c.worsening || 0) + Number(c.recurring || 0) > 0 ? "accent-red" : "accent-green"}">
+        <div class="cat-kpi-lbl">Worsening / Recurring</div>
+        <div class="cat-kpi-val">${Number(c.worsening || 0) + Number(c.recurring || 0)} Units</div>
+        <div class="cat-kpi-sub">${Number(c.worsening || 0)} Worsening · ${Number(c.recurring || 0)} Recurring</div>
+      </div>
+      <div class="cat-kpi-card accent-green">
+        <div class="cat-kpi-lbl">Improving / Resolved</div>
+        <div class="cat-kpi-val">${Number(c.improving || 0) + Number(c.resolved || 0)} Units</div>
+        <div class="cat-kpi-sub">${Number(c.improving || 0)} Improving · ${Number(c.resolved || 0)} Resolved &amp; Quiet</div>
+      </div>
+      <div class="cat-kpi-card accent-teal">
+        <div class="cat-kpi-lbl">Clean (0 Critical Faults)</div>
+        <div class="cat-kpi-val">${Number(c.clean || 0)} Units</div>
+        <div class="cat-kpi-sub">Zero Confirmed Faults · ${Number(c.oos || 0)} OOS</div>
+      </div>
+    </div>
+
+    <div class="cat-charts-row">
+      <div class="cat-chart-card">
+        <div class="cat-chart-title">
+          <span>Fleet Monthly Confirmed Critical Faults</span>
+        </div>
+        ${_buildCatMonthlySvg(months, trend.fleet_by_month)}
+      </div>
+      <div class="cat-chart-card">
+        <div class="cat-chart-title">
+          <span>Inverter Fault Trend — Prior 75d vs. Last 15d (Top 12 Active)</span>
+          <span class="cat-chart-legend">
+            <span><span class="cat-legend-dot" style="background:#64748b"></span>Prior 75d</span>
+            <span><span class="cat-legend-dot" style="background:#dc2626"></span>Last 15d</span>
+          </span>
+        </div>
+        ${_buildCatComparisonSvg(trend.by_inverter)}
+      </div>
+    </div>
+
+    <div class="inv-hl-section-head">
+      <span>1. Per-Inverter Monthly Critical Alarms &amp; 90-Day Trend (All 27 Units)</span>
+      <span style="font-size:11px;color:var(--text3);font-weight:500">Worsening first, then Improving &amp; Clean · Click a row to open Health Passport</span>
+    </div>
+    <div class="cat-table-wrap" style="margin-bottom:14px">
+      <table class="cat-table" id="catInverterTable">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Inverter</th>
+            <th>Status</th>
+            ${monthHeaders}
+            <th>Total</th>
+            <th>Prior 75d</th>
+            <th>Last 15d</th>
+            <th>Last 30d</th>
+            <th>Last Fault</th>
+            <th>Days Quiet</th>
+            <th>Trend Direction</th>
+            <th class="left">Confirmed Fault Breakdown (Post-Reset)</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${invRowsHtml}
+          <tr class="cat-total-row">
+            <td colspan="3" style="text-align:left">FLEET TOTAL</td>
+            ${fleetMonthTotalsHtml}
+            <td>${Number(trend.fleet_total || 0)}</td>
+            <td>${Number(trend.fleet_prior_75d || 0)}</td>
+            <td>${Number(trend.fleet_last_15d || 0)}</td>
+            <td>${Number(trend.fleet_last_30d || 0)}</td>
+            <td>${escapeHtmlForPe(trend.fleet_last_fault_date || "—")}</td>
+            <td>${trend.fleet_days_quiet != null ? `${trend.fleet_days_quiet} d` : "—"}</td>
+            <td><span class="cat-verdict ${pacePct > 0 ? "v-worse" : "v-impr"}">${paceSign}${pacePct}% Pace</span></td>
+            <td class="left">90-day split compares Prior 75d vs. Last 15d (excludes manual stop 0x1000H bit &amp; benign grid stops)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="inv-hl-section-head">
+      <span>2. Fault-Mode Trend Breakdown — Confirmed Critical Alarm Codes</span>
+    </div>
+    <div class="cat-table-wrap">
+      <table class="cat-table">
+        <thead>
+          <tr>
+            <th>Code</th>
+            <th class="left">Fault Description</th>
+            ${monthHeaders}
+            <th>Total</th>
+            <th>Prior 75d</th>
+            <th>Last 15d</th>
+            <th>Share %</th>
+            <th>Last Seen</th>
+            <th>Trend</th>
+            <th class="left">Affected Inverters</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${modeRowsHtml || `<tr><td colspan="${months.length + 9}">No critical fault modes recorded in this window.</td></tr>`}
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  host.querySelectorAll("#catInverterTable tr[data-inverter]").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      const invId = Number(tr.dataset.inverter);
+      if (Number.isFinite(invId)) {
+        renderInverterHealthPassport(invId);
+      }
+    });
+  });
+}
+
+async function loadAndRenderCriticalAlarmsTrendTab() {
+  try {
+    const winParam = getInverterHealthWindowParam();
+    if (_invHealthFleetCache?.critical_alarms_trend && String(_invHealthFleetCache._reqWin ?? "") === String(winParam)) {
+      renderCriticalAlarmsTrendWorkspace(_invHealthFleetCache);
+      return;
+    }
+    showToast("Loading critical alarms trend...", 0);
+    const res = await fetch(`/api/inverter-health/fleet?days=${encodeURIComponent(winParam)}&_t=${Date.now()}`);
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "Failed to load alarms trend");
+    data._reqWin = winParam;
+    _invHealthFleetCache = data;
+    const computedAtEl = $("igbtComputedAt");
+    if (computedAtEl && data.generated_at_ms) {
+      computedAtEl.textContent = new Date(data.generated_at_ms).toLocaleString();
+    }
+    renderCriticalAlarmsTrendWorkspace(data);
+    hideToast();
+  } catch (err) {
+    console.error("[alarms-trend] load failed:", err);
+    showToast("Error: " + (err?.message || "Failed to load alarms trend"), 5000);
+  }
 }
 
 // ─── Whole-Inverter Health Overview & Passport Drilldown ─────────────────────
@@ -29801,6 +30135,7 @@ async function loadAndRenderInverterHealthPage() {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Failed to load inverter health");
 
+    data._reqWin = winParam;
     _invHealthFleetCache = data;
     const computedAtEl = $("igbtComputedAt");
     if (computedAtEl && data.generated_at_ms) {
@@ -29930,6 +30265,32 @@ function renderInverterHealthKpiStrip(data) {
       applyTierFilter();
     });
   });
+
+  const tlStrip = $("invHealthTrafficStrip");
+  const tl = s.traffic_light;
+  if (tlStrip) {
+    if (tl && (tl.green_units || tl.yellow_units || tl.red_units)) {
+      const fmtUnits = (arr) => (arr && arr.length) ? `INV ${arr.map((n) => String(n).padStart(2, "0")).join(", ")}` : "None";
+      tlStrip.innerHTML = `
+        <div class="ih-traffic-card tier-green">
+          <div class="ih-traffic-head"><span>GREEN — 5-YEAR RELIABLE</span><span>${(tl.green_units || []).length} Units (${tl.green_pct || 0}%)</span></div>
+          <div class="ih-traffic-units">${escapeHtmlForPe(fmtUnits(tl.green_units))}</div>
+        </div>
+        <div class="ih-traffic-card tier-yellow">
+          <div class="ih-traffic-head"><span>YELLOW ALERT — WATCH / PREVENTIVE</span><span>${(tl.yellow_units || []).length} Units (${tl.yellow_pct || 0}%)</span></div>
+          <div class="ih-traffic-units">${escapeHtmlForPe(fmtUnits(tl.yellow_units))}</div>
+        </div>
+        <div class="ih-traffic-card tier-red">
+          <div class="ih-traffic-head"><span>RED FLAG — PRIORITY INTERVENTION</span><span>${(tl.red_units || []).length} Units (${tl.red_pct || 0}%)</span></div>
+          <div class="ih-traffic-units">${escapeHtmlForPe(fmtUnits(tl.red_units))}</div>
+        </div>
+      `;
+      tlStrip.removeAttribute("hidden");
+    } else {
+      tlStrip.innerHTML = "";
+      tlStrip.setAttribute("hidden", "");
+    }
+  }
 }
 
 function renderInverterHealthGrid(data) {
@@ -30000,6 +30361,7 @@ function renderInverterHealthGrid(data) {
         <th class="col-num" title="AC Switchgear / K1 health">AC/K1</th>
         <th class="col-num" title="Cooling &amp; Thermal health">Cool</th>
         <th class="col-num" title="Inverter hardware critical alarm episodes (excluding external grid, DC field, and comms noise)">Alarms</th>
+        <th class="col-outlook" title="5-Year Reliability Outlook &amp; Alert Tier">5-Yr Outlook</th>
         <th class="col-issue">Primary Issue</th>
       </tr>
     </thead>
@@ -30087,6 +30449,7 @@ function renderInverterHealthGrid(data) {
       ${pillarCell(inv, "ac_switchgear")}
       ${pillarCell(inv, "cooling")}
       <td class="col-num ${critCount > 0 ? "p-alarms" : "p-muted"}" title="${escapeHtmlForPe(alarmSummaryShort || "No solar-window hardware alarms")}">${critCount}</td>
+      <td class="col-outlook" title="${escapeHtmlForPe(`${inv.alert_tier || ""} — ${inv.five_yr_outlook || ""}`)}"><span class="ih-outlook-pill ${inv.alert_tier === "RED FLAG" ? "tier-red" : (inv.alert_tier === "YELLOW ALERT" ? "tier-yellow" : "tier-green")}">${escapeHtmlForPe(inv.five_yr_outlook || "—")}</span></td>
       <td class="col-issue sev-${primarySev}" title="${escapeHtmlForPe(primaryTooltip)}">${escapeHtmlForPe(primaryFinding)}</td>
     `;
 
@@ -32368,7 +32731,7 @@ function renderCmsWorkspace() {
         <div class="pmscms-form-footer">
           <label class="chk-inline">
             <input id="cmsInputReset" type="checkbox" ${ed && Number(ed.reset_baseline) ? "checked" : ""} />
-            <span>Reset health baseline (new Power Block / major replacement)</span>
+            <span>Reset health baseline (Power Block / major replacement only — leave unchecked for air filters or routine repairs)</span>
           </label>
           <div style="display:inline-flex;gap:8px;">
             ${ed ? `<button type="button" id="btnCmsCancelEdit" class="btn btn-outline btn-xs">Cancel</button>` : ""}

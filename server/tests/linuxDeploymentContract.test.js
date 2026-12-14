@@ -150,6 +150,8 @@ assert.match(bootstrap, /Removing the unreadable NodeSource repository left by a
 const updater = read("deploy/linux/update.sh");
 for (const [name, source] of [["bootstrap", bootstrap], ["updater", updater]]) {
   assert.match(source, /status --porcelain/, `${name} must reject local edits`);
+  assert.match(source, /symbolic-ref -q HEAD/, `${name} must detect detached HEAD before fast-forwarding`);
+  assert.match(source, /checkout -B main HEAD/, `${name} must re-attach detached HEAD to main cleanly`);
   assert.match(source, /merge --ff-only origin\/main/, `${name} must only fast-forward`);
   assert.doesNotMatch(source, /checkout\s+-f|reset\s+--hard|git\s+clean/, `${name} must never discard local work`);
 }
@@ -164,7 +166,7 @@ const updateBlocks = [
   updater.slice(updater.indexOf('runuser -u "${APP_USER}" -- git'), updater.indexOf('INVERTER_SKIP_SYSTEM_PACKAGES=1')),
 ];
 for (const block of updateBlocks) {
-  for (const scenario of ["clean", "dirty", "diverged"]) {
+  for (const scenario of ["clean", "detached", "dirty", "diverged"]) {
     const script = `set -e
 APP_DIR=/fixture/checkout
 APP_USER=inverter
@@ -174,6 +176,7 @@ git() {
   printf 'git %s\\n' "$*" >&2
   case " $* " in
     *" status --porcelain "*) [ "${scenario}" != dirty ] || echo ' M user-file.js'; return 0 ;;
+    *" symbolic-ref -q HEAD "*) [ "${scenario}" != detached ]; return $? ;;
     *" merge --ff-only "*) [ "${scenario}" != diverged ]; return $? ;;
   esac
   return 0
@@ -181,9 +184,16 @@ git() {
 ${block}`;
     const result = childProcess.spawnSync(bash, ["-c", script], { encoding: "utf8", windowsHide: true });
     assert.ifError(result.error);
-    assert.strictEqual(result.status === 0, scenario === "clean", `${scenario}: ${result.stderr}`);
-    if (scenario === "dirty") assert.doesNotMatch(result.stderr, /fetch origin|merge --ff-only/);
-    else assert.match(result.stderr, /merge --ff-only origin\/main/);
+    assert.strictEqual(result.status === 0, scenario === "clean" || scenario === "detached", `${scenario}: ${result.stderr}`);
+    if (scenario === "dirty") {
+      assert.doesNotMatch(result.stderr, /fetch origin|checkout -B main HEAD|merge --ff-only/);
+    } else if (scenario === "detached") {
+      assert.match(result.stderr, /checkout -B main HEAD/);
+      assert.match(result.stderr, /merge --ff-only origin\/main/);
+    } else {
+      assert.doesNotMatch(result.stderr, /checkout -B main HEAD/);
+      assert.match(result.stderr, /merge --ff-only origin\/main/);
+    }
   }
 }
 

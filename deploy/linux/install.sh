@@ -42,6 +42,10 @@ if [ -d "${APP_DIR}/.git" ]; then
     [ -z "$(git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" status --porcelain)" ] \
         || fail "Existing checkout has local changes. Preserve or commit them before updating."
     git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" fetch origin main
+    if ! git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" symbolic-ref -q HEAD >/dev/null 2>&1; then
+        echo "[install] Detached HEAD detected; attaching local main branch before fast-forwarding..."
+        git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" checkout -B main HEAD
+    fi
     git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" merge --ff-only origin/main \
         || fail "Checkout cannot fast-forward to origin/main. Resolve the divergence before updating."
 elif [ -e "${APP_DIR}" ]; then

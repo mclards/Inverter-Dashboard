@@ -502,7 +502,7 @@ test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved
   });
   assert.ok(/22d fault-free.*monitoring/i.test(monRes.top_findings[0].text), `Expected 15-day fault-free monitoring text, got: ${monRes.top_findings[0].text}`);
   assert.strictEqual(monRes.recommended_actions.length, 1, "Expected 1 calm 15-day fault-free monitoring action");
-  assert.ok(/No critical faults in the last 15 days/i.test(monRes.recommended_actions[0].action), `Expected 15-day monitoring action, got: ${monRes.recommended_actions[0].action}`);
+  assert.ok(/(No critical faults|0 faults) in (the )?last 15 days/i.test(monRes.recommended_actions[0].action), `Expected 15-day monitoring action, got: ${monRes.recommended_actions[0].action}`);
   assert.ok(!/Isolate AC/i.test(monRes.recommended_actions.map((a) => a.action).join(" ")), "Must NOT emit stale Isolate AC command after >15d fault-free");
 
   // 2/4 inverter with 29d-old monitoring Fatal Error: missing nodes MUST outrank monitoring fault and only emit Power Block install
@@ -785,6 +785,50 @@ test("Daytime staged wake-up keeps physical Inverter Capacity intact and only fl
   });
   assert.strictEqual(offRes.pillars.capacity_redundancy.health_pct, 100);
   assert.ok(offRes.top_findings.some((f) => /All 4 configured nodes offline during daytime generation/i.test(f.text)));
+});
+
+test("Confirmed alarm counts are never inflated by stop-log counts and monitoring findings sort newest-first", () => {
+  const now = Date.UTC(2026, 11, 14, 15, 59, 59, 999);
+  const n1 = makeHealthyNode(1, now);
+  // Simulate 5 confirmed daytime (12:00 PHT) 0x0080 alarm episodes ~29d ago alongside 14 raw stop-log entries + 3 K1 trips 19d ago
+  n1.critical_alarms = ih.classifyCriticalAlarms(
+    [0, 1, 2, 3, 4].map((idx) => {
+      const noonMs = now - (29 + idx) * 86_400_000 - 12 * 3600_000;
+      return { ts: noonMs, cleared_ts: noonMs + 2_000, alarm_value: 0x0080 };
+    }),
+    { now },
+  );
+  n1.stop_counts.iac_inst = 14;
+  n1.stop_counts.contactor = 3;
+  n1.stop_last_ts = {
+    iac_inst: now - 29 * 86_400_000,
+    contactor: now - 19 * 86_400_000,
+  };
+
+  // Healthy node with a stale historical single stop-log entry and 0 alarm rows must NOT emit fake 0x0080 badge
+  const n2 = makeHealthyNode(2, now);
+  n2.stop_counts.iac_inst = 1;
+  n2.stop_last_ts = { iac_inst: now - 129 * 86_400_000 };
+
+  const res = ih.computeInverterHealth({
+    inverter: 14,
+    ip: "192.168.1.114",
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [n1, n2, makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    now,
+  });
+
+  // Finding count for 0x0080 must match confirmed alarms (5), NOT raw stop-logs (14)
+  assert.ok(
+    res.top_findings.some((f) => /0x0080 ×5/.test(f.text)),
+    `Expected exact confirmed count 0x0080 ×5, got: ${res.top_findings.map((f) => f.text).join(" | ")}`,
+  );
+  assert.ok(!res.top_findings.some((f) => /0x0080 ×14/.test(f.text)), "Must NOT inflate 0x0080 badge to 14");
+  assert.ok(!res.top_findings.some((f) => /N2 Instantaneous Overcurrent.*0x0080/.test(f.text)), "Must NOT emit fake 0x0080 hex badge for stop-log-only node");
+
+  // Newest monitoring event (19d K1 trip) must appear first and match Recommended Action (19d)
+  assert.ok(/19d fault-free/.test(res.top_findings[0].text), `Expected 19d finding first, got: ${res.top_findings[0].text}`);
+  assert.ok(/0 faults in last 15 days.*19d ago/i.test(res.recommended_actions[0].action), `Action must match newest 19d age: ${res.recommended_actions[0].action}`);
 });
 
 console.log(`\n[inverterHealthCore.test.js] ${passed} passed, ${failed} failed\n`);

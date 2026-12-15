@@ -902,9 +902,9 @@ function _eBuildIssueAndAction(inv) {
       } else if (minDays != null && minDays <= 15) {
         issueLines.push(`Critical Faults (${totalEp}): ${topAl.join("; ")} — active ${minDays}d ago`);
       } else if (minDays != null) {
-        issueLines.push(`Prior Faults (${totalEp}, 0 in last 15d · last ${minDays}d ago): ${topAl.join("; ")}`);
+        issueLines.push(`All-Time Faults (${totalEp}, 0 in last 15d · last ${minDays}d ago): ${topAl.join("; ")}`);
       } else {
-        issueLines.push(`Critical Faults (${totalEp}): ${topAl.join("; ")}`);
+        issueLines.push(`All-Time Faults (${totalEp}): ${topAl.join("; ")}`);
       }
     }
   }
@@ -1171,7 +1171,8 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const genMs = Number(fleetData?.generated_at_ms) || Date.now();
   const generatedPht = `${_fmtManilaTs(genMs)} PHT`;
   const reportDate = _fmtManilaDate(genMs);
-  const dataAsOfDate = fleetData?.as_of_date || (fleetData?.data_cutoff_ms ? _fmtManilaDate(fleetData.data_cutoff_ms) : reportDate);
+  const dataCutoffMs = Number(fleetData?.data_cutoff_ms) || genMs;
+  const dataAsOfDate = fleetData?.as_of_date || _fmtManilaDate(dataCutoffMs);
   const earliestDate = fleetData?.history_coverage?.earliest_date || dataAsOfDate;
   const periodLabel = `${_eFmtMonthYear(earliestDate)} – ${_eFmtMonthYear(dataAsOfDate)}`;
 
@@ -1395,6 +1396,11 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   er3.getCell(16).font = _eFont(9.5, { bold: true, color: EC.navyMid }); er3.getCell(16).alignment = { vertical: "middle", horizontal: "right" };
   wsExec.getRow(4).height = 8;
 
+  const _trEpsKpi = Array.isArray(ee.critical_alarms_trend?.episodes) ? ee.critical_alarms_trend.episodes : [];
+  const trFleetLast15Kpi = ee.critical_alarms_trend?.summary?.fleet_last_15d != null
+    ? Number(ee.critical_alarms_trend.summary.fleet_last_15d)
+    : _trEpsKpi.filter((e) => (dataCutoffMs - Number(e.ts || 0)) <= 15 * 86_400_000).length;
+
   // 7 Equal-Width Executive KPI Cards
   const kpiCards = [
     {
@@ -1428,7 +1434,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     {
       c1: 15, c2: 16, accent: EC.redBadge, label: "CRITICAL INVERTER FAULTS",
       val: { formula: `SUM('Alarms History'!B9:${lastInvColL}9)`, result: totalHwFleet },
-      numFmt: "#,##0", valColor: EC.redDeep, sub: "Confirmed Critical Inverter Faults",
+      numFmt: "#,##0", valColor: EC.redDeep, sub: `${trFleetLast15Kpi} in Last 15d  ·  All-Time Confirmed`,
     },
     {
       c1: 17, c2: 18, accent: EC.inkSecond, label: "TOTAL DOWNTIME",
@@ -1538,7 +1544,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   rSec.getCell(15).font = _eFont(8.8, { color: EC.inkMuted }); rSec.getCell(15).alignment = { vertical: "middle", horizontal: "right" };
 
   // Row 30: Priority Table Column Headers
-  const pHdr = wsExec.getRow(30); pHdr.height = 27;
+  const pHdr = wsExec.getRow(30); pHdr.height = 29;
   wsExec.mergeCells("J30:M30"); wsExec.mergeCells("N30:R30");
   const pHeaders = [
     { c: 2,  lbl: "Priority",                      align: "center" },
@@ -1547,7 +1553,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     { c: 5,  lbl: "Health %",                      align: "center" },
     { c: 6,  lbl: "Nodes",                         align: "center" },
     { c: 7,  lbl: "Capacity Gap",                  align: "center" },
-    { c: 8,  lbl: "Critical Faults",               align: "center" },
+    { c: 8,  lbl: "Critical Faults\n(All-Time)",   align: "center" },
     { c: 9,  lbl: "Downtime",                      align: "center" },
     { c: 10, lbl: "Key Engineering Finding",       align: "left" },
     { c: 14, lbl: "Recommended Management Action", align: "left" },
@@ -1716,7 +1722,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     { key: "igbt",    label: "IGBTs",              width: 8.0,  align: "center" },
     { key: "ac",      label: "AC (K1)",            width: 8.5,  align: "center" },
     { key: "cool",    label: "Cooling",            width: 8.5,  align: "center" },
-    { key: "hw",      label: "Critical Faults",    width: 11.5, align: "center" },
+    { key: "hw",      label: "Critical Faults\n(All-Time)", width: 13.5, align: "center" },
     { key: "dt",      label: "Downtime",           width: 11.5, align: "center" },
     { key: "pms",     label: "Last PMS",           width: 11.5, align: "center" },
     { key: "cms",     label: "CMS",                width: 7.0,  align: "center" },
@@ -1767,7 +1773,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     grpRow.getCell(g.c1).value = g.lbl; grpRow.getCell(g.c1).font = _eFont(8.5, { bold: true, color: EC.navyDeep }); grpRow.getCell(g.c1).alignment = { vertical: "middle", horizontal: g.c1 === 20 ? "left" : "center", ...(g.c1 === 20 ? { indent: 1 } : {}) };
   }
 
-  const scHdr = wsSc.getRow(8); scHdr.height = 26;
+  const scHdr = wsSc.getRow(8); scHdr.height = 28;
   scCols.forEach((col, i) => {
     const cell = scHdr.getCell(i + 1); cell.value = col.label; cell.fill = _eFill(EC.navyDeep); cell.font = _eFont(9.5, { bold: true, color: EC.white });
     cell.alignment = { vertical: "middle", horizontal: col.align, wrapText: true }; cell.border = E_BDR_HDR;
@@ -2018,7 +2024,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     invNumbers.forEach((n, cIdx) => {
       const cell = row.getCell(2 + cIdx); cell.border = E_BDR_SOFT; cell.alignment = { vertical: "middle", horizontal: "center" };
       const invObj = invByNum.get(n);
-      const entry = (dStr === reportDate && invObj) ? { tier: invObj.tier, health_pct: invObj.health_pct, isToday: true } : (healthCellsByInv[n]?.[dStr] || null);
+      const entry = (dStr === dataAsOfDate && invObj) ? { tier: invObj.tier, health_pct: invObj.health_pct, isToday: true } : (healthCellsByInv[n]?.[dStr] || null);
       if (!entry) return;
       if (entry.tier === "decommissioned") { cell.value = "DECOMM"; cell.fill = E_HEAT_STYLE.decommissioned.fill; cell.font = E_HEAT_STYLE.decommissioned.font; }
       else if (entry.tier === "offline" || entry.health_pct == null) {
@@ -2155,7 +2161,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   // Build continuous month list from earliest confirmed episode month through report month
   const _ymRange = (startYm, endYm) => {
     const out = [];
-    if (!startYm || !endYm || startYm > endYm) return [endYm || reportDate.slice(0, 7)];
+    if (!startYm || !endYm || startYm > endYm) return [endYm || dataAsOfDate.slice(0, 7)];
     let [y, m] = startYm.split("-").map(Number);
     const [ey, em] = endYm.split("-").map(Number);
     while (y < ey || (y === ey && m <= em)) {
@@ -2172,7 +2178,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     return isCurrentMtd ? `${lbl}*` : lbl;
   };
 
-  const reportMonth = reportDate.slice(0, 7);
+  const reportMonth = dataAsOfDate.slice(0, 7);
   const firstEpMonth = critEpisodes.length > 0 ? critEpisodes[0].month : reportMonth;
   const trendMonths = _ymRange(firstEpMonth, reportMonth);
   const M_CNT = trendMonths.length;
@@ -2200,7 +2206,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     let lastTs = null; let lastDate = "—";
     for (const e of eps) {
       if (byMonth[e.month] != null) byMonth[e.month]++;
-      const age = genMs - Number(e.ts || 0);
+      const age = dataCutoffMs - Number(e.ts || 0);
       if (age <= 15 * DAY_MS) last15++;
       else if (age <= 90 * DAY_MS) prior75++;
       if (age <= 30 * DAY_MS) last30++;
@@ -2212,7 +2218,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     const total = eps.length;
     const total90 = prior75 + last15;
     const prior15Rate = prior75 / 5; // 75d = 5 × 15d baseline pace
-    const daysQuiet = lastTs != null ? Math.max(0, Math.round((genMs - lastTs) / DAY_MS)) : null;
+    const daysQuiet = lastTs != null ? Math.max(0, Math.round((dataCutoffMs - lastTs) / DAY_MS)) : null;
 
     let verdict = "Clean (0 Faults)";
     let sortRank = 6;
@@ -2301,7 +2307,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     const st = faultSpecsMap.get(key);
     if (st.byMonth[e.month] != null) st.byMonth[e.month]++;
     st.total++;
-    const age = genMs - Number(e.ts || 0);
+    const age = dataCutoffMs - Number(e.ts || 0);
     if (age <= 15 * DAY_MS) st.last15++;
     else if (age <= 90 * DAY_MS) st.prior75++;
     if (st.lastTs == null || e.ts > st.lastTs) { st.lastTs = e.ts; st.lastDate = e.date; }
@@ -2310,7 +2316,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const faultModeRows = [...faultSpecsMap.values()].map((ft) => {
     const total90 = ft.prior75 + ft.last15;
     const prior15Rate = ft.prior75 / 5;
-    const daysQuiet = ft.lastTs != null ? Math.max(0, Math.round((genMs - ft.lastTs) / DAY_MS)) : null;
+    const daysQuiet = ft.lastTs != null ? Math.max(0, Math.round((dataCutoffMs - ft.lastTs) / DAY_MS)) : null;
     let verdict = "Quiet / Resolved";
     if (ft.last15 >= 2 && ft.last15 > prior15Rate) verdict = "Worsening ↑";
     else if (ft.last15 >= 2) verdict = "Recurring →";
@@ -2603,7 +2609,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   rTrTot.getCell(colTot90).value = { formula: `${colPrior75L}${TR_TOTAL_ROW}+${colLast15L}${TR_TOTAL_ROW}`, result: trFleetTotal90 }; rTrTot.getCell(colTot90).numFmt = "#,##0"; rTrTot.getCell(colTot90).font = _eFont(9.5, { bold: true, color: EC.goldText });
   rTrTot.getCell(colLast30).value = { formula: `SUM(${colLast30L}${TR_DATA_START}:${colLast30L}${TR_DATA_END})`, result: trFleetLast30 }; rTrTot.getCell(colLast30).numFmt = "#,##0";
   rTrTot.getCell(colLastDate).value = critEpisodes.length > 0 ? critEpisodes[critEpisodes.length - 1].date : "—";
-  const fleetQuietDays = critEpisodes.length > 0 ? Math.max(0, Math.round((genMs - critEpisodes[critEpisodes.length - 1].ts) / DAY_MS)) : null;
+  const fleetQuietDays = critEpisodes.length > 0 ? Math.max(0, Math.round((dataCutoffMs - critEpisodes[critEpisodes.length - 1].ts) / DAY_MS)) : null;
   rTrTot.getCell(colDaysQ).value = fleetQuietDays != null ? fleetQuietDays : "—";
   if (fleetQuietDays != null) rTrTot.getCell(colDaysQ).numFmt = '#,##0" d"';
   rTrTot.getCell(colVerdict).value = trFleetPacePct < 0 ? `Fleet Improving (${trFleetPacePct}%)` : (trFleetPacePct > 0 ? `Fleet Rising (+${trFleetPacePct}%)` : "Stable (0 / 90d)");
@@ -2729,7 +2735,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const ftNoteRow = FT_TOTAL_ROW + 1;
   wsTr.mergeCells(ftNoteRow, 1, ftNoteRow, trCols);
   wsTr.getRow(ftNoteRow).height = 17;
-  wsTr.getRow(ftNoteRow).getCell(1).value = `*${_fmtShortMonth(trendMonths[M_CNT - 1], false)} is Month-to-Date through ${reportDate}. Counts reflect confirmed daytime Critical Inverter Fault episodes (15-min flap deduplicated; excludes external grid trips, manual stops, and pre-replacement baselines).`;
+  wsTr.getRow(ftNoteRow).getCell(1).value = `*${_fmtShortMonth(trendMonths[M_CNT - 1], false)} is Month-to-Date through ${dataAsOfDate}. Counts reflect confirmed daytime Critical Inverter Fault episodes (15-min flap deduplicated; excludes external grid trips, manual stops, and pre-replacement baselines).`;
   wsTr.getRow(ftNoteRow).getCell(1).font = _eFont(8.2, { italic: true, color: EC.inkMuted });
   wsTr.getRow(ftNoteRow).getCell(1).alignment = { vertical: "middle", horizontal: "left" };
 

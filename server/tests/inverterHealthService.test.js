@@ -68,6 +68,7 @@ function createFixtureEnv() {
       inverter_ip TEXT NOT NULL,
       slave INTEGER NOT NULL,
       motparo INTEGER NOT NULL,
+      alarma INTEGER,
       event_at_ms INTEGER,
       read_at_ms INTEGER NOT NULL
     );
@@ -189,6 +190,7 @@ function createFixtureEnv() {
       inverter_ip TEXT NOT NULL,
       slave INTEGER NOT NULL,
       motparo INTEGER NOT NULL,
+      alarma INTEGER,
       event_at_ms INTEGER,
       read_at_ms INTEGER NOT NULL
     );
@@ -319,7 +321,7 @@ function createFixtureEnv() {
 
   function queryStopReasonsRangeArchiveAware(startTs, endTs, motiveCodes) {
     const ph = motiveCodes.map(() => "?").join(", ");
-    const sql = `SELECT inverter_ip, slave, motparo AS code, event_at_ms, read_at_ms FROM inverter_stop_reasons WHERE read_at_ms >= ? AND read_at_ms <= ? AND motparo IN (${ph})`;
+    const sql = `SELECT inverter_ip, slave, motparo AS code, alarma, event_at_ms, read_at_ms FROM inverter_stop_reasons WHERE read_at_ms >= ? AND read_at_ms <= ? AND motparo IN (${ph})`;
     const aRows = archDb.prepare(sql).all(startTs, endTs, ...motiveCodes);
     const hRows = db.prepare(sql).all(startTs, endTs, ...motiveCodes);
     return [...aRows, ...hRows].sort((a, b) => a.read_at_ms - b.read_at_ms);
@@ -536,7 +538,7 @@ async function run() {
       assert.strictEqual(uiWs.getCell(8, 9).value, "N1");
       assert.strictEqual(uiWs.getCell(8, 13).value, "IGBTs");
       assert.strictEqual(uiWs.getCell(8, 14).value, "AC (K1)");
-      assert.strictEqual(uiWs.getCell(8, 16).value, "Critical Faults");
+      assert.strictEqual(uiWs.getCell(8, 16).value, "Critical Faults\n(All-Time)");
       assert.strictEqual(uiWs.getCell(8, 17).value, "Downtime");
       assert.strictEqual(uiWs.getCell(8, 18).value, "Last PMS");
       assert.strictEqual(uiWs.getCell(8, 19).value, "CMS");
@@ -1310,18 +1312,56 @@ async function run() {
         const nowReal = Date.now();
         const manilaYest = new Date(nowReal + 8 * 3600_000 - 86_400_000).toISOString().slice(0, 10);
         const manilaToday = new Date(nowReal + 8 * 3600_000).toISOString().slice(0, 10);
+        // Fast-trip <5s 0x0080 yesterday (must stay in BOTH Raw & Confirmed so Raw >= Confirmed)
+        const yestNoonMs = Date.parse(`${manilaYest}T04:00:00Z`);
+        env4.db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
+          yestNoonMs, yestNoonMs + 1_500, 3, 1, 0x0080,
+        );
         env4.db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, ?, ?, ?)`).run(
           nowReal - 60_000, null, 2, 1, 0x0080,
         );
         env4.db.prepare(`INSERT OR REPLACE INTO daily_report (date, inverter, availability_pct, expected_nodes, energy_kwh) VALUES (?, ?, ?, ?, ?)`).run(
           manilaToday, 2, 50.0, 4, 100.0,
         );
+        // Non-K1 0x0240 under motparo=24 and after-sunset motparo=24 must be excluded from daytime K1 contactor stops
+        const afterSunsetMs = Date.parse(`${manilaYest}T09:42:00Z`); // 17:42 PHT
+        env4.db.prepare(`
+          INSERT INTO inverter_stop_reasons (inverter_ip, slave, motparo, alarma, event_at_ms, read_at_ms)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run("192.168.1.104", 1, 24, 0x0240, yestNoonMs, yestNoonMs);
+        env4.db.prepare(`
+          INSERT INTO inverter_stop_reasons (inverter_ip, slave, motparo, alarma, event_at_ms, read_at_ms)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run("192.168.1.104", 2, 24, 0x0100, afterSunsetMs, afterSunsetMs);
+
         const liveRes = svc.computeFleetInverterHealth(env4.ctx, { windowDays: "all", includeExportEvents: true });
         assert.strictEqual(liveRes.as_of_date, manilaYest, "Live assessment as_of_date must be last completed Manila day (yesterday)");
         const liveInv2 = liveRes.inverters.find((i) => i.inverter === 2);
         assert.strictEqual(liveInv2.critical_alarms.live_mask, 0, "Running today's alarm must NOT be included in last-full-day live assessment");
+        const liveInv4 = liveRes.inverters.find((i) => i.inverter === 4);
+        assert.ok(!liveInv4.top_findings.some((f) => /AC Contactor \(K1\) Trip/i.test(f.text)), "0x0240 & after-17:30 dusk stops must be excluded from K1 trips");
+        // Verify Raw >= Confirmed invariant for all inverters in alarms_daily
+        const alRaw = liveRes.export_events?.alarms_daily?.critical_by_inv || {};
+        const alTot = liveRes.export_events?.alarms_daily?.total_by_inv || {};
+        for (const invObj of liveRes.inverters) {
+          const n = invObj.inverter;
+          const conf = Number(invObj.critical_alarms?.total_episodes || 0);
+          assert.ok((alRaw[n] || 0) >= conf, `INV ${n}: Critical Faults Raw (${alRaw[n]}) must be >= Confirmed (${conf})`);
+          assert.ok((alTot[n] || 0) >= (alRaw[n] || 0), `INV ${n}: Total Alarms (${alTot[n]}) must be >= Raw (${alRaw[n]})`);
+        }
         const hsDates = liveRes.export_events?.daily_matrix?.dates || [];
         assert.ok(hsDates.length > 0 && hsDates.every((d) => d <= manilaYest), `Health Trend Matrix dates must not include running today (${manilaToday}); max=${hsDates[hsDates.length - 1]}`);
+
+        // Export XLSX and confirm Sheet 1 Header & Sheet 6 footnote use as_of_date (yesterday)
+        const liveBuf = await xlsx.buildFleetInverterHealthXlsx(liveRes, { plantName: "ADSI TEST" });
+        const wbLive = new ExcelJS.Workbook();
+        await wbLive.xlsx.load(liveBuf);
+        const execS = wbLive.getWorksheet("Executive Summary");
+        assert.strictEqual(execS.getCell(30, 8).value, "Critical Faults\n(All-Time)");
+        assert.ok(String(execS.getCell(7, 15).value || "").includes("All-Time Confirmed"));
+        const trS = wbLive.getWorksheet("Critical Alarms Trend");
+        const footCell = trS.getCell(trS.lastRow.number, 1).value;
+        assert.ok(String(footCell || "").includes(`through ${manilaYest}.`), `Sheet 6 footnote must end at ${manilaYest}, got: ${footCell}`);
       } finally {
         env4.cleanup();
       }

@@ -6510,6 +6510,11 @@ function queryStopReasonsRangeArchiveAware(startTs, endTs, motiveCodes = null) {
     : null;
   const whereCode = codes ? `AND motparo IN (${codes.map(() => "?").join(", ")})` : "";
   const sql = `
+    SELECT inverter_ip, slave, motparo, read_at_ms, event_at_ms, fingerprint, alarma
+      FROM inverter_stop_reasons
+     WHERE read_at_ms BETWEEN ? AND ? ${whereCode}
+  `;
+  const sqlLegacy = `
     SELECT inverter_ip, slave, motparo, read_at_ms, event_at_ms, fingerprint
       FROM inverter_stop_reasons
      WHERE read_at_ms BETWEEN ? AND ? ${whereCode}
@@ -6526,14 +6531,21 @@ function queryStopReasonsRangeArchiveAware(startTs, endTs, motiveCodes = null) {
       merged.push(r);
     }
   };
+  const runOnDb = (targetDb) => {
+    try {
+      collect(targetDb.prepare(sql).all(...params));
+    } catch (_) {
+      try { collect(targetDb.prepare(sqlLegacy).all(...params)); } catch (_2) {}
+    }
+  };
 
-  try { collect(db.prepare(sql).all(...params)); } catch (_) {}
+  runOnDb(db);
 
   const monthKeys = s <= 0 ? listArchiveMonthKeys() : iterateMonthKeys(s, e);
   for (const monthKey of monthKeys) {
     const entry = getArchiveEntry(monthKey, false);
     if (!entry || !entry.db) continue;
-    try { collect(entry.db.prepare(sql).all(...params)); } catch (_) {}
+    runOnDb(entry.db);
   }
   return merged;
 }

@@ -1322,13 +1322,20 @@ function computeInverterHealth(inputs = {}) {
         : recFatal.band === "stabilizing" ? 26 : 16;
       igbtRisk = Math.max(igbtRisk, fatalFloor);
       if (recFatal.band === "active") hardVetoFloor = Math.max(hardVetoFloor, 78);
-      findings.push(_finding(
-        _decaySeverity("urgent", recFatal.band), "igbt", slave,
-        _formatRecencyText(`N${slave} Fatal Error (${bit16Fatal > 0 ? "0x7FFF " : ""}×${totalFatal})`, recFatal),
-        "Inspect Power Block phase branches, AC Contactor (K1n), cooling fans, and radiator thermal switches/NTC — Fatal Error (7FFFH) locks out until reset.",
-        "Power Block / AC Contactor (K1) / Cooling Fan",
-        { recency_band: recFatal.band, days_since: recFatal.ageDays },
-      ));
+      const dispCnt = bit16Fatal > 0 ? bit16Fatal : fatalStops;
+      const dispRec = bit16Fatal > 0 ? computeFaultRecencyFactor(alarms.by_bit[FATAL_ERROR_SYNTHETIC_BIT]?.last_ts, now) : recFatal;
+      if (bit16Fatal > 0 || dispRec.band !== "historical" || dispCnt >= 2) {
+        findings.push(_finding(
+          _decaySeverity("urgent", dispRec.band), "igbt", slave,
+          _formatRecencyText(
+            bit16Fatal > 0 ? `N${slave} Fatal Error (0x7FFF ×${dispCnt})` : `N${slave} Fatal Error Stop-Log (×${dispCnt})`,
+            dispRec,
+          ),
+          "Inspect Power Block phase branches, AC Contactor (K1n), cooling fans, and radiator thermal switches/NTC — Fatal Error (7FFFH) locks out until reset.",
+          "Power Block / AC Contactor (K1) / Cooling Fan",
+          { recency_band: dispRec.band, days_since: dispRec.ageDays },
+        ));
+      }
     }
     if (bit7 > 0 || Number(stops.iac_inst || 0) > 0) {
       const cnt = Math.max(bit7, Number(stops.iac_inst || 0));
@@ -1337,13 +1344,20 @@ function computeInverterHealth(inputs = {}) {
         : recIacInst.band === "stabilizing" ? (cnt >= 2 ? 22 : 14)
         : (cnt >= 2 ? 12 : 7);
       igbtRisk = Math.max(igbtRisk, iacFloor);
-      findings.push(_finding(
-        _decaySeverity(cnt >= 2 ? "degraded" : "watch", recIacInst.band), "igbt", slave,
-        _formatRecencyText(`N${slave} Instantaneous Overcurrent (0x0080 ×${cnt})`, recIacInst),
-        "Isolate AC, inspect AC output cabling and Power Block current-sensor connectors, or replace Power Block if recurring.",
-        "Power Block",
-        { recency_band: recIacInst.band, days_since: recIacInst.ageDays },
-      ));
+      const dispCnt = bit7 > 0 ? bit7 : Number(stops.iac_inst || 0);
+      const dispRec = bit7 > 0 ? computeFaultRecencyFactor(alarms.by_bit[7]?.last_ts, now) : recIacInst;
+      if (bit7 > 0 || dispRec.band !== "historical" || dispCnt >= 2) {
+        findings.push(_finding(
+          _decaySeverity(dispCnt >= 2 ? "degraded" : "watch", dispRec.band), "igbt", slave,
+          _formatRecencyText(
+            bit7 > 0 ? `N${slave} Instantaneous Overcurrent (0x0080 ×${dispCnt})` : `N${slave} Instantaneous Overcurrent Stop-Log (×${dispCnt})`,
+            dispRec,
+          ),
+          "Isolate AC, inspect AC output cabling and Power Block current-sensor connectors, or replace Power Block if recurring.",
+          "Power Block",
+          { recency_band: dispRec.band, days_since: dispRec.ageDays },
+        ));
+      }
     }
     if (branchFaults > 0) {
       if (bit11 > 0) {
@@ -1353,23 +1367,36 @@ function computeInverterHealth(inputs = {}) {
           : (branchFaults >= 2 ? 12 : 7);
         igbtRisk = Math.max(igbtRisk, brFloor);
       }
-      findings.push(_finding(
-        _decaySeverity(branchFaults >= 3 ? "urgent" : branchFaults >= 2 ? "degraded" : "watch", recFrama.band), "igbt", slave,
-        _formatRecencyText(`N${slave} Power Block Branch Fault (${bit11 > 0 ? "0x0800 " : ""}×${branchFaults})`, recFrama),
-        "Inspect the Power Block phase branches (1–3) and gate-drive connections; replace the Power Block if recurring.",
-        "Power Block",
-        { recency_band: recFrama.band, days_since: recFrama.ageDays },
-      ));
+      const dispCnt = bit11 > 0 ? bit11 : branchFaults;
+      const dispRec = bit11 > 0 ? computeFaultRecencyFactor(alarms.by_bit[11]?.last_ts, now) : recFrama;
+      if (bit11 > 0 || dispRec.band !== "historical" || dispCnt >= 2) {
+        findings.push(_finding(
+          _decaySeverity(dispCnt >= 3 ? "urgent" : dispCnt >= 2 ? "degraded" : "watch", dispRec.band), "igbt", slave,
+          _formatRecencyText(
+            bit11 > 0 ? `N${slave} Power Block Branch Fault (0x0800 ×${dispCnt})` : `N${slave} Power Block Branch Stop-Log (×${dispCnt})`,
+            dispRec,
+          ),
+          "Inspect the Power Block phase branches (1–3) and gate-drive connections; replace the Power Block if recurring.",
+          "Power Block",
+          { recency_band: dispRec.band, days_since: dispRec.ageDays },
+        ));
+      }
     }
     if (bit4 > 0 || Number(stops.iac_rms || 0) > 0) {
-      const rmsCnt = Math.max(bit4, Number(stops.iac_rms || 0));
-      findings.push(_finding(
-        _decaySeverity(rmsCnt >= 3 ? "degraded" : "watch", recIacRms.band), "igbt", slave,
-        _formatRecencyText(`N${slave} RMS Overcurrent (0x0010 ×${rmsCnt})`, recIacRms),
-        "Inspect AC output cabling and current sensors, calibrate inverter currents, or replace Power Block if recurring.",
-        "Power Block / Current Sensor",
-        { recency_band: recIacRms.band, days_since: recIacRms.ageDays },
-      ));
+      const dispCnt = bit4 > 0 ? bit4 : Number(stops.iac_rms || 0);
+      const dispRec = bit4 > 0 ? computeFaultRecencyFactor(alarms.by_bit[4]?.last_ts, now) : recIacRms;
+      if (bit4 > 0 || dispRec.band !== "historical" || dispCnt >= 2) {
+        findings.push(_finding(
+          _decaySeverity(dispCnt >= 3 ? "degraded" : "watch", dispRec.band), "igbt", slave,
+          _formatRecencyText(
+            bit4 > 0 ? `N${slave} RMS Overcurrent (0x0010 ×${dispCnt})` : `N${slave} RMS Overcurrent Stop-Log (×${dispCnt})`,
+            dispRec,
+          ),
+          "Inspect AC output cabling and current sensors, calibrate inverter currents, or replace Power Block if recurring.",
+          "Power Block / Current Sensor",
+          { recency_band: dispRec.band, days_since: dispRec.ageDays },
+        ));
+      }
     }
     if (bit2 > 0) {
       findings.push(_finding(
@@ -1578,14 +1605,20 @@ function computeInverterHealth(inputs = {}) {
       ));
     }
     if (bit5 > 0 || thermalStops > 0) {
-      const otCnt = Math.max(bit5, thermalStops);
-      findings.push(_finding(
-        _decaySeverity(otCnt >= 5 ? "degraded" : "watch", recThermal.band), "cooling", slave,
-        _formatRecencyText(`N${slave} Overtemperature >80 °C (0x0020 ×${otCnt})`, recThermal),
-        "Check cooling fans, clean air inlets/filters and heatsinks, and verify the radiator thermal switches and NTC temperature sensor.",
-        "Cooling Fan / Air Filter",
-        { recency_band: recThermal.band, days_since: recThermal.ageDays },
-      ));
+      const dispCnt = bit5 > 0 ? bit5 : thermalStops;
+      const dispRec = bit5 > 0 ? computeFaultRecencyFactor(alarms.by_bit[5]?.last_ts, now) : recThermal;
+      if (bit5 > 0 || dispRec.band !== "historical" || dispCnt >= 2) {
+        findings.push(_finding(
+          _decaySeverity(dispCnt >= 5 ? "degraded" : "watch", dispRec.band), "cooling", slave,
+          _formatRecencyText(
+            bit5 > 0 ? `N${slave} Overtemperature >80 °C (0x0020 ×${dispCnt})` : `N${slave} Overtemperature Stop-Log (×${dispCnt})`,
+            dispRec,
+          ),
+          "Check cooling fans, clean air inlets/filters and heatsinks, and verify the radiator thermal switches and NTC temperature sensor.",
+          "Cooling Fan / Air Filter",
+          { recency_band: dispRec.band, days_since: dispRec.ageDays },
+        ));
+      }
     }
     if (peer.open_ntc_fault) {
       coolRisk = Math.max(coolRisk, 35);
@@ -1880,13 +1913,20 @@ function computeInverterHealth(inputs = {}) {
     else trendDir = "stable";
   }
 
-  // Sort findings by 15-day recency/structural priority first, then severity urgency
+  // Sort findings by 15-day recency/structural priority first, then recency band & newest event, then severity
   const sevRank = { urgent: 3, degraded: 2, watch: 1, info: 0 };
+  const bandRank = { active: 4, monitoring: 3, stabilizing: 2, historical: 1 };
   const isLiveOrActiveFinding = (f) => Boolean(f && f.severity !== "info" && (!f.recency_band || f.recency_band === "active"));
   findings.sort((a, b) => {
     const aa = isLiveOrActiveFinding(a) ? 1 : 0;
     const ba = isLiveOrActiveFinding(b) ? 1 : 0;
     if (ba !== aa) return ba - aa;
+    const aBand = bandRank[a.recency_band] || (isLiveOrActiveFinding(a) ? 4 : 0);
+    const bBand = bandRank[b.recency_band] || (isLiveOrActiveFinding(b) ? 4 : 0);
+    if (bBand !== aBand) return bBand - aBand;
+    if (a.days_since != null && b.days_since != null && aBand === bBand && aBand <= 3 && a.days_since !== b.days_since) {
+      return a.days_since - b.days_since;
+    }
     return (sevRank[b.severity] || 0) - (sevRank[a.severity] || 0);
   });
 
@@ -1933,11 +1973,11 @@ function computeInverterHealth(inputs = {}) {
           if (d == null) return acc;
           return acc == null || d < acc ? d : acc;
         }, null);
-        const dayHint = minMonDays != null ? ` (last event ${minMonDays}d ago)` : "";
+        const dayHint = minMonDays != null ? ` (all-time faults above; last event ${minMonDays}d ago)` : "";
         recommendedActions.push({
           severity: "watch",
           pillar: monitoringFindings[0].pillar || "igbt",
-          action: `No critical faults in the last 15 days${dayHint} — continue monitoring and verify affected nodes during next scheduled PMS.`,
+          action: `0 faults in last 15 days${dayHint} — continue monitoring and verify affected nodes during next scheduled PMS.`,
         });
       }
     }

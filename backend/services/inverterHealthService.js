@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "4k"; // v4k: Updated 4-pillar weights (30% Capacity, 28% IGBTs, 22% AC Contactors, 20% Cooling) + executive report alignment
+const HEALTH_MODEL_VERSION = "4l"; // v4l: Filtered K1/solar-window stops, aligned alarms_daily Raw>=Confirmed invariant, and All-History snapshot parity
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000;      // inverter_5min_param updates every 5 min
 const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;          // 2-min TTL for short rolling fleet windows
 const FLEET_ALL_CACHE_TTL_MS = 10 * 60 * 1000;     // 10-min TTL for All-History archive assessments
@@ -402,7 +402,7 @@ function _loadCriticalStopEventsBulk(ctx, cutoffMs, nowMs, cacheOpts = {}) {
       }
     } else {
       vdrRows = _safeAll(db, `
-        SELECT inverter_ip, slave, motparo AS code, read_at_ms, event_at_ms
+        SELECT inverter_ip, slave, motparo AS code, read_at_ms, event_at_ms, alarma
           FROM inverter_stop_reasons
          WHERE read_at_ms >= ? AND read_at_ms <= ? AND motparo IN (${ph})
       `, [cutoffMs, nowMs, ...codes]);
@@ -439,15 +439,25 @@ function _loadCriticalStopEventsBulk(ctx, cutoffMs, nowMs, cacheOpts = {}) {
     };
 
     for (const r of stdRows) {
-      pushRow(r.inverter_ip, r.slave, r.code, r.read_at_ms, r.timestamp_iso, "std");
+      const ts = Number(r.read_at_ms || 0);
+      if (ts <= 0 || ts < cutoffMs || ts > nowMs) continue;
+      if (!inverterHealth.overlapsSolarWindow(ts, ts)) continue;
+      pushRow(r.inverter_ip, r.slave, r.code, ts, r.timestamp_iso, "std");
     }
     for (const r of vdrRows) {
       const code = r.motparo != null ? r.motparo : r.code;
       const evMs = Number(r.event_at_ms);
-      const iso = (Number.isFinite(evMs) && evMs > 0)
-        ? new Date(evMs).toISOString()
-        : new Date(Number(r.read_at_ms)).toISOString();
-      pushRow(r.inverter_ip, r.slave, code, r.read_at_ms, iso, "vendor");
+      const evTs = (Number.isFinite(evMs) && evMs > 0) ? evMs : Number(r.read_at_ms || 0);
+      if (evTs <= 0 || evTs < cutoffMs || evTs > nowMs) continue;
+      // Only daytime solar-window stops represent active generation/contactor events (excludes 00:10 sweeps & after-17:30 dusk disconnects)
+      if (!inverterHealth.overlapsSolarWindow(evTs, evTs)) continue;
+      // Exclude non-K1 0x0240 (DC Protection + ADC Sync) rows misfiled under motparo=24 when K1 bit (0x0100) is absent
+      if (Number(code) === 24 && r.alarma != null) {
+        const al = Number(r.alarma) & 0xFFFF;
+        if ((al & 0x0240) === 0x0240 && (al & 0x0100) === 0) continue;
+      }
+      const iso = new Date(evTs).toISOString();
+      pushRow(r.inverter_ip, r.slave, code, evTs, iso, "vendor");
     }
 
     for (const list of byNode.values()) {
@@ -1681,12 +1691,13 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       const low16 = rawVal & 0xFFFF;
       const isFatal = low16 === inverterHealth.FATAL_ERROR_ALARM_VALUE; // 7FFFH Fatal Error (Manual §19.2 & §19.4.12)
       if (!isFatal && _pop16(low16) > 8) continue; // skip comm reset glitches (e.g. 0xFFFF)
+      const isAlwaysKeep = isFatal || (low16 & inverterHealth.FIELD_INSPECTION_ALWAYS_MASK) !== 0;
       const ts = Number(r.ts || 0);
       if (ts < cutoffMs || ts <= 0) continue;
       const isLive = r.cleared_ts == null;
       const endMs = isLive ? now : Number(r.cleared_ts);
       const durSec = isLive ? Infinity : Math.max(0, (endMs - ts) / 1000);
-      if (!isLive && durSec < 5) continue; // >= 5 seconds duration rule
+      if (!isLive && durSec < 5 && !isAlwaysKeep) continue; // retain fast-trip 0080H/0800H/0020H/7FFFH so Raw >= Confirmed
       // Solar-window alarms only (06:00-17:30 PHT).
       // Per Manual AAV2013IQE01_ §19.1.3 & §19.2, alarm codes are hexadecimal sums of active bits:
       // subtract 1000H (Manual Shutdown) from composite codes (e.g. 1200H -> 0200H, 1003H -> 0003H, 1400H -> 0400H)
@@ -1703,7 +1714,10 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       alarmDateSet.add(dStr);
 
       // Separate alarms that degrade inverter hardware itself (red bold) from generation-loss-only alarms (gray)
-      const hwVerdict = inverterHealth.filterHardwareAlarmRow(r, { plantWideBuckets, minDowntimeSec: 5 });
+      const hwVerdict = inverterHealth.filterHardwareAlarmRow(r, {
+        plantWideBuckets,
+        minDowntimeSec: isAlwaysKeep ? 0 : 5,
+      });
       const degrading = Boolean(hwVerdict.accepted);
 
       const unit = Number(r.unit || 0);
@@ -2295,12 +2309,15 @@ function _prepareBackfillPlan(ctx, opts = {}) {
   const inventory = _resolveFleetInventory(ipConfig, Number(ctx.totalInverters) || 27);
   const ratedKw = Number(ctx.ratedKwPerNode) > 0 ? Number(ctx.ratedKwPerNode) : 249.41;
 
-  // Bulk load archive-aware alarms & stops only when at least one date actually needs computing
-  const fullStartMs = _manilaEndOfDayMs(datesToCompute[0]) - 90 * 86_400_000;
+  // Bulk load all-history archive-aware alarms & stops so snapshots match computeFleetInverterHealth(windowDays="all")
+  const historyCoverage = getHistoryCoverageSummary(ctx);
+  const earliestMs = historyCoverage.earliest_date
+    ? Date.parse(`${historyCoverage.earliest_date}T00:00:00Z`)
+    : _manilaEndOfDayMs(allDates[0]) - 86_400_000;
   const fullEndMs = _manilaEndOfDayMs(datesToCompute[datesToCompute.length - 1]);
-  const allAlarms = _loadAlarmsArchiveAware(ctx, Math.max(0, fullStartMs), fullEndMs);
+  const allAlarms = _loadAlarmsArchiveAware(ctx, 0, fullEndMs);
   const plantWideBuckets = inverterHealth.buildPlantWideEventBuckets(allAlarms);
-  const { byNode: allStopsByNode } = _loadCriticalStopEventsBulk(ctx, Math.max(0, fullStartMs), fullEndMs);
+  const { byNode: allStopsByNode } = _loadCriticalStopEventsBulk(ctx, 0, fullEndMs);
   const allReports = _safeAll(db, `
     SELECT date, inverter, availability_pct FROM daily_report WHERE date >= ? AND date <= ? AND expected_nodes > 0
   `, [_manilaDateDaysAgo(_manilaEndOfDayMs(datesToCompute[0]), 14), datesToCompute[datesToCompute.length - 1]]);
@@ -2366,7 +2383,7 @@ function _prepareBackfillPlan(ctx, opts = {}) {
   };
 
   return {
-    db, recent30Date, datesToCompute, inventory, ratedKw,
+    db, recent30Date, datesToCompute, inventory, ratedKw, earliestMs,
     plantWideBuckets, alarmsByInvUnit, allStopsByNode, reportsByInvDate,
     getBackfillResetCutoff, dayParamCache, _getParamsForDate,
   };
@@ -2374,12 +2391,15 @@ function _prepareBackfillPlan(ctx, opts = {}) {
 
 function _computeBackfillRowsForDate(plan, dateStr) {
   const {
-    recent30Date, inventory, ratedKw, plantWideBuckets,
+    recent30Date, inventory, ratedKw, earliestMs, plantWideBuckets,
     alarmsByInvUnit, allStopsByNode, reportsByInvDate,
     getBackfillResetCutoff, dayParamCache, _getParamsForDate,
   } = plan;
   const dayEndMs = _manilaEndOfDayMs(dateStr);
-  const winStartMs = dayEndMs - 90 * 86_400_000;
+  const winStartMs = 0;
+  const effectiveWindowDays = Number.isFinite(earliestMs) && dayEndMs > earliestMs
+    ? Math.max(90, Math.min(3650, Math.round((dayEndMs - earliestMs) / 86_400_000)))
+    : 180;
   const peerStartStr = _manilaDateDaysAgo(dayEndMs, 7);
 
   let peerMap;
@@ -2473,6 +2493,7 @@ function _computeBackfillRowsForDate(plan, dateStr) {
       },
       plant_generating_now: false,
       rated_kw_per_node: ratedKw,
+      effective_window_days: effectiveWindowDays,
       now: dayEndMs,
     });
 
@@ -2926,7 +2947,7 @@ function captureInverterHealthSnapshots(ctx, nowMs) {
   const hasExplicitNow = nowMs != null && Number.isFinite(Number(nowMs));
   const lastFullDayStr = _manilaDateDaysAgo(Date.now(), 1);
   const tsNow = hasExplicitNow ? Number(nowMs) : _manilaEndOfDayMs(lastFullDayStr);
-  const fleetOpts = { windowDays: DEFAULT_WINDOW_DAYS };
+  const fleetOpts = { windowDays: "all" };
   if (hasExplicitNow) fleetOpts.now = tsNow;
   const fleet = computeFleetInverterHealth(ctx, fleetOpts);
   const stmt = db.prepare(`

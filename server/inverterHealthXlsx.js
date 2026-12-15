@@ -863,69 +863,221 @@ function _deriveFactualSpares(inv) {
   return parts.length > 0 ? parts.slice(0, 3).join(", ") : "—";
 }
 
+function _eFmtNodeList(nodes) {
+  const nums = [...new Set((Array.isArray(nodes) ? nodes : []).map(Number).filter((n) => Number.isFinite(n) && n > 0))].sort((a, b) => a - b);
+  if (nums.length === 0) return "";
+  if (nums.length === 1) return `Node ${nums[0]}`;
+  if (nums.length === 2) return `Nodes ${nums[0]} and ${nums[1]}`;
+  let contiguous = true;
+  for (let i = 1; i < nums.length; i++) {
+    if (nums[i] !== nums[i - 1] + 1) { contiguous = false; break; }
+  }
+  if (contiguous && nums.length >= 3) return `Nodes ${nums[0]}–${nums[nums.length - 1]}`;
+  return `Nodes ${nums.slice(0, -1).join(", ")}, and ${nums[nums.length - 1]}`;
+}
+
+function _eSentence(text) {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  return /[.!?]$/.test(s) ? s : `${s}.`;
+}
+
+function _ePluralDays(days) {
+  const d = Number(days);
+  if (!Number.isFinite(d) || d <= 0) return "today";
+  return `${d} ${d === 1 ? "day" : "days"}`;
+}
+
+function _eFaultPhrase(label, count) {
+  const lbl = String(label || "").replace(/\s*\(0x[0-9A-Fa-f]+\)/g, "").trim();
+  const n = Number(count) || 1;
+  const s = n === 1 ? "" : "s";
+  if (/^Overtemperature/i.test(lbl)) return `${n} Overtemperature (>80 °C) trip${s}`;
+  if (/^AC Contactor \(K1\) Trip$/i.test(lbl)) return `${n} AC Contactor (K1) trip${s}`;
+  if (/^AC Contactor \(K1\) Chatter$/i.test(lbl)) return `${n} AC Contactor (K1) chatter event${s}`;
+  if (/^Surge Varistor Failure$/i.test(lbl)) return `${n} Surge Varistor failure${s}`;
+  if (/(Fault|Error)$/i.test(lbl)) return `${n} ${lbl}${s}`;
+  return `${n} ${lbl} fault${s}`;
+}
+
+function _eFormatExecutiveFinding(f, inv) {
+  const raw = String(f?.text || "").trim();
+  if (!raw) return "";
+
+  let m = /^Out of service since (\d{4}-\d{2}-\d{2})/i.exec(raw);
+  if (m) {
+    return `Out of service since ${m[1]} following a fire incident; unit awaits full replacement.`;
+  }
+  m = /^(\d+)\/(\d+)\s+active nodes\s+\((\d+)\s+Power Block[s]?\s+missing\s*[·-]\s*-?([\d,]+)\s*kW/i.exec(raw);
+  if (m) {
+    const [, cfg, tot, miss, kw] = m;
+    return `Operating on ${cfg} of ${tot} Power Nodes (${miss} Power Block${Number(miss) === 1 ? "" : "s"} missing, reducing capacity by ${kw} kW).`;
+  }
+  m = /^All (\d+) configured node[s]? offline during daytime generation/i.exec(raw);
+  if (m) return `All ${m[1]} configured Power Nodes are offline during daytime generation.`;
+  m = /^N(\d+)\s+High AC Contactor \(K1\) Cycling\s+\(([\d.]+)\s*cycles\/day\)/i.exec(raw);
+  if (m) return `Node ${m[1]} shows elevated AC Contactor (K1) switching at ${m[2]} cycles per day.`;
+  m = /^N(\d+)\s+Phase-Current Imbalance\s+([\d.]+)%/i.exec(raw);
+  if (m) return `Node ${m[1]} shows ${m[2]}% three-phase current imbalance over the past 7 days.`;
+  m = /^N(\d+)\s+Phase-Voltage Imbalance\s+([\d.]+)%/i.exec(raw);
+  if (m) return `Node ${m[1]} shows ${m[2]}% three-phase voltage imbalance under load.`;
+  m = /^N(\d+)\s+Thermal Power Derating\s+\((\d+)\s*min/i.exec(raw);
+  if (m) return `Node ${m[1]} experienced ${m[2]} minutes of thermal power derating over the past 14 days.`;
+  m = /^N(\d+)\s+running\s+\+?([\d.]+)\s*°C hotter than peers/i.exec(raw);
+  if (m) return `Node ${m[1]} is running ${m[2]} °C hotter than peer nodes under load.`;
+  m = /^N(\d+)\s+Heatsink Temperature Sensor Fault/i.exec(raw);
+  if (m) return `Node ${m[1]} has a heatsink temperature sensor fault.`;
+  m = /^Cabinet-wide thermal elevation\s+\((\d+)\s+nodes elevated/i.exec(raw);
+  if (m) return `Cabinet-wide thermal elevation detected across ${m[1]} nodes.`;
+  m = /^LIVE CRITICAL ALARM:\s*(.+)$/i.exec(raw);
+  if (m) return _eSentence(`Active critical hardware alarm requires immediate inspection: ${m[1].replace(/\s*\(0x[0-9A-Fa-f]+\)/g, "")}`);
+
+  // Discrete fault / stop-log findings with node & recency
+  m = /^(?:(?:Resolved|Stabilizing):\s*)?N(\d+)\s+(.+?)\s+\((?:0x[0-9A-Fa-f]+\s*)?×(\d+)\)(?:\s*\((.+)\))?$/i.exec(raw);
+  if (m) {
+    const nodeNum = m[1];
+    const cleanLbl = m[2].replace(/\s+Stop-Log$/i, "").trim();
+    const cnt = Number(m[3]) || 1;
+    const phrase = _eFaultPhrase(cleanLbl, cnt);
+    const days = f?.days_since != null && Number.isFinite(Number(f.days_since)) ? Number(f.days_since) : null;
+    const band = f?.recency_band || "";
+    if (band === "active") {
+      return days === 0
+        ? `Node ${nodeNum} recorded ${phrase} earlier today.`
+        : `Node ${nodeNum} recorded ${phrase} (latest ${_ePluralDays(days)} ago).`;
+    }
+    if (band === "monitoring" && days != null) {
+      return `Node ${nodeNum} recorded ${phrase}, with no recurrence for ${_ePluralDays(days)}.`;
+    }
+    if (days != null) {
+      return `Node ${nodeNum} had ${cnt} prior ${phrase.replace(/^\d+\s+/, "")}, remaining fault-free for ${_ePluralDays(days)}.`;
+    }
+    return `Node ${nodeNum} recorded ${phrase}.`;
+  }
+
+  if (/^Healthy\b/i.test(raw)) return "Operating normally with no critical inverter faults recorded.";
+  if (inv?.future_proofing?.is_out_of_service && inv.future_proofing.out_of_service_since) {
+    return `Out of service since ${inv.future_proofing.out_of_service_since} following a fire incident; unit awaits full replacement.`;
+  }
+  return _eSentence(raw.replace(/\s*·\s*/g, ", "));
+}
+
+function _eFormatFaultSummarySentence(totalEp, alBreakdown, isHealthyOnly) {
+  const top = alBreakdown[0];
+  const nodesStr = top ? _eFmtNodeList(top.nodes) : "";
+  const cleanLabel = top ? String(top.label || "").replace(/\s*\(0x[0-9A-Fa-f]+\)/g, "").trim() : "";
+  const topDesc = nodesStr ? `${cleanLabel} on ${nodesStr}` : cleanLabel;
+  const minDays = alBreakdown.reduce((acc, b) => {
+    const d = b?.days_since != null && Number.isFinite(Number(b.days_since)) ? Number(b.days_since) : null;
+    if (d == null) return acc;
+    return acc == null || d < acc ? d : acc;
+  }, null);
+  const anyLive = alBreakdown.some((b) => b?.live_active);
+  const s = totalEp === 1 ? "" : "s";
+  const prefix = alBreakdown.length > 1 ? "mainly " : "";
+
+  if (anyLive) {
+    return _eSentence(`Active critical fault right now (${totalEp} recorded in total), led by ${topDesc}`);
+  }
+  if (minDays != null && minDays <= 15) {
+    const latestStr = minDays === 0 ? "today" : `${_ePluralDays(minDays)} ago`;
+    return _eSentence(`${totalEp} critical fault${s} recorded (latest ${latestStr}), ${prefix}${topDesc}`);
+  }
+  if (isHealthyOnly) {
+    const quietClause = minDays != null ? ` (fault-free for ${_ePluralDays(minDays)})` : "";
+    return _eSentence(`Operating normally with ${totalEp} historical critical fault${s}${quietClause}, ${prefix}${topDesc}`);
+  }
+  const latestClause = minDays != null ? ` (none in the last 15 days; latest ${_ePluralDays(minDays)} ago)` : "";
+  return _eSentence(`${totalEp} historical critical fault${s}${latestClause}, ${prefix}${topDesc}`);
+}
+
+function _eFormatExecutiveAction(rawAction, totalEp) {
+  const act = String(rawAction || "").replace(/\s+/g, " ").trim();
+  if (!act) return "Continue routine quarterly PMS.";
+  if (/^Replace inverter unit/i.test(act)) {
+    return "Replace the fire-damaged inverter unit; keep de-energized until replaced.";
+  }
+  let m = /^Install (\d+) replacement Power Block/i.exec(act);
+  if (m) {
+    const n = Number(m[1]);
+    return n >= 2
+      ? `Install ${n} replacement Power Blocks to restore full 4-node capacity.`
+      : "Install 1 replacement Power Block to restore full 4-node capacity and redundancy.";
+  }
+  if (/^Check cause of frequent start\/stop cycling/i.test(act)) {
+    return "Investigate frequent K1 contactor cycling (grid voltage swings, curtailment, or contactor coil).";
+  }
+  m = /^0 faults in last 15 days(?:\s*\([^)]*?last event (\d+)d ago\))?/i.exec(act);
+  if (m) {
+    const ctxParts = [];
+    if (totalEp > 0) ctxParts.push(`${totalEp} historical`);
+    if (m[1]) ctxParts.push(`latest event ${_ePluralDays(Number(m[1]))} ago`);
+    const ctx = ctxParts.length ? ` (${ctxParts.join("; ")})` : "";
+    return `No critical faults occurred in the last 15 days${ctx}; continue monitoring and inspect affected nodes during the next PMS.`;
+  }
+  return _eSentence(act);
+}
+
 function _eBuildIssueAndAction(inv) {
   const isDecomm = inv.tier === "decommissioned";
   const isOff = isDecomm || inv.tier === "offline" || (inv.future_proofing?.configured_stages ?? 0) === 0;
-  const primaryBase = String(inv.top_findings?.[0]?.text || "Healthy — no active critical inverter faults");
   const primarySev = inv.top_findings?.[0]?.severity || "ok";
-  const issueLines = [primaryBase];
+  const alBreakdown = Array.isArray(inv.critical_alarms?.breakdown) ? inv.critical_alarms.breakdown : [];
+  const totalEp = Number(inv.critical_alarms?.total_episodes || 0);
 
-  if (!isOff && !isDecomm) {
-    for (const f of (inv.top_findings || []).slice(1, 3)) {
-      if (
-        f &&
-        f.text &&
-        f.severity !== "info" &&
-        f.recency_band !== "stabilizing" &&
-        f.recency_band !== "historical" &&
-        f.text !== primaryBase
-      ) {
-        issueLines.push(String(f.text));
+  const issueLines = [];
+  if (isOff || isDecomm) {
+    const firstText = _eFormatExecutiveFinding(inv.top_findings?.[0], inv)
+      || "Operating normally with no critical inverter faults recorded.";
+    issueLines.push(firstText);
+  } else {
+    const activeFindings = (inv.top_findings || []).filter(
+      (f) => f && f.text && f.severity !== "info" && f.recency_band !== "stabilizing" && f.recency_band !== "historical",
+    );
+    const hasMissingNodes = (inv.future_proofing?.missing_bays ?? (4 - (inv.future_proofing?.configured_stages ?? 4))) > 0;
+    const hasNonHistoricalContent = activeFindings.length > 0 || hasMissingNodes;
+
+    if (!hasNonHistoricalContent) {
+      issueLines.push(
+        totalEp > 0 && alBreakdown.length > 0
+          ? _eFormatFaultSummarySentence(totalEp, alBreakdown, true)
+          : "Operating normally with no critical inverter faults recorded.",
+      );
+    } else {
+      for (const f of activeFindings.slice(0, 2)) {
+        const line = _eFormatExecutiveFinding(f, inv);
+        if (line && !issueLines.includes(line)) issueLines.push(line);
       }
-    }
-    const alBreakdown = Array.isArray(inv.critical_alarms?.breakdown) ? inv.critical_alarms.breakdown : [];
-    const totalEp = Number(inv.critical_alarms?.total_episodes || 0);
-    if (totalEp > 0 && alBreakdown.length > 0) {
-      const topAl = alBreakdown.slice(0, 3).map((b) => {
-        const nd = Array.isArray(b.nodes) && b.nodes.length ? ` (${b.nodes.map((x) => `N${x}`).join(",")})` : "";
-        return `${b.label} ×${b.episodes}${nd}`;
-      });
-      if (alBreakdown.length > 3) topAl.push(`+${alBreakdown.length - 3} more`);
-      const minDays = alBreakdown.reduce((acc, b) => {
-        const d = b.days_since != null && Number.isFinite(Number(b.days_since)) ? Number(b.days_since) : null;
-        if (d == null) return acc;
-        return acc == null || d < acc ? d : acc;
-      }, null);
-      const anyLive = alBreakdown.some((b) => b.live_active);
-      if (anyLive) {
-        issueLines.push(`Critical Faults (${totalEp}): ${topAl.join("; ")} — LIVE`);
-      } else if (minDays != null && minDays <= 15) {
-        issueLines.push(`Critical Faults (${totalEp}): ${topAl.join("; ")} — active ${minDays}d ago`);
-      } else if (minDays != null) {
-        issueLines.push(`All-Time Faults (${totalEp}, 0 in last 15d · last ${minDays}d ago): ${topAl.join("; ")}`);
-      } else {
-        issueLines.push(`All-Time Faults (${totalEp}): ${topAl.join("; ")}`);
+      if (issueLines.length === 0) {
+        issueLines.push("Operating normally with no critical inverter faults recorded.");
+      }
+      if (totalEp > 0 && alBreakdown.length > 0) {
+        const sumLine = _eFormatFaultSummarySentence(totalEp, alBreakdown, false);
+        if (sumLine && !issueLines.includes(sumLine)) issueLines.push(sumLine);
       }
     }
   }
 
-  const recBase = String(inv.recommended_actions?.[0]?.action || "Continue routine quarterly PMS.");
-  const actionLines = [recBase];
-  if (!isOff && !isDecomm) {
-    for (const a of (inv.recommended_actions || []).slice(1, 3)) {
-      if (a && a.action && a.priority !== "info" && a.action !== recBase && !actionLines.includes(a.action)) {
-        actionLines.push(String(a.action));
-      }
-    }
-    const alBreakdown = Array.isArray(inv.critical_alarms?.breakdown) ? inv.critical_alarms.breakdown : [];
+  const rawActions = Array.isArray(inv.recommended_actions) && inv.recommended_actions.length > 0
+    ? inv.recommended_actions
+    : [{ severity: "info", action: "Continue routine quarterly PMS." }];
+  const actionLines = [];
+  for (const a of rawActions.slice(0, 3)) {
+    if (!a || !a.action) continue;
+    if (actionLines.length > 0 && a.priority === "info") continue;
+    const formatted = _eFormatExecutiveAction(a.action, totalEp);
+    if (formatted && !actionLines.includes(formatted)) actionLines.push(formatted);
+  }
+  if (!isOff && !isDecomm && alBreakdown.length > 0) {
     const recentAl = alBreakdown.find((b) => b && b.action && (b.live_active || (b.days_since != null && Number(b.days_since) <= 15)));
     if (recentAl && actionLines.length < 3) {
-      const act = String(recentAl.action);
-      if (!actionLines.some((l) => l === act || l.toLowerCase().includes(act.toLowerCase().slice(0, 28)))) {
-        actionLines.push(`Fault check (${recentAl.label}): ${act}`);
+      const act = _eSentence(recentAl.action);
+      if (act && !actionLines.some((l) => l === act || l.toLowerCase().includes(act.toLowerCase().slice(0, 28)))) {
+        actionLines.push(act);
       }
     }
   }
+  if (actionLines.length === 0) actionLines.push("Continue routine quarterly PMS.");
 
   return {
     issueText: _eFormatBullets(issueLines),

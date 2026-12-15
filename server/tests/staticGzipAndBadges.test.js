@@ -174,7 +174,7 @@ async function run() {
         execText = `${row.getCell(10).value || ""} || ${row.getCell(14).value || ""}`;
       }
     });
-    assert.ok(execText.includes("29d fault-free"), `Expected 29d fault-free monitoring text on Executive Summary, got: ${execText}`);
+    assert.ok(/with no recurrence for 29 days/i.test(execText), `Expected 29-day no-recurrence sentence on Executive Summary, got: ${execText}`);
     assert.ok(!execText.includes("Fault check"), `Must NOT append stale Fault check for 29d-old fault, got: ${execText}`);
     assert.ok(!execText.includes("Fatal Error (7FFFH) locks out"), `Must NOT include stale lockout action, got: ${execText}`);
 
@@ -187,7 +187,7 @@ async function run() {
         scText = `${row.getCell(22).value || ""} || ${row.getCell(23).value || ""}`;
       }
     });
-    assert.ok(scText.includes("0 in last 15d"), `Expected '0 in last 15d' alignment label on Fleet Scorecard, got: ${scText}`);
+    assert.ok(/none in the last 15 days/i.test(scText), `Expected 15-day zero-recurrence sentence on Fleet Scorecard, got: ${scText}`);
     assert.ok(!scText.includes("Fault check"), `Must NOT append stale Fault check on Fleet Scorecard, got: ${scText}`);
   });
 }

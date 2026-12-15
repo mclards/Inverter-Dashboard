@@ -571,6 +571,9 @@ async function run() {
         const recTxt = String(uiWs.getCell(r, 23).value || "");
         assert.ok(issTxt.split(/\r?\n/).every((l) => l.startsWith("- ")), `Primary Issue row ${r} must uniformly start with '- '`);
         assert.ok(recTxt.split(/\r?\n/).every((l) => l.startsWith("- ")), `Recommended Action row ${r} must uniformly start with '- '`);
+        assert.ok(!/fault-free · monitoring|0 in last 15d ·|\)\s*\(/i.test(issTxt), `Primary Issue row ${r} must use clean formal prose without shorthand: ${issTxt}`);
+        assert.ok(issTxt.split(/\r?\n/).every((l) => l.endsWith(".")), `Primary Issue row ${r} sentences must end with '.': ${issTxt}`);
+        assert.ok(recTxt.split(/\r?\n/).every((l) => l.endsWith(".")), `Recommended Action row ${r} sentences must end with '.': ${recTxt}`);
         for (const ln of issTxt.split(/\r?\n/)) maxSingleIssueLen = Math.max(maxSingleIssueLen, ln.length);
         for (const ln of recTxt.split(/\r?\n/)) maxSingleRecLen = Math.max(maxSingleRecLen, ln.length);
         if ((issTxt.includes("\n") || recTxt.includes("\n")) && (uiWs.getRow(r).height || 0) >= 30) {

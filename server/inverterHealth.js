@@ -1842,9 +1842,7 @@ function computeInverterHealth(inputs = {}) {
       missingBays >= 3 ? "urgent" : missingBays >= 2 ? "degraded" : "watch",
       "capacity_redundancy", 0,
       `${configuredCount}/${TOTAL_STAGE_BAYS_PER_INVERTER} active nodes (${missingBays} Power Block${missingBays > 1 ? "s" : ""} missing · -${Math.round(lostCapacityKw)} kW max)`,
-      missingBays >= 2
-        ? `Install ${pbLabel} to restore full 4-node capacity.`
-        : `Install ${pbLabel} to restore full 4-node capacity and backup margin.`,
+      `Install ${pbLabel} to restore full 4-node capacity and modular load-sharing.`,
       "Power Block (249 kW max)",
     ));
   }

@@ -1370,7 +1370,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     2.0,
     8.5,  11.0, 16.5, // Card 1 (B:D) = 36.0
     10.5, 9.5,  16.0, // Card 2 (E:G) = 36.0
-    11.0, 11.0, 14.0, // Card 3 (H:J) = 36.0
+    14.5, 10.5, 11.0, // Card 3 (H:J) = 36.0
     18.0, 18.0,       // Card 4 (K:L) = 36.0
     28.0, 8.0,        // Card 5 (M:N) = 36.0
     18.0, 18.0,       // Card 6 (O:P) = 36.0
@@ -1544,7 +1544,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   rSec.getCell(15).font = _eFont(8.8, { color: EC.inkMuted }); rSec.getCell(15).alignment = { vertical: "middle", horizontal: "right" };
 
   // Row 30: Priority Table Column Headers
-  const pHdr = wsExec.getRow(30); pHdr.height = 29;
+  const pHdr = wsExec.getRow(30); pHdr.height = 31;
   wsExec.mergeCells("J30:M30"); wsExec.mergeCells("N30:R30");
   const pHeaders = [
     { c: 2,  lbl: "Priority",                      align: "center" },

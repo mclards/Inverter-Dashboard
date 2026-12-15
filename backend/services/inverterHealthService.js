@@ -1719,6 +1719,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         minDowntimeSec: isAlwaysKeep ? 0 : 5,
       });
       const degrading = Boolean(hwVerdict.accepted);
+      const rawCritBits = degrading ? (isFatal ? 1 : Math.max(1, _pop16(hwVerdict.criticalBits))) : 0;
 
       const unit = Number(r.unit || 0);
       // If 1000H (Manual Shutdown) was toggled on/off during the SAME ongoing fault on the same node
@@ -1731,7 +1732,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         prev.hadManualStop = prev.hadManualStop || hadManualStop;
         if (degrading && !prev.item.degrading) {
           prev.item.degrading = true;
-          alarmCriticalByInv[inv] = (alarmCriticalByInv[inv] || 0) + 1;
+          alarmCriticalByInv[inv] = (alarmCriticalByInv[inv] || 0) + rawCritBits;
         }
         continue;
       }
@@ -1744,7 +1745,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       list.push(item);
       lastCleanByInvUnitCode.set(dedupKey, { endMs, hadManualStop, item });
       alarmTotalByInv[inv] = (alarmTotalByInv[inv] || 0) + 1;
-      if (degrading) alarmCriticalByInv[inv] = (alarmCriticalByInv[inv] || 0) + 1;
+      if (degrading) alarmCriticalByInv[inv] = (alarmCriticalByInv[inv] || 0) + rawCritBits;
     }
 
     // Alarm ranking: Rank 1 = MOST alarm occurrences -> Rank 27 = least

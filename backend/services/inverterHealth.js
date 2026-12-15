@@ -1973,7 +1973,10 @@ function computeInverterHealth(inputs = {}) {
           if (d == null) return acc;
           return acc == null || d < acc ? d : acc;
         }, null);
-        const dayHint = minMonDays != null ? ` (all-time faults above; last event ${minMonDays}d ago)` : "";
+        const parts = [];
+        if (totalCriticalAlarms > 0) parts.push(`${totalCriticalAlarms} all-time`);
+        if (minMonDays != null) parts.push(`last event ${minMonDays}d ago`);
+        const dayHint = parts.length > 0 ? ` (${parts.join("; ")})` : "";
         recommendedActions.push({
           severity: "watch",
           pillar: monitoringFindings[0].pillar || "igbt",

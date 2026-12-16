@@ -11283,16 +11283,23 @@ async function runDayAheadGenerationPlan({
     // Read error memory totals from per-run Python result (v2.5.1+)
     // Python returns: ml_residual_total_kwh, error_class_total_kwh, bias_total_kwh, error_memory_meta
     // Safely coerce to NULL if missing or NaN
+    const finiteOrNull = (v) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
     const pythonResult = pythonResultsByDate[day] || {};
-    const mlResidualKwh = pythonResult?.ml_residual_total_kwh != null && !Number.isNaN(pythonResult.ml_residual_total_kwh)
-      ? Number(pythonResult.ml_residual_total_kwh)
-      : null;
-    const errorClassKwh = pythonResult?.error_class_total_kwh != null && !Number.isNaN(pythonResult.error_class_total_kwh)
-      ? Number(pythonResult.error_class_total_kwh)
-      : null;
-    const biasKwh = pythonResult?.bias_total_kwh != null && !Number.isNaN(pythonResult.bias_total_kwh)
-      ? Number(pythonResult.bias_total_kwh)
-      : null;
+    const mlResidualKwh = finiteOrNull(pythonResult?.ml_residual_total_kwh);
+    const errorClassKwh = finiteOrNull(pythonResult?.error_class_total_kwh);
+    const biasKwh = finiteOrNull(pythonResult?.bias_total_kwh);
+    const solcastMeanBlend = finiteOrNull(pythonResult?.solcast_mean_blend);
+    const solcastReliability = finiteOrNull(pythonResult?.solcast_reliability);
+    const solcastPrimaryMode =
+      pythonResult?.solcast_primary_mode != null
+        ? (pythonResult.solcast_primary_mode ? 1 : 0)
+        : 0;
+    const physicsKwh = finiteOrNull(pythonResult?.physics_total_kwh);
+    const hybridKwh = finiteOrNull(pythonResult?.hybrid_total_kwh);
+    const solcastLoKwh = finiteOrNull(pythonResult?.solcast_lo_total_kwh);
+    const solcastHiKwh = finiteOrNull(pythonResult?.solcast_hi_total_kwh);
+    const baselineIsSolcastMid =
+      providerUsed === "solcast" || Boolean(pythonResult?.baseline_is_solcast_mid) ? 1 : 0;
 
     try {
       const notesObj = {
@@ -11335,13 +11342,13 @@ async function runDayAheadGenerationPlan({
               : snapshotStats?.hasSnapshot
                 ? "cached"
                 : null,
-        solcast_mean_blend: null,
-        solcast_reliability: null,
-        solcast_primary_mode: 0,
+        solcast_mean_blend: solcastMeanBlend,
+        solcast_reliability: solcastReliability,
+        solcast_primary_mode: solcastPrimaryMode,
         solcast_raw_total_kwh: null,
         solcast_applied_total_kwh: null,
-        physics_total_kwh: null,
-        hybrid_total_kwh: null,
+        physics_total_kwh: physicsKwh,
+        hybrid_total_kwh: hybridKwh,
         final_forecast_total_kwh: Number(dayTotalKwh.toFixed(3)),
         ml_residual_total_kwh: mlResidualKwh,
         error_class_total_kwh: errorClassKwh,
@@ -11353,9 +11360,9 @@ async function runDayAheadGenerationPlan({
         is_authoritative_learning: 1,
         superseded_by_run_audit_id: null,
         replaces_run_audit_id: previousAuthoritative?.id || null,
-        solcast_lo_total_kwh: null,
-        solcast_hi_total_kwh: null,
-        baseline_is_solcast_mid: providerUsed === "solcast" ? 1 : 0,
+        solcast_lo_total_kwh: solcastLoKwh,
+        solcast_hi_total_kwh: solcastHiKwh,
+        baseline_is_solcast_mid: baselineIsSolcastMid,
         notes_json: JSON.stringify(notesObj),
       });
       const newRunId = Number(inserted?.lastInsertRowid || 0);
@@ -11706,18 +11713,34 @@ async function generateDayAheadWithMl(dates) {
     return result;
   };
 
+  const parseLastJsonLine = (raw) => {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return null;
+    try {
+      const whole = JSON.parse(trimmed);
+      if (whole && typeof whole === "object") return whole;
+    } catch {}
+    const lines = trimmed.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (!line.startsWith("{") || !line.endsWith("}")) continue;
+      try {
+        const parsed = JSON.parse(line);
+        if (parsed && typeof parsed === "object") return parsed;
+      } catch {}
+    }
+    return null;
+  };
+
   let durationMs = 0;
   if (targetDates.length === 1) {
     const result = await runAndAssert(["--generate-date", targetDates[0]]);
     durationMs += Number(result?.durationMs || 0);
-    // Parse Python stdout to extract per-run result (v2.5.1+)
-    try {
-      const pythonResult = JSON.parse(String(result?.stdout || "{}"));
-      if (pythonResult && targetDates[0]) {
-        pythonResultsByDate[targetDates[0]] = pythonResult;
-      }
-    } catch (parseErr) {
-      console.warn("[forecast] Failed to parse single-date ML result stdout:", parseErr.message);
+    const pythonResult = parseLastJsonLine(result?.stdout);
+    if (pythonResult && targetDates[0]) {
+      pythonResultsByDate[targetDates[0]] = pythonResult.by_date?.[targetDates[0]] || pythonResult;
+    } else if (String(result?.stdout || "").trim()) {
+      console.warn("[forecast] Single-date ML stdout did not contain a parseable summary JSON object.");
     }
   } else if (isContiguous) {
     const result = await runAndAssert([
@@ -11726,31 +11749,23 @@ async function generateDayAheadWithMl(dates) {
       targetDates[targetDates.length - 1],
     ]);
     durationMs += Number(result?.durationMs || 0);
-    // For range, Python may return a single aggregated result or per-date results
-    // Try to parse and store; if it's aggregated, all dates will use the same result
-    try {
-      const pythonResult = JSON.parse(String(result?.stdout || "{}"));
-      if (pythonResult) {
-        // Assume single aggregated result for the range
-        for (const day of targetDates) {
-          pythonResultsByDate[day] = pythonResult;
-        }
+    const pythonResult = parseLastJsonLine(result?.stdout);
+    if (pythonResult) {
+      for (const day of targetDates) {
+        pythonResultsByDate[day] = pythonResult.by_date?.[day] || pythonResult;
       }
-    } catch (parseErr) {
-      console.warn("[forecast] Failed to parse range ML result stdout:", parseErr.message);
+    } else if (String(result?.stdout || "").trim()) {
+      console.warn("[forecast] Range ML stdout did not contain a parseable summary JSON object.");
     }
   } else {
     for (const day of targetDates) {
       const result = await runAndAssert(["--generate-date", day]);
       durationMs += Number(result?.durationMs || 0);
-      // Parse Python stdout to extract per-run result (v2.5.1+)
-      try {
-        const pythonResult = JSON.parse(String(result?.stdout || "{}"));
-        if (pythonResult) {
-          pythonResultsByDate[day] = pythonResult;
-        }
-      } catch (parseErr) {
-        console.warn(`[forecast] Failed to parse ML result stdout for ${day}:`, parseErr.message);
+      const pythonResult = parseLastJsonLine(result?.stdout);
+      if (pythonResult) {
+        pythonResultsByDate[day] = pythonResult.by_date?.[day] || pythonResult;
+      } else if (String(result?.stdout || "").trim()) {
+        console.warn(`[forecast] ML stdout for ${day} did not contain a parseable summary JSON object.`);
       }
     }
   }

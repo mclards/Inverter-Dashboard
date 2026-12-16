@@ -3100,10 +3100,11 @@ def _audit_result_ok(value) -> bool:
     result = str(value or "ok").strip().lower()
     return bool(result) and not result.startswith("error")
 
-def _query_audit_log_latest_before(db_path: Path, before_ms: int) -> list[dict]:
+def _query_audit_log_latest_before(db_path: Path, before_ms: int, min_ts_ms: int = 0) -> list[dict]:
     if not db_path.exists():
         return []
-    sql = """
+    min_clause = "AND ts >= ?" if int(min_ts_ms or 0) > 0 else ""
+    sql = f"""
         SELECT a.ts,
                a.inverter,
                a.node,
@@ -3115,6 +3116,7 @@ def _query_audit_log_latest_before(db_path: Path, before_ms: int) -> list[dict]:
                 SELECT inverter, node, MAX(ts) AS max_ts
                   FROM audit_log
                  WHERE ts < ?
+                   {min_clause}
                    AND inverter > 0
                    AND node > 0
                    AND UPPER(COALESCE(action, '')) IN ('STOP', 'START')
@@ -3129,10 +3131,11 @@ def _query_audit_log_latest_before(db_path: Path, before_ms: int) -> list[dict]:
            AND UPPER(COALESCE(a.action, '')) IN ('STOP', 'START')
          ORDER BY a.ts ASC
     """
+    params = (int(before_ms), int(min_ts_ms)) if int(min_ts_ms or 0) > 0 else (int(before_ms),)
     try:
         with _open_sqlite(db_path, SQLITE_READ_TIMEOUT_SEC, readonly=True) as conn:
             conn.execute("PRAGMA query_only = ON")
-            rows = conn.execute(sql, (int(before_ms),)).fetchall()
+            rows = conn.execute(sql, params).fetchall()
         return [
             {
                 "ts": int(row[0] or 0),
@@ -3219,7 +3222,7 @@ def load_operational_constraint_profile(day: str) -> dict:
     latest_by_node: dict[tuple[int, int], dict] = {}
     events: list[dict] = []
     for db_path in db_paths:
-        for rec in _query_audit_log_latest_before(db_path, day_start_ms):
+        for rec in _query_audit_log_latest_before(db_path, day_start_ms, min_ts_ms=lookback_start_ms):
             key = (int(rec["inverter"]), int(rec["node"]))
             prev = latest_by_node.get(key)
             if prev is None or int(rec["ts"]) >= int(prev.get("ts", 0)):
@@ -6881,8 +6884,9 @@ def _build_capacity_weighted_activity_profiles(
     """
     inv_map = _get_inverter_node_map()
     capacities = {
-        int(inv): max(1, len(nodes)) * float(NODE_KW_DEPENDABLE)
+        int(inv): len(nodes) * float(NODE_KW_DEPENDABLE)
         for inv, nodes in inv_map.items()
+        if len(nodes) > 0
     }
     total_capacity = float(sum(capacities.values()))
     rejection_reasons: dict[str, int] = {}
@@ -6936,6 +6940,13 @@ def _build_capacity_weighted_activity_profiles(
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
         default_profile = np.nanmedian(matrix, axis=0)
+        # Pre-sunrise and post-sunset twilight slots (outside core daylight 05:50..17:20)
+        # may have 0 reporting coverage before the morning poller window starts; zero-fill
+        # only those twilight boundaries so real core-daylight NaNs still fail validation.
+        for _sl in (slice(SOLAR_START_SLOT, min(70, SOLAR_END_SLOT)), slice(max(SOLAR_START_SLOT, 208), SOLAR_END_SLOT)):
+            _seg = default_profile[_sl]
+            if np.isnan(_seg).any():
+                default_profile[_sl] = np.where(np.isnan(_seg), 0.0, _seg)
         uncertainty = float(np.nanmean(np.nanstd(matrix[:, SOLAR_START_SLOT:SOLAR_END_SLOT], axis=0)))
 
     if np.isnan(default_profile[SOLAR_START_SLOT:SOLAR_END_SLOT]).any():
@@ -6948,6 +6959,7 @@ def _build_capacity_weighted_activity_profiles(
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
             inv_profile = np.nanmedian(inv_matrix, axis=0)
+            inv_profile = np.where(np.isnan(inv_profile), 0.0, inv_profile)
             inv_uncertainty = float(np.nanmean(np.nanstd(inv_matrix, axis=0)))
         per_inverter[str(inv)] = {
             "active_capacity_fraction": inv_profile,
@@ -10368,7 +10380,7 @@ def forecast_qa(today: date) -> None:
     est_actual_recon_slots = 0
     manual_mask_raw = np.asarray(constraint_meta.get("manual_constraint_mask"), dtype=bool).copy()
     cap_mask_raw = np.asarray(constraint_meta.get("cap_dispatch_mask"), dtype=bool).copy()
-    manual_mask_recon = manual_mask_raw.copy()
+    manual_mask_recon = np.asarray(exclude_mask, dtype=bool).copy()
     cap_mask_recon = cap_mask_raw.copy()
     exclude_recon = np.asarray(exclude_mask, dtype=bool).copy()
 
@@ -10397,8 +10409,9 @@ def forecast_qa(today: date) -> None:
 
         # Detect outage/low-availability slots
         outage_mask = _detect_outage_slots(yesterday)
-        # Slots needing reconstruction: outage, cap-dispatch, manual-constraint, or 1000H alarm
-        needs_recon = (outage_mask | cap_mask_raw | manual_mask_raw | exclude_recon) & solar_slot_mask
+        # Reconstruct only real outages, plant-cap dispatch, or 1000H manual stops;
+        # never overwrite real inverter actuals using sticky audit_log STOP commands.
+        needs_recon = (outage_mask | cap_mask_raw | exclude_recon) & solar_slot_mask
         recon_mask = needs_recon & est_available
 
         if np.any(recon_mask):
@@ -10418,7 +10431,7 @@ def forecast_qa(today: date) -> None:
                 est_actual_recon_slots,
                 int(np.count_nonzero(outage_mask & recon_mask)),
                 int(np.count_nonzero(cap_mask_raw & recon_mask)),
-                int(np.count_nonzero(manual_mask_raw & recon_mask)),
+                0,
                 int(np.count_nonzero(np.asarray(exclude_mask, dtype=bool) & recon_mask)),
             )
 
@@ -12475,6 +12488,7 @@ def run_dayahead(
     require_saved_snapshot_for_past: bool = False,
     write_audit: bool = False,
     audit_generator_mode: str = "",
+    summary_out: dict | None = None,
 ) -> bool | dict:
     """
     Generate the day-ahead forecast for *target_date*.
@@ -13231,6 +13245,24 @@ def run_dayahead(
 
     # 8. Write
     ok = write_forecast("PacEnergy_DayAhead", target_s, series)
+    if ok and isinstance(summary_out, dict):
+        summary_out.clear()
+        summary_out.update({
+            "date": target_s,
+            "forecast_total_kwh": float(forecast.sum()),
+            "physics_total_kwh": float(baseline.sum()),
+            "hybrid_total_kwh": float(hybrid_baseline.sum()),
+            "ml_residual_total_kwh": float(ml_residual.sum()),
+            "error_class_total_kwh": float(error_class_term.sum()),
+            "bias_total_kwh": float(bias_correction.sum()),
+            "solcast_mean_blend": float(solcast_meta.get("mean_blend", 0.0)) if solcast_meta.get("used_solcast") else None,
+            "solcast_reliability": float(solcast_meta.get("reliability", 0.0)) if solcast_meta.get("used_solcast") else None,
+            "solcast_primary_mode": int(bool(solcast_meta.get("solcast_primary_mode") or solcast_meta.get("used_solcast"))),
+            "solcast_lo_total_kwh": float(np.asarray(solcast_snapshot.get("forecast_lo_kwh", []), dtype=float).sum()) if solcast_snapshot else None,
+            "solcast_hi_total_kwh": float(np.asarray(solcast_snapshot.get("forecast_hi_kwh", []), dtype=float).sum()) if solcast_snapshot else None,
+            "baseline_is_solcast_mid": bool(solcast_meta.get("used_solcast")),
+            "error_memory_meta": error_memory_meta,
+        })
     _snapshot_saved = False
     if ok and weather_source in {"forecast", "snapshot"}:
         _snapshot_saved = save_forecast_weather_snapshot(
@@ -13386,6 +13418,7 @@ def run_manual_generation(dates: list[date]) -> bool:
         str(os.environ.get("ADSI_FORECAST_DIRECT_UNDER_PARENT_LOCK", "")).strip() == "1"
     )
     node_reachable = not parent_locked_child
+    summaries_by_date: dict[str, dict] = {}
 
     for d in dates:
         ok = False
@@ -13396,12 +13429,16 @@ def run_manual_generation(dates: list[date]) -> bool:
             # child.  Node already owns the cross-process/date lock and creates
             # the authoritative audit, so delegating or reacquiring here would
             # deadlock/duplicate the same generation.
+            day_summary: dict = {}
             ok = bool(run_dayahead(
                 d,
                 today_ref,
                 write_audit=False,
                 audit_generator_mode="node_parent_locked_child",
+                summary_out=day_summary,
             ))
+            if ok and day_summary:
+                summaries_by_date[d.isoformat()] = day_summary
             used_delegation = True
         elif node_reachable:
             result = _delegate_run_dayahead(d, trigger="manual_cli")
@@ -13440,6 +13477,14 @@ def run_manual_generation(dates: list[date]) -> bool:
             log.info("Manual generation OK: %s (delegated=%s)", d.isoformat(), used_delegation)
         else:
             log.error("Manual generation FAILED: %s", d.isoformat())
+
+    if ok_all and summaries_by_date:
+        if len(summaries_by_date) == 1:
+            payload = next(iter(summaries_by_date.values()))
+        else:
+            last_summary = summaries_by_date[sorted(summaries_by_date.keys())[-1]]
+            payload = {**last_summary, "by_date": summaries_by_date}
+        print(json.dumps(payload, default=str), flush=True)
 
     return ok_all
 

@@ -117,3 +117,96 @@ def test_compute_active_node_capacity_ratio(mod):
     assert mod.compute_active_node_capacity_ratio({"configured_inverters": 27, "enabled_nodes": 108}) == 1.0
     assert mod.compute_active_node_capacity_ratio({"configured_inverters": 27, "enabled_nodes": 20}) == 0.50
     assert mod.compute_active_node_capacity_ratio({"configured_inverters": 0, "enabled_nodes": 0}) == 1.0
+
+
+@pytest.mark.parametrize("mod", [fe, fe_backend])
+def test_forecast_qa_does_not_overwrite_inverter_actuals_with_stale_audit_stops(mod, monkeypatch):
+    monkeypatch.setattr(mod, "clear_forecast_data_cache", lambda: None)
+
+    inv_actual = np.zeros(mod.SLOTS_DAY, dtype=float)
+    inv_actual[mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT] = 800.0
+    fc_vals = np.zeros(mod.SLOTS_DAY, dtype=float)
+    fc_vals[mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT] = 900.0
+    present = np.zeros(mod.SLOTS_DAY, dtype=bool)
+    present[mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT] = True
+    est = np.zeros(mod.SLOTS_DAY, dtype=float)
+    est[mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT] = 1500.0
+
+    monkeypatch.setattr(mod, "resolve_actual_5min_for_date", lambda day: (inv_actual.copy(), present.copy(), "inverter"))
+    monkeypatch.setattr(mod, "load_dayahead_with_presence", lambda day: (fc_vals.copy(), present.copy()))
+    monkeypatch.setattr(mod, "_load_dayahead_bands_from_db", lambda day: (None, None))
+    monkeypatch.setattr(
+        mod,
+        "build_operational_constraint_mask",
+        lambda day: (
+            present.copy(),
+            {
+                "operational_mask": present.copy(),
+                "cap_dispatch_mask": np.zeros(mod.SLOTS_DAY, dtype=bool),
+                "manual_constraint_mask": present.copy(),
+            },
+        ),
+    )
+    monkeypatch.setattr(mod, "_build_1000h_inverter_outage_mask", lambda day: np.zeros(mod.SLOTS_DAY, dtype=bool))
+    monkeypatch.setattr(mod, "_detect_outage_slots", lambda day: np.zeros(mod.SLOTS_DAY, dtype=bool))
+    monkeypatch.setattr(mod, "load_forecast_weather_snapshot", lambda day: None)
+    monkeypatch.setattr(mod, "load_solcast_snapshot", lambda day: {"est_actual_kwh": est, "forecast_kwh": est, "present": present})
+    monkeypatch.setattr(mod, "load_forecast_weather_for_day", lambda *a, **kw: None)
+    monkeypatch.setattr(mod, "_fetch_run_audit_meta", lambda day: {"provider_used": "ml_local", "run_audit_id": 1})
+    monkeypatch.setattr(mod, "update_forecast_weather_snapshot_meta", lambda *a, **kw: True)
+
+    captured = {}
+
+    def fake_persist(target_date, run_audit_meta, metrics, fc, actual_recon, actual_source, usable_mask, actual_present_arr, fc_present_arr, exclude_arr, manual_mask_arr, cap_mask_arr, **kwargs):
+        captured["actual_recon"] = actual_recon.copy()
+        captured["manual_mask_arr"] = manual_mask_arr.copy()
+        captured["actual_source"] = actual_source
+
+    monkeypatch.setattr(mod, "_persist_qa_comparison", fake_persist)
+    mod.forecast_qa(date(2026, 12, 16))
+
+    assert captured["actual_source"] == "inverter"
+    assert captured["actual_recon"][120] == pytest.approx(800.0)
+    assert int(np.count_nonzero(captured["manual_mask_arr"][mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT])) == 0
+
+
+@pytest.mark.parametrize("mod", [fe, fe_backend])
+def test_query_audit_log_latest_before_respects_min_ts(mod, tmp_path):
+    import sqlite3
+    db = tmp_path / "audit.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE audit_log (id INTEGER PRIMARY KEY, ts INTEGER, inverter INTEGER, node INTEGER, action TEXT, scope TEXT, result TEXT)")
+    conn.execute("INSERT INTO audit_log (ts, inverter, node, action, scope, result) VALUES (1000, 7, 1, 'STOP', 'inverter', 'ok')")
+    conn.commit()
+    conn.close()
+
+    assert mod._query_audit_log_latest_before(db, before_ms=10000, min_ts_ms=5000) == []
+    assert len(mod._query_audit_log_latest_before(db, before_ms=10000, min_ts_ms=500)) == 1
+
+
+@pytest.mark.parametrize("mod", [fe, fe_backend])
+def test_activity_v2_allows_twilight_zero_coverage_and_rejects_midday_nan(mod, monkeypatch):
+    monkeypatch.setattr(mod, "_get_inverter_node_map", lambda: {1: [1, 2, 3, 4], 19: []})
+    inv1 = np.zeros(mod.SLOTS_DAY, dtype=float)
+    inv1[65:208] = 100.0
+    monkeypatch.setattr(mod, "_load_inverter_energy_for_day", lambda day: {1: inv1})
+    sample = {
+        "day": "2026-12-14",
+        "cap_dispatch_mask": np.zeros(mod.SLOTS_DAY, dtype=bool),
+        "inverter_outage_mask": np.zeros(mod.SLOTS_DAY, dtype=bool),
+    }
+
+    cov_twilight_gap = np.ones(mod.SLOTS_DAY, dtype=float)
+    cov_twilight_gap[mod.SOLAR_START_SLOT] = 0.0
+    monkeypatch.setattr(mod, "_load_energy_reporting_coverage", lambda day: cov_twilight_gap)
+    profiles, reasons = mod._build_capacity_weighted_activity_profiles([sample])
+    assert "default" in profiles
+    assert profiles["default"]["active_capacity_fraction"][mod.SOLAR_START_SLOT] == 0.0
+    assert not np.isnan(profiles["default"]["active_capacity_fraction"][mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT]).any()
+
+    cov_midday_gap = np.ones(mod.SLOTS_DAY, dtype=float)
+    cov_midday_gap[120] = 0.0
+    monkeypatch.setattr(mod, "_load_energy_reporting_coverage", lambda day: cov_midday_gap)
+    profiles2, reasons2 = mod._build_capacity_weighted_activity_profiles([sample])
+    assert profiles2 == {}
+    assert reasons2.get("nan_cascaded_profile") == 1

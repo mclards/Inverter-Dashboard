@@ -556,7 +556,7 @@ const ROOT_DIR = path.join(__dirname, "..");
 const INVERTER_ENGINE_PORT = Math.max(1, Math.min(65535, Number(process.env.INVERTER_ENGINE_PORT || process.env.ADSI_ENGINE_PORT || 9100) || 9100));
 const INVERTER_ENGINE_BASE_URL = `http://127.0.0.1:${INVERTER_ENGINE_PORT}`;
 const FORECAST_EXE_NAMES = ["ForecastCoreService.exe"];
-const FORECAST_SCRIPT_NAMES = ["ForecastCoreService.py"];
+const FORECAST_SCRIPT_NAMES = ["ForecastCoreService.py", "forecast_engine.py"];
 const WEATHER_LAT = 6.772269;
 const WEATHER_LON = 125.284455;
 const WEATHER_TZ = "Asia/Manila";
@@ -11144,14 +11144,19 @@ async function fetchHourlyWeatherToday() {
 
 function resolvePythonBinary(baseDir = ROOT_DIR) {
   if (process.env.PYTHON && fs.existsSync(process.env.PYTHON)) return process.env.PYTHON;
-  const candidates = [
-    path.join(baseDir, "venv", "bin", "python"),
-    path.join(baseDir, "venv", "bin", "python3"),
-    "/opt/adsi-dashboard/venv/bin/python",
-    path.join(baseDir, "venv", "Scripts", "python.exe"),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+  const searchRoots = [];
+  for (const dir of [baseDir, ROOT_DIR, process.cwd(), "/opt/inverter-dashboard", "/opt/adsi-dashboard"]) {
+    if (dir && !searchRoots.includes(dir)) searchRoots.push(dir);
+  }
+  for (const dir of searchRoots) {
+    const candidates = [
+      path.join(dir, "venv", "bin", "python"),
+      path.join(dir, "venv", "bin", "python3"),
+      path.join(dir, "venv", "Scripts", "python.exe"),
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+    }
   }
   return "python";
 }
@@ -11184,7 +11189,19 @@ function resolveForecastLaunch() {
     if (fs.existsSync(p)) return { cmd: p, args: [], cwd: path.dirname(p) };
   }
 
-  const scriptBaseDirs = [ROOT_DIR, process.cwd(), "/opt/adsi-dashboard"];
+  const scriptBaseDirs = [];
+  for (const dir of [
+    path.join(ROOT_DIR, "backend", "engines", "forecast"),
+    path.join(ROOT_DIR, "services"),
+    path.join(process.cwd(), "backend", "engines", "forecast"),
+    path.join(process.cwd(), "services"),
+    ROOT_DIR,
+    process.cwd(),
+    "/opt/inverter-dashboard",
+    "/opt/adsi-dashboard",
+  ]) {
+    if (dir && !scriptBaseDirs.includes(dir)) scriptBaseDirs.push(dir);
+  }
   const scriptCandidates = FORECAST_SCRIPT_NAMES.flatMap((name) =>
     scriptBaseDirs.map((dir) => path.join(dir, name)),
   );

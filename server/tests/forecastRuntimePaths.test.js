@@ -45,3 +45,17 @@ const result = spawnSync(process.platform === "win32" ? "python" : "python3", ["
 assert.ifError(result.error);
 assert.strictEqual(result.status, 0, result.stderr || result.stdout);
 console.log(result.stdout.trim());
+
+const fs = require("fs");
+for (const gatewayRel of ["server/index.js", "backend/services/index.js"]) {
+  const src = fs.readFileSync(path.resolve(__dirname, "../..", gatewayRel), "utf8");
+  assert(
+    src.includes('"ForecastCoreService.py", "forecast_engine.py"'),
+    `${gatewayRel} must support both ForecastCoreService.py and forecast_engine.py`,
+  );
+  assert(
+    src.includes('"/opt/inverter-dashboard"') && src.includes('"backend", "engines", "forecast"'),
+    `${gatewayRel} must resolve Linux venv and backend/engines/forecast launch paths`,
+  );
+}
+console.log("forecast gateway launch paths: server/index.js and backend/services/index.js verified");

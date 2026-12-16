@@ -934,21 +934,23 @@ def _merge_slot_series_with_presence(
 def clear_forecast_data_cache() -> None:
     global _cached_loss_factors
     _cached_loss_factors = None
-    _read_setting_value.cache_clear()
-    load_forecast_export_limit_mw.cache_clear()
-    load_ipconfig_authoritative.cache_clear()
-    load_actual.cache_clear()
-    load_actual_with_presence.cache_clear()
-    load_actual_loss_adjusted.cache_clear()
-    load_actual_loss_adjusted_with_presence.cache_clear()
-    load_dayahead.cache_clear()
-    load_dayahead_with_presence.cache_clear()
-    load_intraday_adjusted.cache_clear()
-    load_intraday_adjusted_with_presence.cache_clear()
-    load_operational_constraint_profile.cache_clear()
-    completed_outage_cache = globals().get("_build_completed_1000h_inverter_outage_mask")
-    if completed_outage_cache is not None and hasattr(completed_outage_cache, "cache_clear"):
-        completed_outage_cache.cache_clear()
+    for cached_fn in (
+        _read_setting_value,
+        load_forecast_export_limit_mw,
+        load_ipconfig_authoritative,
+        load_actual,
+        load_actual_with_presence,
+        load_actual_loss_adjusted,
+        load_actual_loss_adjusted_with_presence,
+        load_dayahead,
+        load_dayahead_with_presence,
+        load_intraday_adjusted,
+        load_intraday_adjusted_with_presence,
+        load_operational_constraint_profile,
+        globals().get("_build_completed_1000h_inverter_outage_mask"),
+    ):
+        if cached_fn is not None and hasattr(cached_fn, "cache_clear"):
+            cached_fn.cache_clear()
 
 def _slice_weather_day(df: pd.DataFrame, day: str) -> pd.DataFrame:
     """Return rows belonging only to YYYY-MM-DD (local naive timestamps)."""
@@ -1210,6 +1212,19 @@ def plant_capacity_profile() -> dict:
         "ipconfig_source": str(ipconfig_meta.get("source", "file")),
         "ipconfig_path": str(ipconfig_meta.get("path", IPCONFIG_FILE)),
     }
+
+
+def compute_active_node_capacity_ratio(cap_profile: dict | None = None) -> float:
+    """Return active_nodes / installed_nodes clamped to [0.50, 1.0], or 1.0 if unknown."""
+    prof = cap_profile if isinstance(cap_profile, dict) else plant_capacity_profile()
+    configured = int(prof.get("configured_inverters", 0) or 0)
+    enabled = int(prof.get("enabled_nodes", 0) or 0)
+    if configured <= 0 or enabled <= 0:
+        return 1.0
+    installed = max(1, configured * 4)
+    if enabled >= installed:
+        return 1.0
+    return float(np.clip(enabled / float(installed), 0.50, 1.0))
 
 def plant_capacity_kw(dependable: bool = True) -> float:
     """Return plant capacity in kW from ipconfig or fallback."""
@@ -3663,7 +3678,7 @@ def resolve_actual_5min_for_date(day: str) -> tuple[np.ndarray, np.ndarray, str]
     Per-slot: if metered covers partial solar window, remaining slots fall back.
 
     Returns (actual_kwh[288], present_mask[288], source_label)
-    where source_label is 'metered', 'estimated', or 'mixed'.
+    where source_label is 'metered', 'inverter', 'estimated', or 'mixed'.
 
     Routes loss-adjusted loading through ``load_actual_loss_adjusted_with_presence``
     so tests and alternate DB layouts (legacy context, archived history) resolve
@@ -3713,8 +3728,7 @@ def resolve_actual_5min_for_date(day: str) -> tuple[np.ndarray, np.ndarray, str]
             if np.any(fill_mask):
                 actual[fill_mask] = np.asarray(inv_vals, dtype=float)[fill_mask]
                 present[fill_mask] = True
-                if source == "metered":
-                    source = "mixed"
+                source = "mixed" if source == "metered" else "inverter"
 
     # Step 3: Fill remaining from Solcast est_actual
     if not np.all(present[SOLAR_START_SLOT:SOLAR_END_SLOT]):
@@ -3729,7 +3743,7 @@ def resolve_actual_5min_for_date(day: str) -> tuple[np.ndarray, np.ndarray, str]
             if np.any(fill_mask):
                 actual[fill_mask] = est_kwh[fill_mask]
                 present[fill_mask] = True
-                if source != "estimated":
+                if source != "estimated" and int(np.count_nonzero(fill_mask)) >= 24:
                     source = "mixed"
 
     return actual, present, source
@@ -4596,6 +4610,17 @@ def _finalize_snapshot_from_rows(day: str, rows: list) -> dict | None:
                 "Solcast snapshot %s: backfilled %d sparse forecast slots from est_actual",
                 day, est_actual_backfill_count,
             )
+
+    # Pre-sunrise and post-sunset twilight rows in Solcast Toolkit are NULL outside local daylight
+    # (e.g. slots 60..69 and 208..215 at Digos); count them as zero-irradiance boundary slots when
+    # core daylight is present so seasonal twilight hours do not trigger false stale downgrades.
+    solar_idx = np.flatnonzero(present[SOLAR_START_SLOT:SOLAR_END_SLOT])
+    if solar_idx.size >= 100:
+        first_solar = int(SOLAR_START_SLOT + solar_idx[0])
+        last_solar = int(SOLAR_START_SLOT + solar_idx[-1])
+        if first_solar <= 75 and last_solar >= 204:
+            present[SOLAR_START_SLOT:first_solar] = True
+            present[last_solar + 1:SOLAR_END_SLOT] = True
 
     solar_present = present[SOLAR_START_SLOT:SOLAR_END_SLOT]
     coverage_slots = int(np.count_nonzero(solar_present))
@@ -5757,6 +5782,17 @@ def blend_physics_with_solcast(
         1.0,
     )
     adjusted_prior = prior.copy()
+    # Pre-sunrise and post-sunset twilight rows in Solcast Toolkit are NULL outside local daylight
+    # (e.g. slots 60..69 and 208..215 at Digos); count them as zero-irradiance boundary slots when
+    # core daylight is present so seasonal twilight hours do not trigger false stale downgrades.
+    solar_idx = np.flatnonzero(present[SOLAR_START_SLOT:SOLAR_END_SLOT])
+    if solar_idx.size >= 100:
+        first_solar = int(SOLAR_START_SLOT + solar_idx[0])
+        last_solar = int(SOLAR_START_SLOT + solar_idx[-1])
+        if first_solar <= 75 and last_solar >= 204:
+            present[SOLAR_START_SLOT:first_solar] = True
+            present[last_solar + 1:SOLAR_END_SLOT] = True
+
     solar_present = present[SOLAR_START_SLOT:SOLAR_END_SLOT]
     base_solar = base[SOLAR_START_SLOT:SOLAR_END_SLOT]
     prior_solar = prior[SOLAR_START_SLOT:SOLAR_END_SLOT]
@@ -6285,9 +6321,11 @@ def compute_error_memory(today: date, w_today_5: pd.DataFrame, target_regime: st
                     source_weight = _memory_source_weight(forecast_variant, provider_expected)
                     if source_weight <= 0:
                         continue
-                    # Apply actual-source weight: metered gets full weight, mixed gets mid-weight, estimated gets discount
+                    # Apply actual-source weight: metered gets full weight, inverter keeps full variant weight, mixed gets mid-weight
                     if actual_src == "metered":
                         source_weight = 1.0  # full trust for metered data
+                    elif actual_src == "inverter":
+                        source_weight = min(source_weight, 1.0)
                     elif actual_src == "mixed":
                         source_weight = min(source_weight, 0.95)  # mid-trust for mixed
                     # else: estimated gets the forecast-variant-based weight (already computed)
@@ -10185,6 +10223,9 @@ def forecast_qa(today: date) -> None:
     Compute and log forecast accuracy and skill score vs persistence for yesterday.
     Persistence forecast = yesterday's actual shifted to today.
     """
+    # Clear per-day actual/snapshot LRU caches so long-running daemon processes
+    # never reuse partial morning arrays when scoring completed yesterday QA.
+    clear_forecast_data_cache()
     yesterday = (today - timedelta(days=1)).isoformat()
     day2ago   = (today - timedelta(days=2)).isoformat()
 
@@ -12986,7 +13027,9 @@ def run_dayahead(
                 _floor_ratio = SOLCAST_FORECAST_FLOOR_RATIO_USABLE
             else:
                 _floor_ratio = 0.0
+            _active_node_ratio = compute_active_node_capacity_ratio()
             if _floor_ratio > 0.0:
+                _floor_ratio *= _active_node_ratio
                 _fc_before = float(forecast.sum())
                 # Time-of-day floor modulation
                 _tod_mod = np.ones(SLOTS_DAY, dtype=float)
@@ -13015,10 +13058,10 @@ def run_dayahead(
                 if _lifted_count > 0:
                     forecast = _lifted
                     log.info(
-                        "Solcast per-slot floor applied: %d/%d slots lifted, %.0f->%.0f kWh (floor=%.0f%% coverage=%.2f)",
+                        "Solcast per-slot floor applied: %d/%d slots lifted, %.0f->%.0f kWh (floor=%.0f%% node_ratio=%.2f coverage=%.2f)",
                         _lifted_count, SOLAR_END_SLOT - SOLAR_START_SLOT,
                         _fc_before, float(forecast.sum()),
-                        _floor_ratio * 100.0, _sc_cov_f,
+                        _floor_ratio * 100.0, _active_node_ratio, _sc_cov_f,
                     )
 
     # NOTE (v2.8 cleanup): the standalone "5a. Solcast per-slot ceiling"

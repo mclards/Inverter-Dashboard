@@ -11032,7 +11032,11 @@ function runForecastGenerator(extraArgs, timeoutMs = 20 * 60 * 1000) {
     const startedAt = Date.now();
     const proc = spawn(launch.cmd, args, {
       cwd: launch.cwd,
-      env: { ...process.env, NODE_ENV: "production" },
+      env: {
+        ...process.env,
+        NODE_ENV: "production",
+        ADSI_FORECAST_DIRECT_UNDER_PARENT_LOCK: "1",
+      },
       shell: false,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],

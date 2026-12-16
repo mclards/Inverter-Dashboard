@@ -57,5 +57,9 @@ for (const gatewayRel of ["server/index.js", "backend/services/index.js"]) {
     src.includes('"/opt/inverter-dashboard"') && src.includes('"backend", "engines", "forecast"'),
     `${gatewayRel} must resolve Linux venv and backend/engines/forecast launch paths`,
   );
+  assert(
+    src.includes('ADSI_FORECAST_DIRECT_UNDER_PARENT_LOCK: "1"'),
+    `${gatewayRel} must pass ADSI_FORECAST_DIRECT_UNDER_PARENT_LOCK="1" to Node-spawned forecast children`,
+  );
 }
 console.log("forecast gateway launch paths: server/index.js and backend/services/index.js verified");

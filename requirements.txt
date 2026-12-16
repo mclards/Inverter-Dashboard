@@ -1,4 +1,4 @@
-﻿# ADSI Inverter Dashboard 2.0 — Python Engine Dependencies
+# ADSI Inverter Dashboard 2.0 — Python Engine Dependencies
 fastapi>=0.110.0
 uvicorn[standard]>=0.28.0
 pymodbus==3.6.8

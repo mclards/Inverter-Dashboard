@@ -197,12 +197,20 @@ def test_activity_v2_allows_twilight_zero_coverage_and_rejects_midday_nan(mod, m
     }
 
     cov_twilight_gap = np.ones(mod.SLOTS_DAY, dtype=float)
-    cov_twilight_gap[mod.SOLAR_START_SLOT] = 0.0
+    cov_twilight_gap[:mod.SOLAR_START_SLOT + 1] = 0.0
+    cov_twilight_gap[mod.SOLAR_END_SLOT:] = 0.0
     monkeypatch.setattr(mod, "_load_energy_reporting_coverage", lambda day: cov_twilight_gap)
     profiles, reasons = mod._build_capacity_weighted_activity_profiles([sample])
     assert "default" in profiles
     assert profiles["default"]["active_capacity_fraction"][mod.SOLAR_START_SLOT] == 0.0
-    assert not np.isnan(profiles["default"]["active_capacity_fraction"][mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT]).any()
+    assert np.all(np.isfinite(profiles["default"]["active_capacity_fraction"]))
+    ok_art, err_art = mod._validate_forecast_artifact({
+        "schema_version": 2,
+        "training_cutoff_date": "2026-12-15",
+        "activity_records": [],
+        "capacity_weighted_profiles": profiles,
+    }, target_date=date(2026, 12, 16))
+    assert (ok_art, err_art) == (True, None)
 
     cov_midday_gap = np.ones(mod.SLOTS_DAY, dtype=float)
     cov_midday_gap[120] = 0.0

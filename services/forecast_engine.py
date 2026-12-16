@@ -6952,6 +6952,8 @@ def _build_capacity_weighted_activity_profiles(
     if np.isnan(default_profile[SOLAR_START_SLOT:SOLAR_END_SLOT]).any():
         rejection_reasons["nan_cascaded_profile"] = 1
         return {}, rejection_reasons
+    default_profile[:SOLAR_START_SLOT] = 0.0
+    default_profile[SOLAR_END_SLOT:] = 0.0
 
     per_inverter = {}
     for inv, rows in per_inverter_profiles.items():

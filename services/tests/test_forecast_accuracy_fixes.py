@@ -218,3 +218,22 @@ def test_activity_v2_allows_twilight_zero_coverage_and_rejects_midday_nan(mod, m
     profiles2, reasons2 = mod._build_capacity_weighted_activity_profiles([sample])
     assert profiles2 == {}
     assert reasons2.get("nan_cascaded_profile") == 1
+
+
+@pytest.mark.parametrize("mod", [fe, fe_backend])
+def test_read_auto_horizon_days_clamps_and_defaults(mod, monkeypatch):
+    monkeypatch.setattr(mod, "_setting_float_or_none", lambda key, lo, hi: None)
+    assert mod._read_auto_horizon_days() == 7
+
+    def _mock_setting(val):
+        return lambda key, lo, hi: max(lo, min(hi, float(val))) if val is not None else None
+
+    monkeypatch.setattr(mod, "_setting_float_or_none", _mock_setting(10))
+    assert mod._read_auto_horizon_days() == 10
+
+    monkeypatch.setattr(mod, "_setting_float_or_none", _mock_setting(99))
+    assert mod._read_auto_horizon_days() == 15
+
+    monkeypatch.setattr(mod, "_setting_float_or_none", _mock_setting(0))
+    assert mod._read_auto_horizon_days() == 1
+

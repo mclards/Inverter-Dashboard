@@ -774,6 +774,7 @@ const EXPORT_FOLDERS = {
 const FORECAST_EXPORT_SUBFOLDERS = {
   analytics:        'Analytics',
   analyticsDay:     'Analytics/Day-Ahead',
+  mlWeekAhead:      'Analytics/Week-Ahead',
   solcast:          'Solcast',
   solcastDayAhead:  'Solcast/Day-Ahead',
   solcastPreview:   'Solcast/Preview',
@@ -2993,8 +2994,11 @@ async function exportSolcastPreview({
   return await writeExport(headers, finalRows, dir, fileBase, format || 'xlsx');
 }
 
-async function exportSolcastWeekAhead({ days, slotRows, format, resolution, startDay, endDay }) {
-  const dir = resolveForecastExportDir(FORECAST_EXPORT_SUBFOLDERS.solcastWeekAhead);
+async function exportSolcastWeekAhead({ days, slotRows, format, resolution, startDay, endDay, source = 'solcast' }) {
+  const isMlSource = String(source || 'solcast').trim().toLowerCase() === 'ml';
+  const dir = resolveForecastExportDir(
+    isMlSource ? FORECAST_EXPORT_SUBFOLDERS.mlWeekAhead : FORECAST_EXPORT_SUBFOLDERS.solcastWeekAhead,
+  );
   ensureDir(dir);
   const startTs = parseIsoDayStart(startDay) || Date.now();
   const endTs   = parseIsoDayStart(endDay || startDay) || startTs;
@@ -3007,7 +3011,8 @@ async function exportSolcastWeekAhead({ days, slotRows, format, resolution, star
                : '5min';
   const slotStep = { '5min': 1, '15min': 3, '30min': 6, '1hr': 12 }[normRes];
 
-  const fileBase = plantWideFileBase(startTs, endTs, `Solcast Week-Ahead ${normRes}`);
+  const titlePrefix = isMlSource ? 'ML Calibrated Week-Ahead' : 'Solcast Week-Ahead';
+  const fileBase = plantWideFileBase(startTs, endTs, `${titlePrefix} ${normRes}`);
 
   const sortedDays = [...(days || [])].sort((a, b) => String(a.date).localeCompare(String(b.date)));
   const dateList = sortedDays.map((d) => String(d.date));
@@ -3103,7 +3108,7 @@ async function exportSolcastWeekAhead({ days, slotRows, format, resolution, star
 
   const xlsxPath = path.join(dir, `${fileBase}.xlsx`);
   const wb = new ExcelJS.Workbook();
-  setWorkbookMetadata(wb, 'Solcast Week-Ahead Generation Forecast');
+  setWorkbookMetadata(wb, isMlSource ? 'ML Calibrated Week-Ahead Generation Forecast' : 'Solcast Week-Ahead Generation Forecast');
   const ws = wb.addWorksheet('Week-Ahead');
   ws.views = [{ state: 'frozen', ySplit: 1 }];
   // Compute column widths from actual content

@@ -14687,16 +14687,32 @@ def _dayahead_gen_lock_release(target_date) -> None:
     except Exception:
         pass
 
-def _delegate_run_dayahead(target_date: date, trigger: str = "auto_service") -> dict | None:
-    """Delegate day-ahead generation to the Node.js orchestrator.
+def _read_auto_horizon_days() -> int:
+    """Return configured auto day-ahead generation horizon in days (1..15, default 7)."""
+    val = _setting_float_or_none("forecastAutoHorizonDays", 1.0, 15.0)
+    if val is None:
+        return 7
+    return max(1, min(15, int(round(val))))
+
+
+def _delegate_run_dayahead_dates(target_dates: list[date], trigger: str = "auto_service") -> dict | None:
+    """Delegate one or more day-ahead target dates to the Node.js orchestrator.
 
     Returns the full response dict on success, or None on failure.
     Python truthiness is preserved: dict is truthy, None is falsy.
     """
+    dates = [d.isoformat() for d in (target_dates or [])]
+    if not dates:
+        return None
     port = os.getenv("ADSI_SERVER_PORT", "3500")
     url = f"http://127.0.0.1:{port}/api/internal/forecast/generate-auto"
-    target_s = target_date.isoformat()
-    log.info("Delegating day-ahead generation for %s to Node.js orchestrator at %s (trigger=%s)", target_s, url, trigger)
+    log.info(
+        "Delegating day-ahead generation for %s (%d day(s)) to Node.js orchestrator at %s (trigger=%s)",
+        f"{dates[0]}..{dates[-1]}" if len(dates) > 1 else dates[0],
+        len(dates),
+        url,
+        trigger,
+    )
     # T4.4 fix (Phase 2, 2026-04-14): DO NOT acquire the advisory lock before
     # delegating.  The Node orchestrator acquires the same file-lock itself
     # (see server/forecastGenLock.js), so if Python held it here Node would
@@ -14710,19 +14726,21 @@ def _delegate_run_dayahead(target_date: date, trigger: str = "auto_service") -> 
     #     the lock as BUSY and skip, preventing duplicate audit rows.
     #   - If Node is unreachable at all, no lock is ever created by Node,
     #     and the direct-fallback path acquires its own lock there.
+    timeout_s = max(180, min(900, 120 * len(dates)))
     try:
         resp = requests.post(url, json={
-            "dates": [target_s],
+            "dates": dates,
             "trigger": trigger,
-        }, timeout=180)
+        }, timeout=timeout_s)
         resp.raise_for_status()
         data = resp.json()
         if not data.get("ok"):
             log.error("Node.js orchestrator returned error: %s", data.get("error"))
             return None
         log.info(
-            "Delegation success for %s: provider_used=%s variant=%s freshness=%s total=%.1f kWh",
-            target_s,
+            "Delegation success for %s (%d day(s)): provider_used=%s variant=%s freshness=%s total=%.1f kWh",
+            f"{dates[0]}..{dates[-1]}" if len(dates) > 1 else dates[0],
+            len(dates),
             data.get("provider_used", "?"),
             data.get("variant", "?"),
             data.get("freshness", "?"),
@@ -14732,6 +14750,15 @@ def _delegate_run_dayahead(target_date: date, trigger: str = "auto_service") -> 
     except Exception as e:
         log.error("Failed to delegate generation to Node.js: %s", e)
         return None
+
+
+def _delegate_run_dayahead(target_date: date, trigger: str = "auto_service") -> dict | None:
+    """Delegate day-ahead generation to the Node.js orchestrator.
+
+    Returns the full response dict on success, or None on failure.
+    Python truthiness is preserved: dict is truthy, None is falsy.
+    """
+    return _delegate_run_dayahead_dates([target_date], trigger=trigger)
 
 def main() -> None:
     _clear_service_stop_file()
@@ -14825,22 +14852,27 @@ def main() -> None:
             da_today_in_db = _has_forecast_dayahead_in_db(today_s)
             target     = _resolve_service_target_date(today, now_h, da_today_in_db)
             target_s   = target.isoformat()
-            da_target_in_db = _has_forecast_dayahead_in_db(target_s)
+            horizon_days = _read_auto_horizon_days()
+            horizon_dates = [target + timedelta(days=i) for i in range(horizon_days)]
+            missing_horizon_dates = [
+                d for d in horizon_dates if not _has_forecast_dayahead_in_db(d.isoformat())
+            ]
+            da_target_in_db = len(missing_horizon_dates) == 0
 
             # """ Decide whether to run a forecast this loop """""""""""""""
             #
             # Run conditions (any one sufficient):
             #   A) Primary scheduled hour (DA_RUN_HOURS_PRIMARY) and we have not
             #      run this hour yet
-            #   B) Outside-solar target missing from DB:
-            #      today before sunrise, tomorrow after sunset
+            #   B) Outside-solar target horizon missing from DB:
+            #      today before sunrise, tomorrow..+horizon after sunset
             #   C) Today's forecast is missing and we are inside solar hours
             #      (morning recovery)
 
             run_scheduled = (now_h in DA_RUN_HOURS_PRIMARY) and (last_run_hour != now_h)
             # Outside-solar constant checker:
             #   00:00-04:59 -> ensure today's solar-window forecast exists
-            #   18:00-23:59 -> ensure tomorrow's solar-window forecast exists
+            #   18:00-23:59 -> ensure tomorrow..+horizon forecasts exist
             outside_solar = (now_h >= SOLAR_END_H) or (now_h < SOLAR_START_H)
             run_postsolar = outside_solar and (not da_target_in_db)
             run_recovery  = (SOLAR_START_H <= now_h < SOLAR_END_H) and (not da_today_in_db)
@@ -14855,9 +14887,12 @@ def main() -> None:
                 run_postsolar = False
 
             if run_scheduled or run_postsolar:
+                batch_dates = horizon_dates if run_scheduled else missing_horizon_dates
                 log.info(
-                    "Run trigger: target=%s scheduled=%s postsolar_check=%s failures=%d",
+                    "Run trigger: target=%s horizon=%d batch=%d scheduled=%s postsolar_check=%s failures=%d",
                     target_s,
+                    horizon_days,
+                    len(batch_dates),
                     run_scheduled,
                     run_postsolar,
                     _consecutive_failures,
@@ -14879,30 +14914,38 @@ def main() -> None:
                     if _service_stop_requested():
                         raise KeyboardInterrupt
 
-                    # Generate the resolved target day-ahead
-                    ok = _delegate_run_dayahead(target)
+                    # Generate the resolved horizon days via Node orchestrator
+                    ok = _delegate_run_dayahead_dates(batch_dates)
                     if not ok:
-                        log.warning("Node delegation failed in auto loop - attempting direct Python fallback for %s", target_s)
-                        # T4.4 fix: acquire advisory lock before direct fallback.
-                        _acquired = _dayahead_gen_lock_acquire(target, owner="auto_service_fallback")
-                        try:
-                            if not _acquired:
-                                log.warning(
-                                    "Auto loop fallback skipped for %s — generation lock held by another process.",
-                                    target_s,
-                                )
-                            else:
-                                _direct_result = run_dayahead(target, today, write_audit=True, audit_generator_mode="auto_service_fallback")
-                                if _direct_result:
-                                    log.info("Auto loop Python fallback generation succeeded for %s", target_s)
-                                    ok = True
+                        log.warning(
+                            "Node delegation failed in auto loop - attempting direct Python fallback for %d day(s)",
+                            len(batch_dates),
+                        )
+                        fb_ok = True
+                        for fb_date in batch_dates:
+                            fb_s = fb_date.isoformat()
+                            _acquired = _dayahead_gen_lock_acquire(fb_date, owner="auto_service_fallback")
+                            try:
+                                if not _acquired:
+                                    log.warning(
+                                        "Auto loop fallback skipped for %s — generation lock held by another process.",
+                                        fb_s,
+                                    )
+                                    fb_ok = False
                                 else:
-                                    log.error("Auto loop Python fallback generation also failed for %s", target_s)
-                        except Exception as _fb_exc:
-                            log.error("Auto loop Python fallback raised: %s", _fb_exc)
-                        finally:
-                            if _acquired:
-                                _dayahead_gen_lock_release(target)
+                                    _direct_result = run_dayahead(fb_date, today, write_audit=True, audit_generator_mode="auto_service_fallback")
+                                    if _direct_result:
+                                        log.info("Auto loop Python fallback generation succeeded for %s", fb_s)
+                                    else:
+                                        log.error("Auto loop Python fallback generation also failed for %s", fb_s)
+                                        fb_ok = False
+                            except Exception as _fb_exc:
+                                log.error("Auto loop Python fallback raised for %s: %s", fb_s, _fb_exc)
+                                fb_ok = False
+                            finally:
+                                if _acquired:
+                                    _dayahead_gen_lock_release(fb_date)
+                        ok = fb_ok
                 except Exception:
                     _consecutive_failures, _fail_cooldown_until, backoff = _register_forecast_failure(
                         _consecutive_failures,

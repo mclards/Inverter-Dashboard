@@ -695,20 +695,20 @@
               <div class="exp-title">Day-Ahead Forecast Export</div>
             </div>
             <div class="exp-desc">
-              Export either the standard day-ahead comparison workbook or the
-              clean average-table day-ahead forecast for the selected date.
+              Export calibrated ML day-ahead generation forecasts or raw Solcast snapshots
+              as a standard comparison workbook or clean average-table sheet.
             </div>
             <div class="exp-form">
               <label
                 >Source
-                <select id="expForecastSource" class="sel" title="Forecast data source: Analytics uses the trained ML model, Solcast uses stored API snapshots.">
-                  <option value="analytics">Analytics</option>
-                  <option value="solcast" selected>Solcast</option>
+                <select id="expForecastSource" class="sel" title="ML Calibrated applies local inverter calibration and corrections on top of Solcast; Solcast exports raw stored API/Toolkit snapshots scaled by nominal capacity.">
+                  <option value="analytics" selected>ML Calibrated (Solcast + Local ML)</option>
+                  <option value="solcast">Solcast (Raw Nameplate)</option>
                 </select>
               </label>
               <label
                 >Date<input type="date" id="expForecastDate" class="inp" title="Date for the day-ahead forecast export." />
-                <select id="expForecastDateSelect" class="sel" title="Select from dates that have stored Solcast snapshot data." hidden>
+                <select id="expForecastDateSelect" class="sel" title="Select from dates with generated ML or stored Solcast forecast data." hidden>
                   <option value="">Loading dates…</option>
                 </select>
               </label>
@@ -742,9 +742,9 @@
                 id="btnLoadForecastData"
                 class="btn btn-outline btn-full"
                 type="button"
-                title="Pull the freshest day-ahead snapshots directly from the Solcast Toolkit (number of days follows the Forecast Days setting on the Forecast page) into local storage so the export below has the latest data. Falls back to the latest stored snapshot if the Toolkit is unreachable. Works in any operation mode."
+                title="Generate missing calibrated ML day-ahead forecasts for the configured horizon, or pull fresh Solcast Toolkit snapshots when Source is Solcast."
               >
-                <span class="mdi mdi-cloud-download-outline" aria-hidden="true"></span><span>Load Data</span>
+                <span class="mdi mdi-auto-fix" aria-hidden="true"></span><span>Generate ML</span>
               </button>
               <button
                 id="btnRunForecastExport"
@@ -764,13 +764,19 @@
           <div class="exp-card">
             <div class="exp-head">
               <div class="exp-icon exp-icon-report"><span class="mdi mdi-weather-sunny-alert" aria-hidden="true"></span></div>
-              <div class="exp-title">Solcast Week-Ahead Export</div>
+              <div class="exp-title">Week-Ahead Forecast Export</div>
             </div>
             <div class="exp-desc">
-              Export the 7-day Solcast generation forecast as a 5-minute slot breakdown,
-              with highest and lowest MWh slots highlighted per day and daily totals.
+              Export the 7-day forecast (Days 1–7) using calibrated ML forecasts (recommended)
+              or raw Solcast snapshots, with daily peaks, lows, and MWh totals.
             </div>
             <div class="exp-form">
+              <label>Source
+                <select id="expWeekAheadSource" class="sel" title="ML Calibrated exports the 7-day calibrated ML pipeline (auto-generating any missing future days); Solcast exports raw Solcast snapshots scaled by nameplate.">
+                  <option value="ml" selected>ML Calibrated (Solcast + Local ML)</option>
+                  <option value="solcast">Solcast (Raw Nameplate)</option>
+                </select>
+              </label>
               <label>Resolution
                 <select id="expWeekAheadResolution" class="sel" title="Time resolution for the week-ahead export slots.">
                   <option value="5min">5-min</option>
@@ -791,7 +797,7 @@
                 id="btnRunWeekAheadExport"
                 class="btn btn-accent btn-full"
                 type="button"
-                title="Export the 7-day Solcast week-ahead forecast with 5-minute resolution."
+                title="Export the 7-day week-ahead forecast from the selected source."
               >
                 <span class="mdi mdi-download-outline" aria-hidden="true"></span><span>Export</span>
               </button>
@@ -1080,14 +1086,37 @@
                 </div>
                 <div id="fcPanelProvider" class="card-tab-panel active" data-card-tab-panel="provider" role="tabpanel" aria-labelledby="fcTabProvider">
                   <div class="settings-subsection forecast-provider-panel">
+                    <div class="settings-subtitle">Provider &amp; Auto-Generation Schedule</div>
                     <div class="srow">
                       <label>Forecast Source
-                        <select id="setForecastProvider" class="sel" title="Active day-ahead forecast source. Local ML uses the trained model; Solcast pulls external forecasts from the Solcast API.">
-                          <option value="ml_local">Local ML (Current)</option>
-                          <option value="solcast">Solcast</option>
+                        <select id="setForecastProvider" class="sel" title="ML Calibrated calibrates Solcast irradiances using local inverter physics, node losses, and intraday/clear-sky corrections. Solcast Direct scales raw Solcast snapshots by nameplate capacity.">
+                          <option value="ml_local">ML Calibrated (Solcast + Local ML)</option>
+                          <option value="solcast">Solcast Direct (Raw Nameplate)</option>
                         </select>
                       </label>
+                      <label>Auto-Generate Horizon
+                        <select id="setForecastAutoHorizonDays" class="sel" title="Number of consecutive future days (from tomorrow) the 18:00–19:00 and 05:00 PHT schedulers keep calibrated in the database.">
+                          <option value="1">1 Day (Tomorrow only)</option>
+                          <option value="2">2 Days</option>
+                          <option value="3">3 Days</option>
+                          <option value="5">5 Days</option>
+                          <option value="7" selected>7 Days (Week-Ahead)</option>
+                          <option value="10">10 Days</option>
+                          <option value="14">14 Days</option>
+                          <option value="15">15 Days (Max Toolkit)</option>
+                        </select>
+                      </label>
+                      <div style="grid-column:1 / -1;display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;padding-top:4px;">
+                        <label for="genDayCount" style="min-width:120px;">Manual Days Ahead
+                          <input type="number" id="genDayCount" class="inp" min="1" max="15" step="1" value="7" title="Number of consecutive days ahead to generate or recalibrate right now (1–15)." />
+                        </label>
+                        <button id="btnDayAheadGenerate" class="btn btn-accent analytics-gen-btn" type="button" title="Run calibrated day-ahead generation immediately via the active gateway engine.">
+                          <span class="mdi mdi-auto-fix" aria-hidden="true"></span><span>Generate Now</span>
+                        </button>
+                        <span class="smsg" id="genDayResult"></span>
+                      </div>
                     </div>
+                    <div class="smsg" id="forecastSourceHint" style="margin-top:6px;"></div>
                   </div>
                 </div>
                 <div id="fcPanelAccess" class="card-tab-panel" data-card-tab-panel="access" role="tabpanel" aria-labelledby="fcTabAccess" hidden>
@@ -1209,6 +1238,7 @@
                 </div>
                 <div id="fcPanelTuning" class="card-tab-panel" data-card-tab-panel="tuning" role="tabpanel" aria-labelledby="fcTabTuning" hidden>
                   <div class="settings-subsection forecast-tuning-panel">
+                    <div class="settings-subtitle">Model Tuning Overrides</div>
                     <div class="srow">
                       <label>Est-actual Weight<input type="number" id="setForecastEstActualWeight" class="inp" step="0.01" min="0.5" max="1" placeholder="auto" title="Manual override of the satellite est-actual training weight (0.50–1.00)." /></label>
                       <label>Intraday Blend Max<input type="number" id="setForecastIntradayBlendMax" class="inp" step="0.01" min="0" max="1" placeholder="0.72" title="Caps how strongly intraday observed corrections are applied." /></label>
@@ -3780,7 +3810,7 @@ Hover any pill in the column for the row-specific explanation.">Anchor</th>
 
     <script defer src="js/jsmpeg.min.js"></script>
     <script defer src="/vendor/hls.min.js"></script>
-    <script defer src="js/app.js?v=2.1.58"></script>
+    <script defer src="js/app.js?v=2.1.59"></script>
 
     <!-- Cap Schedule Form Modal -->
     <div id="capScheduleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="capScheduleFormTitle">

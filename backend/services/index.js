@@ -8685,6 +8685,7 @@ function ensurePersistedSettings() {
     operatorName: "OPERATOR",
     retainDays: "90",
     forecastProvider: "ml_local",
+    forecastAutoHorizonDays: "7",
     solcastBaseUrl: "https://api.solcast.com.au",
     solcastAccessMode: SOLCAST_ACCESS_MODE_TOOLKIT,
     solcastApiKey: "",
@@ -8769,6 +8770,7 @@ function buildDefaultSettingsSnapshot() {
     operatorName: "OPERATOR",
     retainDays: 90,
     forecastProvider: "ml_local",
+    forecastAutoHorizonDays: 7,
     solcastBaseUrl: "https://api.solcast.com.au",
     solcastAccessMode: SOLCAST_ACCESS_MODE_TOOLKIT,
     solcastApiKey: "",
@@ -8870,6 +8872,12 @@ function buildSettingsSnapshot() {
         .toLowerCase() === "solcast"
         ? "solcast"
         : "ml_local",
+    forecastAutoHorizonDays: clampInt(
+      getSetting("forecastAutoHorizonDays", defaults.forecastAutoHorizonDays),
+      1,
+      15,
+      7,
+    ),
     solcastBaseUrl: getSetting("solcastBaseUrl", defaults.solcastBaseUrl),
     solcastAccessMode: normalizeSolcastAccessMode(
       getSetting("solcastAccessMode", defaults.solcastAccessMode),
@@ -9141,6 +9149,10 @@ function readForecastProvider() {
     .toLowerCase() === "solcast"
     ? "solcast"
     : "ml_local";
+}
+
+function readForecastAutoHorizonDays() {
+  return clampInt(getSetting("forecastAutoHorizonDays", "7"), 1, 15, 7);
 }
 
 function normalizeSolcastAccessMode(value) {
@@ -10688,6 +10700,115 @@ function querySlotRowsForWeekAhead(dates) {
       forecastHiKwh: Number(r.forecast_hi_kwh || 0),
     };
   });
+}
+
+function countCalibratedDayAheadSlotsMap(dates) {
+  const counts = {};
+  for (const d of dates || []) counts[d] = 0;
+  if (!dates || !dates.length) return counts;
+  const rows = db.prepare(
+    `SELECT date, COUNT(*) AS n
+     FROM forecast_dayahead
+     WHERE date IN (${dates.map(() => "?").join(",")})
+       AND slot >= 60 AND slot < 216
+     GROUP BY date`,
+  ).all(...dates);
+  for (const r of rows) counts[r.date] = Number(r.n || 0);
+  return counts;
+}
+
+function queryMlWeekAheadDays(baseDateTz) {
+  const dates = [];
+  for (let i = 1; i <= 7; i++) dates.push(addDaysIso(baseDateTz, i));
+  const counts = countCalibratedDayAheadSlotsMap(dates);
+  const mlDates = dates.filter((d) => (counts[d] || 0) >= 100);
+  const scDates = dates.filter((d) => (counts[d] || 0) < 100);
+  const byDay = {};
+  for (const d of dates) {
+    byDay[d] = {
+      date: d,
+      totalKwh: 0,
+      totalLoKwh: 0,
+      totalHiKwh: 0,
+      slots: 0,
+      pulledTs: null,
+      hasData: false,
+      source: mlDates.includes(d) ? "ml" : "solcast_fallback",
+    };
+  }
+  if (mlDates.length) {
+    const rows = db.prepare(
+      `SELECT date, slot, kwh_inc, kwh_lo, kwh_hi, updated_ts
+       FROM forecast_dayahead
+       WHERE date IN (${mlDates.map(() => "?").join(",")})
+         AND slot >= 60 AND slot < 216
+       ORDER BY date, slot`,
+    ).all(...mlDates);
+    for (const r of rows) {
+      const d = byDay[r.date];
+      if (!d) continue;
+      d.totalKwh += Number(r.kwh_inc || 0);
+      d.totalLoKwh += Number(r.kwh_lo || 0);
+      d.totalHiKwh += Number(r.kwh_hi || 0);
+      d.slots++;
+      if (r.updated_ts) d.pulledTs = Math.max(d.pulledTs ?? 0, Number(r.updated_ts));
+      d.hasData = true;
+    }
+  }
+  if (scDates.length) {
+    const scRows = db.prepare(
+      `SELECT forecast_day, slot, forecast_kwh, forecast_lo_kwh, forecast_hi_kwh, pulled_ts
+       FROM solcast_snapshots
+       WHERE forecast_day IN (${scDates.map(() => "?").join(",")})
+       ORDER BY forecast_day, slot`,
+    ).all(...scDates);
+    for (const r of scRows) {
+      const d = byDay[r.forecast_day];
+      if (!d) continue;
+      d.totalKwh += Number(r.forecast_kwh || 0);
+      d.totalLoKwh += Number(r.forecast_lo_kwh || 0);
+      d.totalHiKwh += Number(r.forecast_hi_kwh || 0);
+      d.slots++;
+      if (r.pulled_ts) d.pulledTs = Math.max(d.pulledTs ?? 0, Number(r.pulled_ts));
+      d.hasData = true;
+    }
+  }
+  return Object.values(byDay);
+}
+
+function queryMlSlotRowsForWeekAhead(dates) {
+  if (!dates || !dates.length) return [];
+  const counts = countCalibratedDayAheadSlotsMap(dates);
+  const mlDates = dates.filter((d) => (counts[d] || 0) >= 100);
+  const scDates = dates.filter((d) => (counts[d] || 0) < 100);
+  const combined = [];
+  if (mlDates.length) {
+    const rows = db.prepare(
+      `SELECT date, slot, kwh_inc, kwh_lo, kwh_hi
+       FROM forecast_dayahead
+       WHERE date IN (${mlDates.map(() => "?").join(",")})
+         AND slot >= 60 AND slot < 216
+       ORDER BY date, slot`,
+    ).all(...mlDates);
+    for (const r of rows) {
+      const slotNum = Number(r.slot || 0);
+      const hh = Math.floor((slotNum * 5) / 60);
+      const mm = (slotNum * 5) % 60;
+      combined.push({
+        date: r.date,
+        slot: slotNum,
+        time: `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`,
+        forecastKwh: Number(r.kwh_inc || 0),
+        forecastLoKwh: Number(r.kwh_lo || 0),
+        forecastHiKwh: Number(r.kwh_hi || 0),
+      });
+    }
+  }
+  if (scDates.length) {
+    combined.push(...querySlotRowsForWeekAhead(scDates));
+  }
+  combined.sort((a, b) => a.date.localeCompare(b.date) || a.slot - b.slot);
+  return combined;
 }
 
 async function fetchWeatherWithRetry(url, opts = {}, maxRetries = 2) {
@@ -21678,6 +21799,7 @@ app.post("/api/settings", async (req, res) => {
     operatorName,
     retainDays,
     forecastProvider,
+    forecastAutoHorizonDays,
     solcastBaseUrl,
     solcastAccessMode,
     solcastApiKey,
@@ -21822,6 +21944,15 @@ app.post("/api/settings", async (req, res) => {
         .json({ ok: false, error: "Invalid forecastProvider" });
     }
     updates.forecastProvider = provider;
+  }
+  if (forecastAutoHorizonDays !== undefined) {
+    const horizon = Number(forecastAutoHorizonDays);
+    if (!Number.isFinite(horizon) || Math.trunc(horizon) < 1 || Math.trunc(horizon) > 15) {
+      return res
+        .status(400)
+        .json({ ok: false, error: "forecastAutoHorizonDays must be between 1 and 15" });
+    }
+    updates.forecastAutoHorizonDays = String(Math.trunc(horizon));
   }
   if (solcastBaseUrl !== undefined) {
     const base = String(solcastBaseUrl || "").trim();
@@ -23768,6 +23899,56 @@ app.post("/api/export/solcast-week-ahead", async (req, res) => {
     const dates = Array.from({ length: 7 }, (_, i) => addDaysIso(baseDate, i + 1));
     const format = String(req.body?.format || "xlsx").trim().toLowerCase();
     const resolution = String(req.body?.resolution || "1hr").trim().toLowerCase();
+    const source = String(req.body?.source || "solcast").trim().toLowerCase() === "ml" ? "ml" : "solcast";
+
+    if (source === "ml") {
+      if (isRemoteMode()) {
+        return res.json(
+          await downloadRemoteExportToLocal("/api/export/solcast-week-ahead", req.body || {}),
+        );
+      }
+      const countsBefore = countCalibratedDayAheadSlotsMap(dates);
+      const missingDates = dates.filter((d) => (countsBefore[d] || 0) < 100);
+      if (missingDates.length > 0 && !forecastGenerating) {
+        forecastGenerating = true;
+        try {
+          await runDayAheadGenerationPlan({
+            dates: missingDates,
+            trigger: "manual_api",
+            expectedProvider: "ml_local",
+            replaceExisting: false,
+          });
+        } catch (genErr) {
+          console.warn(`[week-ahead] ML calibration for missing dates [${missingDates.join(",")}] failed:`, genErr.message);
+        } finally {
+          forecastGenerating = false;
+        }
+      }
+      const days = queryMlWeekAheadDays(baseDate);
+      const slotRows = queryMlSlotRowsForWeekAhead(dates);
+      const calibratedDays = days.filter((d) => d.source === "ml").length;
+      const fallbackDays = days.length - calibratedDays;
+      const rawOutPath = await runGatewayExportJob("solcast-week-ahead", () =>
+        exporter.exportSolcastWeekAhead({
+          days,
+          slotRows,
+          format,
+          resolution,
+          startDay: dates[0],
+          endDay: dates[dates.length - 1],
+          source: "ml",
+        }),
+      );
+      const outPath = await exporter.ensureForecastExportSubfolder(rawOutPath, "Analytics/Week-Ahead");
+      return res.json(buildExportResult(outPath, {
+        baseDate,
+        days: days.length,
+        source: "ml",
+        calibratedDays,
+        fallbackDays,
+      }));
+    }
+
     // Mirror the Toolkit Preview fetch: compute hours the same way the preview endpoint does
     // (startDay=dates[0], dayCount=7, availableSpan=SOLCAST_TOOLKIT_PREVIEW_MAX_DAYS=7).
     // For a week starting tomorrow this yields (1+7+1)*24=216 → capped to 192 h, which fully
@@ -23789,10 +23970,11 @@ app.post("/api/export/solcast-week-ahead", async (req, res) => {
         resolution,
         startDay: dates[0],
         endDay: dates[dates.length - 1],
+        source: "solcast",
       }),
     );
     const outPath = await exporter.ensureForecastExportSubfolder(rawOutPath, "Solcast/Week-Ahead");
-    return res.json(buildExportResult(outPath, { baseDate, days: days.length }));
+    return res.json(buildExportResult(outPath, { baseDate, days: days.length, source: "solcast" }));
   } catch (err) {
     return sendExportRouteError(res, err, "solcast-week-ahead");
   }
@@ -24996,6 +25178,11 @@ function normalizeForecastExportRelativePathForRoute(routePath, relativePath, pa
     const subFolder = source === "solcast" ? "Solcast/Day-Ahead" : "Analytics/Day-Ahead";
     return exporter.rewriteForecastExportRelativePath(relativePath, subFolder);
   }
+  if (route === "/api/export/solcast-week-ahead") {
+    const source = String(payload?.source || "solcast").trim().toLowerCase();
+    const subFolder = source === "ml" ? "Analytics/Week-Ahead" : "Solcast/Week-Ahead";
+    return exporter.rewriteForecastExportRelativePath(relativePath, subFolder);
+  }
   if (route === "/api/export/solcast-preview") {
     return exporter.rewriteForecastExportRelativePath(relativePath, "Solcast/Preview");
   }
@@ -25606,24 +25793,29 @@ for (const cronExpr of ["30 4 * * *", "30 9 * * *", "30 18 * * *", "0 20 * * *",
     });
     try {
       if (isRemoteMode()) return;
-      const tomorrow = addDaysIso(localDateStr(), 1);
+      const horizonDays = readForecastAutoHorizonDays();
+      const targetDates = Array.from({ length: horizonDays }, (_, i) => addDaysIso(localDateStr(), i + 1));
+      const tomorrow = targetDates[0];
       try {
         const existing = countDayAheadSolarWindowRows(tomorrow);
         const quality = assessTomorrowForecastQuality(tomorrow);
-        if (quality === "healthy") {
-          console.log(`[Cron:forecast] Day-ahead for ${tomorrow} already exists (${existing} solar slots) and quality is healthy - skip`);
+        const slotCounts = countCalibratedDayAheadSlotsMap(targetDates);
+        const missingHorizon = targetDates.filter((d) => (slotCounts[d] || 0) < 100);
+        if (quality === "healthy" && missingHorizon.length === 0) {
+          console.log(`[Cron:forecast] Horizon ${targetDates[0]}..${targetDates[targetDates.length - 1]} (${horizonDays}d) already healthy (${existing} solar slots for tomorrow) - skip`);
           return;
         }
-        console.log(`[Cron:forecast] Day-ahead for ${tomorrow} triggers fallback. Quality: ${quality} (${existing}/${FORECAST_SOLAR_SLOT_COUNT} slots). Triggering Node fallback generator.`);
+        const datesToGenerate = quality === "healthy" ? missingHorizon : targetDates;
+        console.log(`[Cron:forecast] Generating ${datesToGenerate.length}/${horizonDays} horizon day(s) (${datesToGenerate[0]}..${datesToGenerate[datesToGenerate.length - 1]}). Tomorrow quality=${quality} (${existing}/${FORECAST_SOLAR_SLOT_COUNT} slots).`);
         // M4 fix: re-check concurrency before generation to close race window
         if (forecastGenerating) {
           console.warn(`[Cron:forecast] skipping ${cronExpr} — manual generation started during quality assessment`);
           return;
         }
         const genPromise = runDayAheadGenerationPlan({
-          dates: [tomorrow],
+          dates: datesToGenerate,
           trigger: "node_fallback",
-          replaceExisting: true,
+          replaceExisting: quality !== "healthy",
         });
         // If the timeout wins the race, the generation promise becomes an
         // orphan — attach a no-op catch so its late rejection isn't reported
@@ -25631,7 +25823,7 @@ for (const cronExpr of ["30 4 * * *", "30 9 * * *", "30 18 * * *", "0 20 * * *",
         genPromise.catch(() => {});
         const result = await Promise.race([genPromise, cronTimeout]);
         console.log(
-          `[Cron:forecast] Day-ahead for ${tomorrow} generated via Node fallback (provider=${result?.provider_used}, variant=${result?.forecast_variant}, ${result?.durationMs || 0}ms)`,
+          `[Cron:forecast] Horizon ${datesToGenerate[0]}..${datesToGenerate[datesToGenerate.length - 1]} generated via Node fallback (provider=${result?.provider_used}, variant=${result?.forecast_variant}, ${result?.durationMs || 0}ms)`,
         );
         // M12: notify connected clients that new forecast data is available
         try { broadcastUpdate && broadcastUpdate({ type: "live" }); } catch {}

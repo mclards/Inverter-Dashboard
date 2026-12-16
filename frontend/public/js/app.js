@@ -2247,7 +2247,7 @@ const EXPORT_DATE_FIELD_IDS = [
   "expAuditDate",
 ];
 const EXPORT_NUM_FIELD_RULES = {
-  genDayCount: { min: 1, max: 31, fallback: 1 },
+  genDayCount: { min: 1, max: 15, fallback: 7 },
   expAlarmMinDurationSec: { min: 0, max: 86400, fallback: 0 },
   expInvDataInterval: { min: 1, max: 60, fallback: 1 },
 };
@@ -4557,17 +4557,17 @@ function isRemoteSnapshotRetainedClient(healthRaw = null) {
 
 function syncDayAheadGeneratorAvailability() {
   const input = $("genDayCount");
-  const btn = document.querySelector(".analytics-gen-btn");
+  const btn = $("btnDayAheadGenerate") || document.querySelector(".analytics-gen-btn");
   const res = $("genDayResult");
   if (input) {
     input.disabled = false;
     input.readOnly = false;
-    input.title = "Number of days ahead to generate (1..31)";
+    input.title = "Number of days ahead to generate (1..15)";
   }
   if (btn) {
     btn.disabled = false;
     btn.setAttribute("aria-disabled", "false");
-    btn.title = "Generate day-ahead forecast via active gateway engine";
+    btn.title = "Run calibrated day-ahead generation immediately via active gateway engine";
   }
   if (res && res.textContent && /unavailable in Remote mode/i.test(String(res.textContent))) {
     res.textContent = "";
@@ -7283,6 +7283,10 @@ async function loadSettings() {
     if ($("setCsvPath")) $("setCsvPath").value = s.csvSavePath || "";
     if ($("setRetainDays")) $("setRetainDays").value = s.retainDays || 90;
     if ($("setForecastProvider")) $("setForecastProvider").value = s.forecastProvider || "ml_local";
+    if ($("setForecastAutoHorizonDays")) {
+      const h = Math.min(15, Math.max(1, Math.trunc(Number(s.forecastAutoHorizonDays || 7) || 7)));
+      $("setForecastAutoHorizonDays").value = String(h);
+    }
     if ($("setForecastEstActualWeight")) $("setForecastEstActualWeight").value = s.forecastEstActualWeight ?? "";
     if ($("setForecastIntradayBlendMax")) $("setForecastIntradayBlendMax").value = s.forecastIntradayBlendMax ?? "";
     if ($("setForecastVirtualNowcastMode")) $("setForecastVirtualNowcastMode").value = ["off", "shadow", "active"].includes(String(s.forecastVirtualNowcastMode || "off").toLowerCase()) ? String(s.forecastVirtualNowcastMode || "off").toLowerCase() : "off";
@@ -7414,6 +7418,17 @@ function syncForecastProviderUi() {
   if (previewUnit) previewUnit.disabled = apiMode;
   if (previewBtn) previewBtn.disabled = apiMode;
   if (apiMode) clearSolcastPreview(false);
+  const horizonDays = Math.min(
+    15,
+    Math.max(1, Math.trunc(Number($("setForecastAutoHorizonDays")?.value || State.settings?.forecastAutoHorizonDays || 7) || 7)),
+  );
+  const hint = $("forecastSourceHint");
+  if (hint) {
+    hint.className = "smsg";
+    hint.textContent = provider === "solcast"
+      ? `Active pipeline: publishes raw Solcast P50 snapshots scaled by plant nameplate capacity directly. Auto-horizon checks the next ${horizonDays} day(s) at 18:00–19:00 & 05:00 PHT.`
+      : `Active pipeline: calibrates Solcast irradiances using local inverter physics, active node counts, and clear-sky/intraday corrections. Auto-horizon keeps the next ${horizonDays} day(s) calibrated at 18:00–19:00 & 05:00 PHT.`;
+  }
   updateForecastSidebarSummary();
 }
 
@@ -8633,6 +8648,10 @@ async function saveSettings() {
     csvSavePath: $("setCsvPath")?.value ?? State.settings.csvSavePath ?? "",
     retainDays: Number($("setRetainDays")?.value ?? State.settings.retainDays ?? 90),
     forecastProvider: $("setForecastProvider")?.value ?? State.settings.forecastProvider ?? "ml_local",
+    forecastAutoHorizonDays: String(Math.min(
+      15,
+      Math.max(1, Math.trunc(Number($("setForecastAutoHorizonDays")?.value ?? State.settings.forecastAutoHorizonDays ?? 7) || 7)),
+    )),
     forecastEstActualWeight: (() => {
       const raw = String($("setForecastEstActualWeight")?.value ?? State.settings.forecastEstActualWeight ?? "").trim();
       if (!raw) return "";
@@ -22342,35 +22361,6 @@ function ensureAnalyticsCards() {
       </div>
     </div>
     <div class="analytics-gen-dls-grid">
-      <div class="analytics-gen-wrap">
-        <div class="analytics-side-label">Day-ahead Generator</div>
-        <div class="analytics-gen-row">
-          <label for="genDayCount" class="analytics-gen-field">
-            <span class="analytics-gen-label">Days</span>
-            <input
-              type="number"
-              id="genDayCount"
-              class="inp analytics-gen-input"
-              min="1"
-              max="31"
-              step="1"
-              value="1"
-              title="Number of consecutive days to generate day-ahead forecasts for (1-31)."
-            />
-          </label>
-          <div class="analytics-gen-actions">
-            <button
-              id="btnDayAheadGenerate"
-              class="btn btn-accent analytics-gen-btn"
-              type="button"
-              title="Generate day-ahead forecast from the selected date."
-            >
-              Generate
-            </button>
-          </div>
-        </div>
-        <div class="exp-result analytics-gen-result" id="genDayResult"></div>
-      </div>
       <div class="analytics-dls-wrap" id="anaSubstationMeterWrap" style="display:none;">
         <div class="analytics-side-label">DLS Upload</div>
         <div class="analytics-dls-row">
@@ -22468,13 +22458,6 @@ function ensureAnalyticsCards() {
     btn.addEventListener("click", () => activateSideTab(btn.dataset.tab));
   });
 
-  const savedDayCount = Number(State.settings?.exportUiState?.genDayCount || 1);
-  const genInput = totalSideCard.querySelector("#genDayCount");
-  if (genInput && Number.isFinite(savedDayCount)) {
-    genInput.value = String(
-      Math.min(31, Math.max(1, Math.trunc(savedDayCount))),
-    );
-  }
   bindExportUiStatePersistence();
   syncDayAheadGeneratorAvailability();
 
@@ -23868,11 +23851,98 @@ function syncForecastDatePickerToSource(source) {
   const sel = $("expForecastDateSelect");
   if (input) input.hidden = true;
   if (sel) sel.hidden = false;
+  const loadBtn = $("btnLoadForecastData");
+  if (loadBtn) {
+    const isSolcast = String(source || "analytics").trim().toLowerCase() === "solcast";
+    const iconEl = loadBtn.querySelector(".mdi");
+    const labelEl = loadBtn.querySelector("span:last-child");
+    if (iconEl) {
+      iconEl.className = isSolcast ? "mdi mdi-cloud-download-outline" : "mdi mdi-auto-fix";
+    }
+    if (labelEl) {
+      labelEl.textContent = isSolcast ? "Load Data" : "Generate ML";
+    }
+    loadBtn.title = isSolcast
+      ? "Pull the freshest day-ahead snapshots directly from the Solcast Toolkit into local storage so the export below has the latest data."
+      : "Run calibrated ML day-ahead generation for the configured horizon so exported dates are up to date.";
+  }
   loadForecastDateOptions(source).catch(() => {});
 }
 
+async function pollForecastGenerationJob(jobId, onProgress) {
+  const startedAt = Date.now();
+  return new Promise((resolve, reject) => {
+    const MAX_POLL_MS = 15 * 60 * 1000;
+    const tOut = setTimeout(() => {
+      clearInterval(iv);
+      reject(new Error("Forecast generation timed out after 15 minutes."));
+    }, MAX_POLL_MS);
+    const iv = setInterval(async () => {
+      try {
+        const elapsed = Math.round((Date.now() - startedAt) / 1000);
+        if (typeof onProgress === "function") onProgress(elapsed);
+        const status = await api(`/api/forecast/generate/status/${jobId}`, "GET");
+        if (status.status === "done") {
+          clearInterval(iv);
+          clearTimeout(tOut);
+          resolve(status);
+        } else if (status.status === "error") {
+          clearInterval(iv);
+          clearTimeout(tOut);
+          reject(new Error(status.error || "Generation failed."));
+        }
+      } catch (e) {
+        clearInterval(iv);
+        clearTimeout(tOut);
+        reject(e);
+      }
+    }, 2000);
+  });
+}
+
 async function loadForecastSolcastData() {
+  const source = String($("expForecastSource")?.value || "analytics").trim().toLowerCase();
   const res = $("expForecastResult");
+  if (source !== "solcast") {
+    const dayCount = Math.min(
+      15,
+      Math.max(1, Math.trunc(Number($("setForecastAutoHorizonDays")?.value || State.settings?.forecastAutoHorizonDays || 7) || 7)),
+    );
+    if (res) {
+      res.className = "exp-result";
+      res.textContent = `Generating calibrated ML forecast (${dayCount} day(s))…`;
+    }
+    setExportButtonState("btnLoadForecastData", "loading");
+    try {
+      const startReply = await api("/api/forecast/generate", "POST", {
+        mode: "dayahead-days",
+        dayCount,
+        async: true,
+      });
+      const jobId = startReply?.jobId;
+      if (!jobId) throw new Error(startReply?.error || "Generation failed to start.");
+      const r = await pollForecastGenerationJob(jobId, (elapsed) => {
+        if (res) res.textContent = `Generating calibrated ML forecast (${dayCount} day(s))… (${elapsed}s)`;
+      });
+      await loadForecastDateOptions("analytics").catch(() => {});
+      if (res) {
+        const start = r?.dates?.[0] || "";
+        const end = r?.dates?.[r.dates?.length - 1] || "";
+        const durS = r?.elapsedMs ? ` in ${Math.round(r.elapsedMs / 1000)}s` : "";
+        res.className = "exp-result";
+        res.textContent = `✔ Generated ${Number(r?.count || 0)} calibrated ML day(s) (${start} to ${end})${durS}.`;
+      }
+      setExportButtonState("btnLoadForecastData", "ok");
+    } catch (e) {
+      if (res) {
+        res.className = "exp-result error";
+        res.textContent = "✗ " + e.message;
+      }
+      setExportButtonState("btnLoadForecastData", "fail");
+    }
+    return;
+  }
+
   if (res) {
     res.className = "exp-result";
     res.textContent = "Loading freshest Solcast day-ahead data…";
@@ -23968,13 +24038,21 @@ async function runForecastActualExport() {
 }
 
 async function runSolcastWeekAheadExport() {
+  const source = String($("expWeekAheadSource")?.value || "ml").trim().toLowerCase() === "solcast"
+    ? "solcast"
+    : "ml";
   const res = $("expWeekAheadResult");
-  if (res) { res.className = "exp-result"; res.textContent = "Exporting…"; }
+  if (res) {
+    res.className = "exp-result";
+    res.textContent = source === "ml"
+      ? "Exporting calibrated ML week-ahead forecast…"
+      : "Exporting raw Solcast week-ahead forecast…";
+  }
   setExportButtonState("btnRunWeekAheadExport", "loading");
   try {
     const format = $("expWeekAheadFormat")?.value || "xlsx";
     const resolution = $("expWeekAheadResolution")?.value || "1hr";
-    const r = await api("/api/export/solcast-week-ahead", "POST", { format, resolution });
+    const r = await api("/api/export/solcast-week-ahead", "POST", { source, format, resolution });
     await handleExportSuccess(r, res);
     setExportButtonState("btnRunWeekAheadExport", "ok");
   } catch (e) {
@@ -23995,8 +24073,8 @@ function getAnalyticsForecastExportResolution() {
 async function runDayAheadGeneration() {
   await persistExportUiState().catch(() => {});
   const dayCount = Math.min(
-    31,
-    Math.max(1, Math.trunc(Number($("genDayCount")?.value || 1))),
+    15,
+    Math.max(1, Math.trunc(Number($("genDayCount")?.value || 7) || 7)),
   );
   const res = $("genDayResult");
   if (res) {
@@ -24013,33 +24091,8 @@ async function runDayAheadGeneration() {
     const jobId = startReply?.jobId;
     if (!jobId) throw new Error(startReply?.error || "Generation failed to start.");
 
-    // Poll every 2 s and show elapsed time so the user knows work is happening.
-    // Hard cap at 15 min to prevent indefinite resource consumption if the job
-    // becomes orphaned (server restart, DB corruption, etc.).
-    const startedAt = Date.now();
-    const r = await new Promise((resolve, reject) => {
-      const MAX_POLL_MS = 15 * 60 * 1000;
-      const tOut = setTimeout(() => {
-        clearInterval(iv);
-        reject(new Error("Forecast generation timed out after 15 minutes."));
-      }, MAX_POLL_MS);
-      const iv = setInterval(async () => {
-        try {
-          const elapsed = Math.round((Date.now() - startedAt) / 1000);
-          if (res) res.textContent = `Generating… (${elapsed}s)`;
-          const status = await api(`/api/forecast/generate/status/${jobId}`, "GET");
-          if (status.status === "done") {
-            clearInterval(iv); clearTimeout(tOut);
-            resolve(status);
-          } else if (status.status === "error") {
-            clearInterval(iv); clearTimeout(tOut);
-            reject(new Error(status.error || "Generation failed."));
-          }
-        } catch (e) {
-          clearInterval(iv); clearTimeout(tOut);
-          reject(e);
-        }
-      }, 2000);
+    const r = await pollForecastGenerationJob(jobId, (elapsed) => {
+      if (res) res.textContent = `Generating… (${elapsed}s)`;
     });
 
     if (res) {
@@ -24047,8 +24100,8 @@ async function runDayAheadGeneration() {
       const start = r?.dates?.[0] || "";
       const end = r?.dates?.[r.dates?.length - 1] || "";
       const provider = String(r?.providerUsed || "ml_local")
-        .replace("ml_local", "Local ML")
-        .replace("solcast", "Solcast");
+        .replace("ml_local", "ML Calibrated (Solcast + Local ML)")
+        .replace("solcast", "Solcast Direct");
       const fb = r?.fallbackUsed ? " (fallback)" : "";
       const solcastInfo = r?.solcastPull?.pulled ? " + Solcast" : "";
       const durS = r?.elapsedMs ? ` in ${Math.round(r.elapsedMs / 1000)}s` : "";
@@ -28976,6 +29029,9 @@ function bindEventHandlers() {
   );
 
   // Settings page
+  $("setForecastProvider")?.addEventListener("change", syncForecastProviderUi);
+  $("setForecastAutoHorizonDays")?.addEventListener("change", syncForecastProviderUi);
+  $("btnDayAheadGenerate")?.addEventListener("click", runDayAheadGeneration);
   $("btnSolcastSaveTest")?.addEventListener("click", saveAndTestSolcast);
   $("btnSolcastPreviewRefresh")?.addEventListener("click", () =>
     loadSolcastPreview({ silent: false }).catch(() => {}),
@@ -29233,11 +29289,8 @@ function bindEventHandlers() {
     ackAlarm(id, ackBtn);
   });
 
-  // Analytics day-ahead buttons (delegated on page container; rendered lazily by ensureAnalyticsCards)
+  // Analytics action buttons (delegated on page container; rendered lazily by ensureAnalyticsCards)
   $("page-analytics")?.addEventListener("click", (e) => {
-    if (e.target.closest("#btnDayAheadGenerate")) {
-      runDayAheadGeneration();
-    }
     if (e.target.closest("#btnSubstationMeter")) {
       openSubstationMeterModal();
     }

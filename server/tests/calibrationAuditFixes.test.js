@@ -241,8 +241,11 @@ function testStaticAuditInvariants() {
 
   // Port 7128 selector & cabinet scope in Firmware Upgrade modal
   assert.ok(indexHtml.includes('id="fwTcpProto"'), "index.html must expose #fwTcpProto selector");
+  assert.ok(!indexHtml.includes('value="mbap502"'), "index.html must not expose blocked mbap502 option");
+  assert.ok(indexHtml.includes('id="fwQuickFiles"'), "index.html must expose #fwQuickFiles quick-pick bar");
   assert.ok(indexHtml.includes('id="fwScope"'), "index.html must expose #fwScope selector");
-  assert.ok(indexHtml.includes('<option value="64">64 (136 B &mdash; EKI)</option>'), "index.html must expose 64-word EKI frame length");
+  assert.ok(indexHtml.includes('<option value="64">64 (136 B &mdash; compact)</option>'), "index.html must expose 64-word compact frame length");
+  assert.ok(calibSrv.includes('app.get("/api/firmware/transport-check"'), "calibratorServer must expose /api/firmware/transport-check");
   assert.ok(appJs.includes("tcp_protocol: p.tcp_protocol"), "app.js must send tcp_protocol on firmware requests");
   assert.ok(appJs.includes("/api/firmware/flash-cabinet"), "app.js must call /api/firmware/flash-cabinet for cabinet updates");
 
@@ -323,10 +326,51 @@ async function testCabinetCheckUnifiedRoute() {
   assert.strictEqual(okRes.body.summary.queried_count, 2, "must use configured units [1,2]");
   assert.strictEqual(okRes.body.summary.online_count, 2);
   assert.strictEqual(okRes.body.summary.alarmed_count, 2, "temp_ci_fault must count as alarmed");
+  assert.strictEqual(okRes.body.summary.maint_count, 0, "no maint flags in this fixture");
   assert.deepStrictEqual(dashCalls, [
     "/calibration/node-check/192.168.1.105/1",
     "/calibration/node-check/192.168.1.105/2",
   ]);
+
+  // Maint-only flag (e.g. ALARMA_RESET_WD after firmware flash) must increment
+  // summary.maint_count without inflating summary.alarmed_count.
+  const appMaint = makeFakeApp();
+  registerCalibrationRoutes(appMaint, {
+    isRemoteMode: () => false,
+    proxyToRemote: () => {},
+    requireTopologyAuth: (req, res, next) => next(),
+    callPython: async () => ({
+      ok: true,
+      rtt_ms: 15.0,
+      identity: { serial: "400152A17R21", model_code: "AAV1003BC" },
+      calibration: { valid_cfg_code_ok: true, valid_cfg_code_hex: "0x1F1F", fields: [] },
+      live: { vac_avg_v: 202.0, state_phase: 0, alarm_inst_names: [], alarm_latched_names: [], alarm_maint_names: ["ALARMA_RESET_WD"] },
+    }),
+    loadIpConfigFromDb: () => ({ inverters: { 8: "192.168.1.138" }, units: { 8: [1] } }),
+    getConfiguredNodeSet: () => new Set(["8_1"]),
+    isAuthorizedPlantWideControl: () => true,
+    getActiveCriticalBlock: () => null,
+    isCalibrationWritesEnabled: () => false,
+    setSetting: () => {},
+    insertCalibrationSnapshot: () => 1,
+    getLatestCalibrationSnapshot: () => null,
+    listCalibrationSnapshots: () => [],
+    getCalibrationSnapshotById: () => null,
+    deleteCalibrationSnapshotById: () => 0,
+    insertCalibrationWriteLog: () => 1,
+    listCalibrationWriteLog: () => [],
+    insertCalibrationSession: () => 1,
+    updateCalibrationSessionEnd: () => 1,
+    getCalibrationSession: () => null,
+    listRecentCalibrationSessions: () => [],
+    insertAuditLogRow: () => true,
+    broadcastUpdate: () => {},
+    setActivePowerPct: async () => ({ ok: true }),
+  });
+  const maintRes = await runHandlers(appMaint.routes.get("GET /api/calibration/cabinet-check"), { query: { inverter: "8" } });
+  assert.strictEqual(maintRes.statusCode, 200);
+  assert.strictEqual(maintRes.body.summary.alarmed_count, 0, "ALARMA_RESET_WD must not count as alarmed");
+  assert.strictEqual(maintRes.body.summary.maint_count, 1, "ALARMA_RESET_WD must count in maint_count");
 
   const emptyUnitsRes = await runHandlers(appDash.routes.get("GET /api/calibration/cabinet-check"), { query: { inverter: "19" } });
   assert.strictEqual(emptyUnitsRes.statusCode, 200);

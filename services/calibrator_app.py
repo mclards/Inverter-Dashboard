@@ -1053,12 +1053,24 @@ async def api_calibration_lockdown(req: Request):
 # ═══════════════════════════════════════════════════════════════════════════
 
 # Firmware files are confined to ONE directory (defence-in-depth on top of
-# flash_inverter_node's allowed_dir/realpath check). Operators pick a file
-# by basename only — no free-form path ever crosses the wire.
-_FW_DIR = os.path.realpath(
-    os.getenv("ADSI_FIRMWARE_DIR")
-    or os.path.join(os.path.dirname(__file__), "..", "docs")
-)
+# flash_inverter_node's allowed_dir/realpath check). Prefer `firmware/` when
+# it contains .S images, falling back to `docs/`.
+def _resolve_default_fw_dir(base_dir: Optional[str] = None) -> str:
+    env_dir = os.getenv("ADSI_FIRMWARE_DIR", "").strip()
+    if env_dir:
+        return os.path.realpath(env_dir)
+    root = base_dir or os.path.join(os.path.dirname(__file__), "..")
+    fw_dir = os.path.join(root, "firmware")
+    if os.path.isdir(fw_dir):
+        try:
+            if any(fn.lower().endswith(".s") for fn in os.listdir(fw_dir)
+                   if os.path.isfile(os.path.join(fw_dir, fn))):
+                return os.path.realpath(fw_dir)
+        except OSError:
+            pass
+    return os.path.realpath(os.path.join(root, "docs"))
+
+_FW_DIR = _resolve_default_fw_dir()
 
 # Successful dry-run results, keyed by the (sha256, node, arg_dsp, frame_len,
 # legacy50) tuple. A live flash MUST present a key that resolves here — that
@@ -1195,10 +1207,91 @@ async def api_firmware_files():
             full = os.path.join(_FW_DIR, fn)
             if not os.path.isfile(full):
                 continue
-            entries.append({"name": fn, "size": os.path.getsize(full)})
+            entries.append({
+                "name": fn,
+                "path": os.path.realpath(full),
+                "size": os.path.getsize(full),
+            })
         return {"ok": True, "dir": _FW_DIR, "files": entries}
     except OSError as exc:
         return {"ok": False, "error": str(exc), "dir": _FW_DIR, "files": []}
+
+@app.get("/firmware/transport-check")
+async def api_firmware_transport_check():
+    """Fast read-only check whether the active transport supports DSP flashing."""
+    ttype = _registry.get_transport_type()
+    if ttype == "serial":
+        cfg = _registry.get_serial_config() or {}
+        port = cfg.get("port") or "COM"
+        return {
+            "ok": True,
+            "connected": True,
+            "transport": "serial",
+            "flash_supported": True,
+            "label": f"{port} \u00b7 RS-485 USB (raw RTU)",
+            "reason": None,
+        }
+    if ttype == "tcp":
+        ip = _registry.get_tcp_ip()
+        if not ip:
+            return {
+                "ok": True,
+                "connected": False,
+                "transport": None,
+                "flash_supported": False,
+                "label": None,
+                "reason": "No transport connected \u2014 connect Ethernet or COM port.",
+            }
+        import socket as _socket
+
+        def _probe_7128(host: str) -> bool:
+            s = None
+            try:
+                s = _socket.create_connection((host, 7128), timeout=1.0)
+                return True
+            except OSError:
+                return False
+            finally:
+                if s is not None:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+
+        loop = asyncio.get_running_loop()
+        p7128 = await loop.run_in_executor(None, _probe_7128, ip)
+        if p7128:
+            return {
+                "ok": True,
+                "connected": True,
+                "transport": "tcp",
+                "ip": ip,
+                "port7128": True,
+                "flash_supported": True,
+                "label": f"{ip} \u00b7 CommBoard (TCP 7128)",
+                "reason": None,
+            }
+        return {
+            "ok": True,
+            "connected": True,
+            "transport": "tcp",
+            "ip": ip,
+            "port7128": False,
+            "flash_supported": False,
+            "label": f"{ip} \u00b7 Modbus Gateway only (no port 7128)",
+            "reason": (
+                "EKI-1222 / port 502 cannot flash DSP firmware over LAN \u2014 "
+                "switch to COM Port (RS-485 USB) on site."
+            ),
+        }
+    return {
+        "ok": True,
+        "connected": False,
+        "transport": None,
+        "flash_supported": False,
+        "label": None,
+        "reason": "No transport connected \u2014 connect Ethernet or COM port.",
+    }
 
 @app.get("/firmware/identity/{slave}")
 async def api_firmware_identity(slave: int):

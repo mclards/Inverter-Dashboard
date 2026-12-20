@@ -417,6 +417,7 @@ function registerCalibrationRoutes(app, deps) {
                 online_count: 0,
                 sentinel_ok_count: 0,
                 alarmed_count: 0,
+                maint_count: 0,
                 derating_count: 0,
                 vac_busbar_spread_v: null,
                 max_iac_unbalance_pct: null,
@@ -437,6 +438,7 @@ function registerCalibrationRoutes(app, deps) {
     let onlineCount = 0;
     let sentinelOkCount = 0;
     let alarmedCount = 0;
+    let maintCount = 0;
     let deratingCount = 0;
     let maxIacUnbal = null;
 
@@ -461,12 +463,15 @@ function registerCalibrationRoutes(app, deps) {
         }
         const hasAlarm =
           Boolean(live.temp_ci_fault) ||
-          (Array.isArray(live.alarm_maint_names) && live.alarm_maint_names.length > 0) ||
           (Array.isArray(live.alarm_inst_names) && live.alarm_inst_names.length > 0) ||
+          (Array.isArray(live.alarm_latched_names) && live.alarm_latched_names.length > 0) ||
           Number(live.state_phase) === 3 ||
           Number(live.state_blocked) === 1 ||
           Number(live.state_grid_fault) === 1;
+        const hasMaint =
+          Array.isArray(live.alarm_maint_names) && live.alarm_maint_names.length > 0;
         if (hasAlarm) alarmedCount += 1;
+        if (hasMaint) maintCount += 1;
         const pr = live.power_reduction_flags || {};
         if (pr.power_limitation || pr.high_temp || pr.fan_or_imax || Number(live.power_reduction_pct) > 0) {
           deratingCount += 1;
@@ -514,6 +519,7 @@ function registerCalibrationRoutes(app, deps) {
         online_count: onlineCount,
         sentinel_ok_count: sentinelOkCount,
         alarmed_count: alarmedCount,
+        maint_count: maintCount,
         derating_count: deratingCount,
         vac_busbar_spread_v: vacSpread,
         max_iac_unbalance_pct: maxIacUnbal,

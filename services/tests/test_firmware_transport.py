@@ -741,5 +741,22 @@ class TestRtuOverTcpTransport(unittest.TestCase):
                 self.assertEqual(
                     p2, os.path.join(os.path.dirname(ddir), "firmware-audit.jsonl"))
 
+    def test_resolve_default_fw_dir_prefers_firmware_then_docs(self):
+        import tempfile
+        from unittest import mock
+        from services import calibrator_app as capp
+        with tempfile.TemporaryDirectory() as tmp:
+            fw_dir = os.path.join(tmp, "firmware")
+            docs_dir = os.path.join(tmp, "docs")
+            os.makedirs(fw_dir)
+            os.makedirs(docs_dir)
+            with mock.patch.dict(os.environ, {"ADSI_FIRMWARE_DIR": ""}, clear=False):
+                # Empty firmware/ falls back to docs/
+                self.assertEqual(capp._resolve_default_fw_dir(tmp), os.path.realpath(docs_dir))
+                # Once firmware/ has a .s file, prefer firmware/
+                with open(os.path.join(fw_dir, "AAV1003BC.s"), "w", encoding="utf-8") as fh:
+                    fh.write("S000\n")
+                self.assertEqual(capp._resolve_default_fw_dir(tmp), os.path.realpath(fw_dir))
+
 if __name__ == "__main__":
     unittest.main()

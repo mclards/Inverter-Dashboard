@@ -681,6 +681,13 @@ function startCalibratorServer({
     return res.status(response.ok ? 200 : 400).json(response);
   });
 
+  // GET /api/firmware/transport-check — PUBLIC: fast read-only check whether
+  // the active transport supports live DSP flashing (CommBoard 7128 or COM).
+  app.get("/api/firmware/transport-check", async (req, res) => {
+    const response = await callPython("/firmware/transport-check", "GET");
+    return res.status(response.ok ? 200 : 400).json(response);
+  });
+
   // GET /api/firmware/identity/:slave — PUBLIC: FC11 Report-Slave-ID so the
   // operator sees exactly which physical unit a flash would hit (read-only).
   app.get("/api/firmware/identity/:slave", async (req, res) => {

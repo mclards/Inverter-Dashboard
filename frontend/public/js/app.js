@@ -35322,6 +35322,7 @@ const _fwState = {
   tcpProtocol: null,
   legacy50: null,
   allowDowngrade: null, // part of the blessing: toggling it forces a re-dry-run
+  transportInfo: null,  // result of /api/firmware/transport-check
   jobId: null,
   poll: null,
   lastFlashOk: null, // true after a finished flash (drives the all-done rail)
@@ -35393,6 +35394,7 @@ function _fwInvalidateDryRun() {
     idBox.innerHTML = "";
   }
   _fcalSetMsg("fwIdentityMsg", "", "info");
+  _fwSyncQuickFileSelection();
   _fwRecomputeArmState();       // also refreshes the step rail
 }
 
@@ -35420,23 +35422,93 @@ function _fwSameImage(p) {
 // transport itself is opened on the calibration page behind this dialog;
 // FieldCalibrationUI.transportReady is an optimistic flag (set on Connect,
 // cleared on a no-client failure) — the server stays authoritative.
-function _fwSyncTransportStatus() {
+function _fwApplyTransportChip(ready, info) {
   const chip = document.getElementById("fwTransportStatus");
   if (!chip) return;
-  const ready = !!FieldCalibrationUI?.transportReady;
   const ico = chip.querySelector(".fcal-fw-transport-status-ico");
   const txt = chip.querySelector(".fcal-fw-transport-status-text");
-  chip.dataset.state = ready ? "ready" : "down";
-  if (ico) {
-    ico.className =
-      "mdi icon-inline fcal-fw-transport-status-ico " +
-      (ready ? "mdi-lan-connect" : "mdi-lan-disconnect");
+  const lnk = document.getElementById("btnFwGotoTransport");
+  if (!ready || (info && info.connected === false)) {
+    chip.dataset.state = "down";
+    if (ico) ico.className = "mdi mdi-lan-disconnect icon-inline fcal-fw-transport-status-ico";
+    if (txt) txt.textContent = (info && info.reason) || "No transport connected \u2014 connect Ethernet or COM port.";
+    if (lnk) lnk.textContent = "Connect\u2026";
+    return;
   }
+  if (info && info.flash_supported === false) {
+    chip.dataset.state = "warn";
+    if (ico) ico.className = "mdi mdi-alert-outline icon-inline fcal-fw-transport-status-ico";
+    if (txt) {
+      txt.textContent = info.ip
+        ? `${info.ip} has no port 7128 (EKI-1222) \u2014 use COM Port (RS-485 USB) on site to flash.`
+        : (info.reason || "This link does not support live DSP flashing \u2014 use COM Port (RS-485 USB).");
+    }
+    if (lnk) lnk.textContent = "Switch to COM\u2026";
+    return;
+  }
+  chip.dataset.state = "ready";
+  if (ico) ico.className = "mdi mdi-lan-connect icon-inline fcal-fw-transport-status-ico";
   if (txt) {
-    txt.textContent = ready
-      ? "Transport connected — ready to read identity and flash."
-      : "No transport connected. Reading identity and flashing need an open link.";
+    txt.textContent = (info && info.label)
+      ? `Ready \u00b7 ${info.label}`
+      : "Transport connected \u2014 ready to read identity and flash.";
   }
+  if (lnk) lnk.textContent = "Connect\u2026";
+}
+
+function _fwSyncTransportStatus(opts = {}) {
+  const ready = !!FieldCalibrationUI?.transportReady;
+  if (!ready) {
+    _fwState.transportInfo = null;
+  }
+  _fwApplyTransportChip(ready, _fwState.transportInfo);
+  if (opts && opts.probe && ready) {
+    _fwApi("/api/firmware/transport-check").then(({ httpOk, j }) => {
+      if (!httpOk || !j || !j.ok) return;
+      _fwState.transportInfo = j;
+      _fwApplyTransportChip(!!j.connected, j);
+      _fwRecomputeArmState();
+    }).catch(() => {});
+  }
+}
+
+function _fwSyncQuickFileSelection() {
+  const host = document.getElementById("fwQuickFiles");
+  if (!host) return;
+  const cur = String(document.getElementById("fwFilePath")?.value || "").trim().toLowerCase();
+  host.querySelectorAll(".fcal-fw-quickfile").forEach((btn) => {
+    const p = String(btn.dataset.fwPath || "").trim().toLowerCase();
+    btn.classList.toggle("is-selected", !!cur && p === cur);
+  });
+}
+
+async function _fwLoadQuickFiles() {
+  const host = document.getElementById("fwQuickFiles");
+  if (!host) return;
+  const { httpOk, j } = await _fwApi("/api/firmware/files");
+  const files = (httpOk && j && j.ok && Array.isArray(j.files))
+    ? j.files.filter((f) => f && f.name && f.path)
+    : [];
+  if (!files.length) {
+    host.hidden = true;
+    host.innerHTML = "";
+    return;
+  }
+  host.hidden = false;
+  host.innerHTML = files.map((f) => {
+    const kb = Math.max(1, Math.round((Number(f.size) || 0) / 1024));
+    return `<button type="button" class="fcal-fw-quickfile" data-fw-path="${_fcalEsc(f.path)}" title="Use ${_fcalEsc(f.path)}">${_fcalEsc(f.name)} <span class="fcal-fw-quickfile-size">\u00b7 ${kb} KB</span></button>`;
+  }).join("");
+  host.querySelectorAll(".fcal-fw-quickfile").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const inp = document.getElementById("fwFilePath");
+      if (inp && btn.dataset.fwPath) {
+        inp.value = btn.dataset.fwPath;
+        _fwInvalidateDryRun();
+      }
+    });
+  });
+  _fwSyncQuickFileSelection();
 }
 
 // "Connect…" affordance on the chip: the transport bar lives on the
@@ -35463,10 +35535,19 @@ function _fwRecomputeArmState() {
   const ack = !!document.getElementById("fwAck")?.checked;
   const authKey = String(document.getElementById("fwAuthKey")?.value || "").trim();
   const running = !!_fwState.jobId;
+  const txBlocked = !!(_fwState.transportInfo && _fwState.transportInfo.connected && _fwState.transportInfo.flash_supported === false);
   if (btn) {
-    const dis = !(_fwSameImage(p) && ack && authKey && !running);
+    const dis = !(_fwSameImage(p) && ack && authKey && !running && !txBlocked);
     btn.disabled = dis;
     btn.setAttribute("aria-disabled", dis ? "true" : "false");
+  }
+  if (txBlocked && _fwSameImage(p) && !running) {
+    _fcalSetMsg("fwFlashMsg", _fwState.transportInfo.reason || "Live flash unsupported on this transport.", "err");
+  } else if (!running && _fwState.lastFlashOk == null) {
+    const msgEl = document.getElementById("fwFlashMsg");
+    if (msgEl && /port 502|EKI-1222|port 7128/i.test(msgEl.textContent || "")) {
+      _fcalSetMsg("fwFlashMsg", "", "info");
+    }
   }
   _fwUpdateStepUI();
 }
@@ -35820,9 +35901,24 @@ function _fwRenderJob(j) {
   const last = prog.length ? prog[prog.length - 1] : null;
   if (last && fill) fill.style.width = `${Math.max(0, Math.min(100, last.pct || 0))}%`;
   if (ptxt) {
-    ptxt.textContent = j.done
-      ? (j.flash_ok ? "Completed." : `Stopped: ${j.error || "failed"}`)
-      : (j.aborting ? "Aborting…" : (last ? `${last.msg} (${last.pct || 0}%)` : "Working…"));
+    if (j.done && j.flash_ok) {
+      if (j.batch) {
+        const nOk = Object.values(j.node_results || {}).filter((x) => x && x.ok).length;
+        const nTot = (Array.isArray(j.nodes) ? j.nodes.length : 0) || nOk;
+        ptxt.textContent = `Done \u2014 ${nOk}/${nTot} nodes flashed cleanly`;
+      } else {
+        const rr = j.result || {};
+        const errs = (rr.no_replies || 0) + (rr.frame_chk_errors || 0) + (rr.flash_errors || 0) + (rr.rx_frame_errors || 0);
+        const ver = j.verify && j.verify.new ? ` \u00b7 ${j.verify.new}` : "";
+        const acked = rr.frames_acked ?? 0;
+        const dataTot = rr.frames_total ? Math.max(acked, rr.frames_total - 2) : acked;
+        ptxt.textContent = `Done \u2014 ${acked}/${dataTot} frames, ${errs} errors${ver}`;
+      }
+    } else {
+      ptxt.textContent = j.done
+        ? `Stopped: ${j.error || "failed"}`
+        : (j.aborting ? "Aborting\u2026" : (last ? `${last.msg} (${last.pct || 0}%)` : "Working\u2026"));
+    }
   }
   if (log) {
     log.hidden = false;
@@ -36024,7 +36120,8 @@ function _fwPanelInit() {
     }
     // Refresh state that may have changed while the dialog was closed (the
     // operator might have connected a transport on the page behind it).
-    _fwSyncTransportStatus();
+    _fwLoadQuickFiles();
+    _fwSyncTransportStatus({ probe: true });
     _fwUpdateStepUI();
     // Move focus into the dialog — the file path is the first real action —
     // so keyboard/screen-reader users start inside the modal, not on the page
@@ -36698,7 +36795,7 @@ function _fcalRenderCabinetCheck(report) {
       </div>
       <div class="fcal-triage-kpi">
         <span class="fcal-triage-kpi-label">Firmware</span>
-        <strong class="fcal-triage-kpi-val"><span class="fcal-check-pill ${fwCls}">${_fcalEsc(fwVerdict)}</span></strong>
+        <strong class="fcal-triage-kpi-val"><span class="fcal-check-pill ${fwCls}">${_fcalEsc(fwVerdict)}</span>${report.firmware?.canonical ? ` <span class="mono fcal-check-fwcode">${_fcalEsc(report.firmware.canonical)}</span>` : ""}</strong>
       </div>
       <div class="fcal-triage-kpi">
         <span class="fcal-triage-kpi-label">Vac Spread</span>
@@ -36722,9 +36819,10 @@ function _fcalRenderCabinetCheck(report) {
     const cal = n.calibration || {};
     const id = n.identity || {};
     const sentOk = !!cal.valid_cfg_code_ok;
-    const alarms = []
-      .concat(Array.isArray(lv.alarm_maint_names) ? lv.alarm_maint_names : [])
-      .concat(Array.isArray(lv.alarm_inst_names) ? lv.alarm_inst_names : []);
+    const faultAlarms = []
+      .concat(Array.isArray(lv.alarm_inst_names) ? lv.alarm_inst_names : [])
+      .concat(Array.isArray(lv.alarm_latched_names) ? lv.alarm_latched_names : []);
+    const maintFlags = Array.isArray(lv.alarm_maint_names) ? lv.alarm_maint_names : [];
     const pr = lv.power_reduction_flags || {};
     const derateTags = [];
     if (pr.high_temp) derateTags.push("HighTemp");
@@ -36733,7 +36831,7 @@ function _fcalRenderCabinetCheck(report) {
     if (Number(lv.power_reduction_pct) > 0) derateTags.push(`${lv.power_reduction_pct}%`);
     const phaseMap = { 0: "Init", 1: "InitMag", 2: "Run", 3: "ERROR" };
     const phaseTxt = lv.state_phase != null ? (phaseMap[lv.state_phase] || `P${lv.state_phase}`) : "—";
-    const statusCls = (lv.state_phase === 3 || lv.state_blocked || lv.state_grid_fault || alarms.length) ? "is-bad" : (lv.state_phase === 2 ? "is-ok" : "is-warn");
+    const statusCls = (lv.state_phase === 3 || lv.state_blocked || lv.state_grid_fault || lv.temp_ci_fault || faultAlarms.length) ? "is-bad" : (lv.state_phase === 2 ? "is-ok" : "is-warn");
     const vacTxt = (lv.vac1_v != null) ? `${lv.vac1_v}/${lv.vac2_v}/${lv.vac3_v} V` : "—";
     const iacTxt = (lv.iac1_a != null)
       ? `${lv.iac1_a}/${lv.iac2_a}/${lv.iac3_a} A${lv.iac_unbalance_pct != null ? ` (${lv.iac_unbalance_pct}%)` : ""}`
@@ -36749,7 +36847,8 @@ function _fcalRenderCabinetCheck(report) {
     const flagsHtml = [
       sentOk ? `<span class="fcal-check-pill is-ok">0x1F1F</span>` : `<span class="fcal-check-pill is-bad">${_fcalEsc(cal.valid_cfg_code_hex || "BAD")}</span>`,
       ...(lv.temp_ci_fault ? [`<span class="fcal-check-pill is-bad">NTC Fault</span>`] : []),
-      ...alarms.slice(0, 2).map((a) => `<span class="fcal-check-pill is-bad">${_fcalEsc(a)}</span>`),
+      ...faultAlarms.slice(0, 2).map((a) => `<span class="fcal-check-pill is-bad">${_fcalEsc(a)}</span>`),
+      ...maintFlags.slice(0, 2).map((m) => `<span class="fcal-check-pill is-info" title="Maintenance / info flag (not an active fault)">${_fcalEsc(m)}</span>`),
       ...derateTags.map((d) => `<span class="fcal-check-pill is-warn">${_fcalEsc(d)}</span>`),
     ].join(" ");
 
@@ -36831,8 +36930,9 @@ function _fcalExportCabinetCheck(format) {
     const cal = n.calibration || {};
     const id = n.identity || {};
     const alarms = []
-      .concat(Array.isArray(lv.alarm_maint_names) ? lv.alarm_maint_names : [])
       .concat(Array.isArray(lv.alarm_inst_names) ? lv.alarm_inst_names : [])
+      .concat(Array.isArray(lv.alarm_latched_names) ? lv.alarm_latched_names : [])
+      .concat(Array.isArray(lv.alarm_maint_names) ? lv.alarm_maint_names : [])
       .join("|");
     lines.push([
       n.slave, n.ok, n.rtt_ms, id.serial, id.model_code, cal.valid_cfg_code_hex,

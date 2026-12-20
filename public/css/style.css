@@ -26909,6 +26909,118 @@ table.fcal-settings-table .fcal-set-readonly {
 }
 
 /* ==========================================================================
+   UTILITY TOOL — FLAT, LIGHT & SIMPLE UX POLISH
+   Strictly scoped to .calibrator-mode / #page-field-calibration.
+   ========================================================================== */
+.calibrator-mode .fcal-fw-backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+.calibrator-mode .fcal-fw-dialog {
+  border-radius: 6px;
+  box-shadow: none;
+  border: 1px solid var(--border);
+}
+.calibrator-mode .fcal-fw-step,
+.calibrator-mode .fcal-fw-transport-status,
+.calibrator-mode .fcal-fw-box,
+.calibrator-mode .fcal-fw-adv,
+.calibrator-mode .fcal-fw-log {
+  border-radius: 4px;
+  box-shadow: none;
+}
+.calibrator-mode .fcal-fw-step.is-active,
+.calibrator-mode .fcal-fw-step[data-step="4"].is-active {
+  box-shadow: none;
+}
+.calibrator-mode .fcal-fw-transport-status[data-state="warn"] {
+  border-color: color-mix(in srgb, var(--orange, #e0a800) 48%, var(--border));
+  background: color-mix(in srgb, var(--orange, #e0a800) 8%, transparent);
+}
+.calibrator-mode .fcal-fw-transport-status[data-state="warn"] .fcal-fw-transport-status-ico {
+  color: var(--orange, #e0a800);
+}
+.calibrator-mode .fcal-fw-transport-status:not([data-state="down"]) .fcal-fw-transport-status-link {
+  display: none;
+}
+.calibrator-mode .fcal-fw-transport-status[data-state="warn"] .fcal-fw-transport-status-link {
+  display: inline-block;
+}
+.calibrator-mode .fcal-fw-quickfiles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.calibrator-mode .fcal-fw-quickfiles[hidden] {
+  display: none !important;
+}
+.calibrator-mode .fcal-fw-quickfile {
+  appearance: none;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text2);
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+.calibrator-mode .fcal-fw-quickfile:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.calibrator-mode .fcal-fw-quickfile.is-selected {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-weight: 600;
+}
+.calibrator-mode .fcal-fw-quickfile-size {
+  color: var(--text3);
+  font-weight: 400;
+}
+#page-field-calibration .fcal-settings-group,
+#page-field-calibration .fcal-card,
+#page-field-calibration .fcal-slot,
+#page-field-calibration .fcal-triage-kpi,
+#page-field-calibration .fcal-check-table {
+  border-radius: 4px;
+  box-shadow: none;
+}
+#page-field-calibration .fcal-triage-kpi.is-priority {
+  box-shadow: none;
+  border-top: 2px solid var(--red);
+}
+#page-field-calibration .fcal-triage-kpi.is-watch {
+  box-shadow: none;
+  border-top: 2px solid var(--orange);
+}
+#page-field-calibration .fcal-triage-kpi.is-ok {
+  box-shadow: none;
+  border-top: 2px solid var(--green);
+}
+#page-field-calibration .fcal-check-pill {
+  border-radius: 3px;
+  font-weight: 600;
+  padding: 2px 6px;
+}
+#page-field-calibration .fcal-check-pill.is-info {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 10%, transparent);
+  color: var(--text2);
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 24%, transparent);
+}
+#page-field-calibration .fcal-check-fwcode {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text2);
+  margin-left: 4px;
+}
+
+/* ==========================================================================
    COMPLETE MOBILE ADAPTATION (max-width: 768px)
    ========================================================================== */
 @media screen and (max-width: 768px) {

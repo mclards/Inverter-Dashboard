@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="ADSI Dashboard" />
     <link rel="apple-touch-icon" href="/assets/icon-256.png" />
-    <link rel="stylesheet" href="css/style.css?v=2.2.27" />
+    <link rel="stylesheet" href="css/style.css?v=2.2.28" />
     <script>
       // Pre-paint calibrator-mode gate. Runs during <head> parsing — before
       // <body> exists — so the fleet dashboard chrome is hidden on the very
@@ -1944,6 +1944,7 @@
                         <span>Browse…</span>
                       </button>
                     </div>
+                    <div class="fcal-fw-quickfiles" id="fwQuickFiles" hidden></div>
                     <details class="fcal-fw-adv">
                       <summary title="Advanced frame parameters — defaults match the decoded ISM Cargador for DSP807-class INGECON PowerMax units.">Advanced parameters</summary>
                       <div class="fcal-fw-row">
@@ -1956,18 +1957,17 @@
                         </select>
                         <label class="invclock-label" for="fwFrameLen">Frame</label>
                         <select id="fwFrameLen" class="inp invclock-input" style="max-width: 136px;"
-                                title="Data words per 0x91 frame. ISM default is 512 (1032 B PDU, works on CommBoard TCP:7128 &amp; RS-485). Use 64 (136 B) for strict Modbus-TCP port 502 gateways (e.g. EKI-1222-BE) that enforce the 253 B PDU limit.">
-                          <option value="64">64 (136 B &mdash; EKI)</option>
+                                title="Data words per 0x91 frame. ISM default is 512 (1032 B PDU, proven on CommBoard TCP:7128 &amp; RS-485). Smaller values (64/128) send shorter chunks if needed.">
+                          <option value="64">64 (136 B &mdash; compact)</option>
                           <option value="128">128 (264 B)</option>
                           <option value="512" selected>512 (ISM default)</option>
                           <option value="1024">1024</option>
                         </select>
                         <label class="invclock-label" for="fwTcpProto">Ethernet</label>
-                        <select id="fwTcpProto" class="inp invclock-input" style="max-width: 150px;"
-                                title="Ethernet DSP flash transport: Auto tries CommBoard Ethernet-Serial Gateway (TCP 7128 raw RTU, matches ISM) first and falls back to Modbus-TCP MBAP (TCP 502) for EKI gateways. Ignored when connected via COM Port.">
-                          <option value="auto" selected>Auto (7128 &rarr; 502)</option>
-                          <option value="rtu7128">CommBoard 7128 (RTU)</option>
-                          <option value="mbap502">Gateway 502 (MBAP)</option>
+                        <select id="fwTcpProto" class="inp invclock-input" style="max-width: 185px;"
+                                title="Ethernet DSP flash transport: CommBoard raw RTU on TCP port 7128 (EKI-1222 / port 502 cannot pass XOR bootloader frames — use COM Port RS-485 USB on site). Ignored when connected via COM Port.">
+                          <option value="auto" selected>Auto (CommBoard 7128)</option>
+                          <option value="rtu7128">CommBoard 7128 (raw RTU)</option>
                         </select>
                         <label class="fcal-force-toggle" for="fwLegacy50"
                                title="Use the pre-2009 legacy opcodes 0x50/0x51/0x52 instead of 0x90/0x91/0x92. Only for very old units.">
@@ -3964,7 +3964,7 @@ Hover any pill in the column for the row-specific explanation.">Anchor</th>
 
     <script defer src="js/jsmpeg.min.js"></script>
     <script defer src="/vendor/hls.min.js"></script>
-    <script defer src="js/app.js?v=2.1.68"></script>
+    <script defer src="js/app.js?v=2.1.69"></script>
 
     <!-- Cap Schedule Form Modal -->
     <div id="capScheduleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="capScheduleFormTitle">

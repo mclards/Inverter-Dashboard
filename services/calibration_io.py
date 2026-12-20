@@ -331,22 +331,34 @@ def write_one_with_lock(
             return out
 
         # VERIFY — sleep then re-read sentinel + target offset together.
+        # On real CommBoard/DSP hardware EEPROM commit can take >1.0 s;
+        # if sentinel is still 0x1F1F and readback still matches pre-write
+        # (and verify_delay_s > 0), poll up to 2 extra times (1.0 s each).
         time.sleep(max(0.0, float(verify_delay_s)))
-        try:
-            post = _do_read_block(client, int(slave), VALID_CFG_OFFSET, 15)
-        except CalibIoError as exc:
-            out["status"] = "verify_read_failed"
-            out["error"]  = str(exc)
-            return out
+        req_disp = (_signed16(_u16(new_value)) if is_signed_offset(offset)
+                    else _u16(new_value))
+        max_polls = 3 if float(verify_delay_s) > 0.0 else 1
+        post = None
+        post_value_disp = None
+        for _poll in range(max_polls):
+            try:
+                post = _do_read_block(client, int(slave), VALID_CFG_OFFSET, 15)
+            except CalibIoError as exc:
+                out["status"] = "verify_read_failed"
+                out["error"]  = str(exc)
+                return out
+            post_value = post[int(offset) - VALID_CFG_OFFSET]
+            post_value_disp = (_signed16(post_value) if is_signed_offset(offset)
+                               else post_value)
+            if (post[0] == VALID_CFG_CODE_EXPECTED
+                    and out["value_before"] != req_disp
+                    and post_value_disp == out["value_before"]
+                    and _poll < max_polls - 1):
+                time.sleep(1.0)
+                continue
+            break
 
         out["sentinel_after"] = post[0]
-        post_value = post[int(offset) - VALID_CFG_OFFSET]
-        if is_signed_offset(offset):
-            post_value_disp = _signed16(post_value)
-            req_disp        = _signed16(_u16(new_value))
-        else:
-            post_value_disp = post_value
-            req_disp        = _u16(new_value)
         out["value_after"] = post_value_disp
         # Conservative verify — allow the inverter to quantize within a
         # tolerance band. Exact match → success. Within tolerance →
@@ -479,13 +491,32 @@ def write_bulk_with_lock(
             return out
 
         # VERIFY
+        # On real CommBoard/DSP hardware EEPROM commit can take >1.0 s;
+        # if sentinel is still 0x1F1F and any changed offset still equals its
+        # pre-write value (and verify_delay_s > 0), poll up to 2 extra times.
         time.sleep(max(0.0, float(verify_delay_s)))
-        try:
-            post = _do_read_block(client, int(slave), VALID_CFG_OFFSET, 15)
-        except CalibIoError as exc:
-            out["status"] = "verify_read_failed"
-            out["error"]  = str(exc)
-            return out
+        max_polls = 3 if float(verify_delay_s) > 0.0 else 1
+        post = None
+        for _poll in range(max_polls):
+            try:
+                post = _do_read_block(client, int(slave), VALID_CFG_OFFSET, 15)
+            except CalibIoError as exc:
+                out["status"] = "verify_read_failed"
+                out["error"]  = str(exc)
+                return out
+            still_pre = False
+            if post[0] == VALID_CFG_CODE_EXPECTED and _poll < max_polls - 1:
+                for off, new_v in writes_sorted:
+                    cur = pre["by_offset"].get(int(off))
+                    post_v = post[int(off) - VALID_CFG_OFFSET]
+                    req_u = _u16(int(new_v))
+                    if cur is not None and cur != req_u and post_v == cur:
+                        still_pre = True
+                        break
+            if still_pre:
+                time.sleep(1.0)
+                continue
+            break
         out["sentinel_after"] = post[0]
 
         results: List[Dict[str, object]] = []
@@ -816,15 +847,29 @@ def write_cfg_field_with_lock(
             return out
 
         # VERIFY — sleep then re-read sentinel + target together.
+        # On real CommBoard/DSP hardware EEPROM commit can take >1.0 s;
+        # if sentinel is still 0x1F1F and readback still equals pre-write
+        # (and verify_delay_s > 0), poll up to 2 extra times (1.0 s each).
         time.sleep(max(0.0, float(verify_delay_s)))
-        try:
-            post_target = int(_do_read_block(client, int(slave), offset, 1)[0])
-            post_sentinel = int(_do_read_block(
-                client, int(slave), VALID_CFG_OFFSET, 1)[0])
-        except CalibIoError as exc:
-            out["status"] = "verify_read_failed"
-            out["error"] = str(exc)
-            return out
+        max_polls = 3 if float(verify_delay_s) > 0.0 else 1
+        post_target = None
+        post_sentinel = None
+        for _poll in range(max_polls):
+            try:
+                post_target = int(_do_read_block(client, int(slave), offset, 1)[0])
+                post_sentinel = int(_do_read_block(
+                    client, int(slave), VALID_CFG_OFFSET, 1)[0])
+            except CalibIoError as exc:
+                out["status"] = "verify_read_failed"
+                out["error"] = str(exc)
+                return out
+            if (post_sentinel == VALID_CFG_CODE_EXPECTED
+                    and cur_reg != final_u16
+                    and post_target == cur_reg
+                    and _poll < max_polls - 1):
+                time.sleep(1.0)
+                continue
+            break
         out["value_after_raw"] = post_target
         out["sentinel_after"] = post_sentinel
 

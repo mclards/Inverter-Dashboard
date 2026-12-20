@@ -550,5 +550,59 @@ class TestPymodbusSignatureCompat(unittest.TestCase):
                 self.assertEqual(wrap(pymodbus25, address=0, count=15, **kw), ("2.5", 3), f"{name}({pass_kw}) -> pymodbus25")
                 self.assertEqual(wrap(strict_mock, address=0, count=15, **kw), ("mock", 3), f"{name}({pass_kw}) -> strict_mock")
 
+class TestDelayedEepromVerify(unittest.TestCase):
+    """Verify bounded 2x1s EEPROM commit retry in calibration_io mirrors."""
+
+    def _make_delayed_client(self, initial_cfg, updated_cfg, initial_cal, updated_cal):
+        class _C:
+            def __init__(self):
+                self.cfg_reads = 0
+                self.cal_reads = 0
+            def read_holding_registers(self, address, count=1, unit=1):
+                if address == 80 and count == 15:
+                    self.cal_reads += 1
+                    # Call 1 = preflight, call 2 = 1st verify (stale), call 3 = 2nd verify (committed)
+                    regs = initial_cal if self.cal_reads <= 2 else updated_cal
+                    return FakeModbusResponse(registers=list(regs))
+                if address == 80 and count == 1:
+                    return FakeModbusResponse(registers=[0x1F1F])
+                if address == 7 and count == 1:
+                    self.cfg_reads += 1
+                    val = initial_cfg if self.cfg_reads <= 2 else updated_cfg
+                    return FakeModbusResponse(registers=[val])
+                raise AssertionError(f"unexpected read {address}/{count}")
+            def write_registers(self, address, values, unit=1):
+                return FakeModbusResponse(registers=[])
+        return _C()
+
+    def test_delayed_commit_succeeds_for_both_mirrors(self):
+        from unittest.mock import patch
+        import services.calibration_io as sc_io
+        import backend.engines.inverter.calibration_io as be_io
+
+        base_cal = [0x1F1F] + [1119] + [1000] * 13
+        upd_cal = [0x1F1F] + [1120] + [1000] * 13
+        field_meta = {"offset": 7, "field": "TiempoArranqueTension", "kind": "u16"}
+
+        for label, mod in (("services", sc_io), ("backend", be_io)):
+            with patch.object(mod.time, "sleep", lambda _s: None):
+                c1 = self._make_delayed_client(60, 61, base_cal, upd_cal)
+                r_one = mod.write_one_with_lock(c1, threading.Lock(), 1, 81, 1120, verify_delay_s=1.0)
+                self.assertTrue(r_one["ok"], f"{label} write_one failed: {r_one}")
+                self.assertEqual(r_one["status"], "success")
+                self.assertEqual(r_one["value_after"], 1120)
+
+                c2 = self._make_delayed_client(60, 61, base_cal, upd_cal)
+                r_bulk = mod.write_bulk_with_lock(c2, threading.Lock(), 1, [(81, 1120)], verify_delay_s=1.0)
+                self.assertTrue(r_bulk["ok"], f"{label} write_bulk failed: {r_bulk}")
+                self.assertEqual(r_bulk["status"], "success")
+                self.assertEqual(r_bulk["writes"][0]["value_after"], 1120)
+
+                c3 = self._make_delayed_client(60, 61, base_cal, upd_cal)
+                r_cfg = mod.write_cfg_field_with_lock(c3, threading.Lock(), 1, field_meta, 61, verify_delay_s=1.0)
+                self.assertTrue(r_cfg["ok"], f"{label} write_cfg failed: {r_cfg}")
+                self.assertEqual(r_cfg["status"], "success")
+                self.assertEqual(r_cfg["value_after_raw"], 61)
+
 if __name__ == "__main__":
     unittest.main()

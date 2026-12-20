@@ -237,20 +237,46 @@ class ModbusVendorRtuOverTcpTransport:
         return buf
 
     def query(self, frame: bytes, timeout_s: float) -> bytes:
-        """Send `[node, func, ...payload..., xor]` as raw RTU+CRC16 over TCP,
-        verify the 5-byte reply CRC16, and return `[node, func, status]`."""
+        """Send one firmware frame over raw RTU-over-TCP (CommBoard port 7128).
+
+        Matches ISM `FV.IngeModbusDAL` (`modCRC.Add_CRC` + `ProcesaTramaRecibida`
+        + `ProcesaTramaFWSoloParaEstado` + `modCRC.CheckCRCXor`):
+          * TX: `0x91`/`0x92`/`0x51`/`0x52` carry a trailing 1-byte XOR checksum
+            and MUST NOT get a 2-byte CRC16 appended; `0x90`/`0x50`/`0x96`/etc.
+            carry CRC16(le).
+          * RX: bootloader replies for `0x90`/`0x91`/`0x92`/`0x50`/`0x51`/`0x52`/
+            `0x96` are 4 bytes `[node, func, status, XOR]`. Running-app rejections
+            may reply with a 5-byte CRC16 frame `[node, func, status, CRC_lo, CRC_hi]`.
+        """
         if self._sock is None:
             self.connect()
         if len(frame) < 2:
             raise TransportError("frame too short to transmit")
         node = frame[0] & 0xFF
-        adu = bytes([node]) + bytes(frame[1:])
-        adu += struct.pack("<H", _modbus_crc16(adu))
+        func = frame[1] & 0xFF
+        base_adu = bytes([node]) + bytes(frame[1:])
+        if func in _FW_XOR_TX_FUNCS:
+            adu = base_adu
+        else:
+            adu = base_adu + struct.pack("<H", _modbus_crc16(base_adu))
         try:
             self._sock.settimeout(timeout_s)
             self._sock.sendall(adu)
         except OSError as e:
             raise TransportError(f"send: {e}") from e
+        if func in _FW_XOR_RX_FUNCS:
+            resp4 = self._recv_exact(4, timeout_s)
+            if _xor8(resp4[:3]) == resp4[3]:
+                return resp4[:3]
+            try:
+                b4 = self._recv_exact(1, min(float(timeout_s), 1.0))
+            except TransportError as e:
+                raise TransportError(
+                    "RTU-over-TCP firmware checksum mismatch") from e
+            crc_rx = struct.unpack("<H", bytes([resp4[3], b4[0]]))[0]
+            if _modbus_crc16(resp4[:3]) == crc_rx:
+                return resp4[:3]
+            raise TransportError("RTU-over-TCP firmware checksum mismatch")
         resp = self._recv_exact(5, timeout_s)
         if _modbus_crc16(resp[:-2]) != struct.unpack("<H", resp[-2:])[0]:
             raise TransportError("RTU-over-TCP CRC mismatch")
@@ -302,6 +328,15 @@ class ModbusVendorRtuOverTcpTransport:
 # configured fixed baud. Wire framing is plain Modbus RTU: the vendor PDU
 # `[func,…,xor]` prefixed by the node unit-id and suffixed by CRC16
 # (poly 0xA001, init 0xFFFF), exactly as ISM's `Add_CRC` builds it.
+
+_FW_XOR_TX_FUNCS = frozenset({0x91, 0x92, 0x51, 0x52})
+_FW_XOR_RX_FUNCS = frozenset({0x90, 0x91, 0x92, 0x50, 0x51, 0x52, 0x96})
+
+def _xor8(data: bytes) -> int:
+    x = 0
+    for b in data:
+        x ^= b
+    return x & 0xFF
 
 def _modbus_crc16(data: bytes) -> int:
     """Modbus RTU CRC16 (poly 0xA001, init 0xFFFF). Kept local so this
@@ -412,9 +447,12 @@ class ModbusVendorRtuTransport:
         if len(frame) < 2:
             raise TransportError("frame too short to transmit")
         node = frame[0] & 0xFF
-        pdu = bytes(frame[1:])                       # func .. payload .. xor
-        adu = bytes([node]) + pdu
-        adu += struct.pack("<H", _modbus_crc16(adu))  # CRC16 lo,hi
+        func = frame[1] & 0xFF
+        base_adu = bytes([node]) + bytes(frame[1:])
+        if func in _FW_XOR_TX_FUNCS:
+            adu = base_adu
+        else:
+            adu = base_adu + struct.pack("<H", _modbus_crc16(base_adu))
         try:
             try:
                 self._ser.reset_input_buffer()
@@ -427,8 +465,23 @@ class ModbusVendorRtuTransport:
                 pass
         except Exception as e:
             raise TransportError(f"serial write: {e}") from e
-        # Flash replies (0x90/0x91/0x92) are fixed: [node,func,status]+CRC
-        # = 5 bytes. (FC11 identity uses report_slave_id(), not query().)
+        # ISM `FV.IngeModbusDAL` contract: bootloader replies for
+        # 0x90/0x91/0x92/0x50/0x51/0x52/0x96 are 4 bytes [node,func,status,XOR];
+        # running-app rejections may return 5 bytes with CRC16.
+        if func in _FW_XOR_RX_FUNCS:
+            resp4 = self._read_adu(4, timeout_s)
+            if len(resp4) < 4:
+                raise TransportError(
+                    f"short/no RTU reply ({len(resp4)}B)")
+            if _xor8(resp4[:3]) == resp4[3]:
+                return resp4[:3]
+            b4 = self._read_adu(1, min(float(timeout_s), 1.0))
+            if len(b4) < 1:
+                raise TransportError("RTU firmware checksum mismatch")
+            crc_rx = struct.unpack("<H", bytes([resp4[3], b4[0]]))[0]
+            if _modbus_crc16(resp4[:3]) == crc_rx:
+                return resp4[:3]
+            raise TransportError("RTU firmware checksum mismatch")
         resp = self._read_adu(5, timeout_s)
         if len(resp) < 5:
             raise TransportError(

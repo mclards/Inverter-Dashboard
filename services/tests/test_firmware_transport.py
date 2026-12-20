@@ -344,16 +344,27 @@ class _FakeSerial:
         pass
 
     def write(self, adu):
-        # adu = [node] + pdu + crc16(le). Strip CRC → firmware frame
-        # [node,func,…,xor] (the RTU view MockDSP expects).
-        frame = bytes(adu[:-2])
+        # Match ISM `FV.IngeModbusDAL`:
+        #   - 0x91/0x92/0x51/0x52 carry trailing 1-byte XOR (NO CRC16).
+        #   - 0x90/0x50/0x96/etc. carry trailing 2-byte CRC16(le).
+        func = adu[1]
+        if func in ft._FW_XOR_TX_FUNCS:
+            frame = bytes(adu)
+            assert ft._xor8(frame[:-1]) == frame[-1]
+        else:
+            assert ft._modbus_crc16(adu[:-2]) == struct.unpack("<H", adu[-2:])[0]
+            frame = bytes(adu[:-2])
         resp = self._dsp.query(frame, 1.0)            # [node,func,status,…]
-        body = bytes(resp)
-        data = body + struct.pack("<H", ft._modbus_crc16(body))
-        if self._corrupt:
-            # Flip a byte AFTER the CRC is appended so the embedded CRC
-            # no longer matches (exercises the transport's CRC gate).
-            data = bytes([data[0] ^ 0xFF]) + data[1:]
+        body = bytes(resp[:3])
+        if func in ft._FW_XOR_RX_FUNCS:
+            chk = ft._xor8(body)
+            if self._corrupt:
+                chk ^= 0xFF
+            data = body + bytes([chk])
+        else:
+            data = body + struct.pack("<H", ft._modbus_crc16(body))
+            if self._corrupt:
+                data = bytes([data[0] ^ 0xFF]) + data[1:]
         self._buf += data
         return len(adu)
 
@@ -431,30 +442,43 @@ class TestRtuTransport(unittest.TestCase):
 
 class _FakeRtuOverTcpSocket:
     """Emulates Ingeteam CommBoard Ethernet-Serial Gateway (TCP:7128 raw RTU)."""
-    def __init__(self, dsp=None, *, fc11_payload=None, corrupt=False):
+    def __init__(self, dsp=None, *, fc11_payload=None, corrupt=False, crc16_reply=False):
         self._dsp = dsp
         self._fc11_payload = fc11_payload
         self._corrupt = corrupt
+        self._crc16_reply = crc16_reply
         self._out = b""
 
     def settimeout(self, _t):
         pass
 
     def sendall(self, adu):
-        assert ft._modbus_crc16(adu[:-2]) == struct.unpack("<H", adu[-2:])[0]
-        if self._fc11_payload is not None and adu[1] == 0x11:
+        func = adu[1]
+        if func in ft._FW_XOR_TX_FUNCS:
+            assert ft._xor8(adu[:-1]) == adu[-1]
+            frame = bytes(adu)
+        else:
+            assert ft._modbus_crc16(adu[:-2]) == struct.unpack("<H", adu[-2:])[0]
+            frame = bytes(adu[:-2])
+        if self._fc11_payload is not None and func == 0x11:
             body = bytes([adu[0], 0x11, len(self._fc11_payload)]) + self._fc11_payload
             crc = ft._modbus_crc16(body)
             if self._corrupt:
                 crc ^= 0x00FF
             self._out += body + struct.pack("<H", crc)
             return
-        resp = self._dsp.query(adu[:-2], 1.0)
+        resp = self._dsp.query(frame, 1.0)
         body = bytes(resp[:3])
-        crc = ft._modbus_crc16(body)
-        if self._corrupt:
-            crc ^= 0x00FF
-        self._out += body + struct.pack("<H", crc)
+        if func in ft._FW_XOR_RX_FUNCS and not self._crc16_reply:
+            chk = ft._xor8(body)
+            if self._corrupt:
+                chk ^= 0xFF
+            self._out += body + bytes([chk])
+        else:
+            crc = ft._modbus_crc16(body)
+            if self._corrupt:
+                crc ^= 0x00FF
+            self._out += body + struct.pack("<H", crc)
 
     def recv(self, n):
         if not self._out:
@@ -494,6 +518,31 @@ class TestRtuOverTcpTransport(unittest.TestCase):
         tr.connect()
         with self.assertRaises(ft.TransportError):
             tr.query(fw.crear_trama_0x90(4, False), 1.0)
+        tr.close()
+
+    def test_rtu_over_tcp_crc16_fallback_reply_accepted(self):
+        img = fw.load_srec(_FW, 1, 512)
+        dsp = fw.MockDSP(img, node=4)
+        tr = ft.ModbusVendorRtuOverTcpTransport("192.168.1.101")
+        tr._socket_factory = lambda h, p, to: _FakeRtuOverTcpSocket(
+            dsp, crc16_reply=True)
+        tr.connect()
+        resp = tr.query(fw.crear_trama_0x90(4, False), 1.0)
+        self.assertEqual(resp, bytes([4, 0x90, 0]))
+        tr.close()
+
+    def test_rtu_serial_crc16_fallback_reply_accepted(self):
+        class _Crc16Serial(_FakeSerial):
+            def write(self, adu):
+                assert ft._modbus_crc16(adu[:-2]) == struct.unpack("<H", adu[-2:])[0]
+                body = bytes([adu[0], 0x90, 2])
+                self._buf += body + struct.pack("<H", ft._modbus_crc16(body))
+                return len(adu)
+        tr = ft.ModbusVendorRtuTransport("COM9")
+        tr._serial_factory = lambda *a: _Crc16Serial(None)
+        tr.connect()
+        resp = tr.query(fw.crear_trama_0x90(1, False), 1.0)
+        self.assertEqual(resp, bytes([1, 0x90, 2]))
         tr.close()
 
     def test_rtu_over_tcp_report_slave_id_parses(self):

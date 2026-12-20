@@ -978,42 +978,48 @@ def flash_node(frames: List[bytes], transport: Transport, *, node: int,
         if status == 0:
             accepted = True
             break
-        if status == 1 and attempt == num_intentos - 1:
-            # Lead with ISM's verbatim "error code 1" wording (precise),
-            # then the actionable next step (graceful).
-            raise FirmwareError(
-                "Firmware load start (0x90) error code 1 — the inverter DSP "
-                "rejected the start frame (checksum or format). Confirm the "
-                "target node/slave address and that the firmware image "
-                "matches this unit, then retry.")
-        if status == 2 and attempt == num_intentos - 1:
-            # status==2 is the DSP's own 'busy / will not enter load' byte
-            # (ISM Cargador bTramaRx[2]==2), NOT a transport/socket error.
-            # The realistic field causes are a running inverter or a second
-            # Modbus master on the line — surface both as the next action.
-            # Multi-PC poller and per-IP/per-RS-485 reality are called out
-            # explicitly because operators routinely disable only the target
-            # node on a second dashboard, which does not free the bus. Lead
-            # with ISM's verbatim "error code 2" wording (precise).
-            raise FirmwareError(
-                "Firmware load start (0x90) error code 2 — the inverter DSP "
-                "will not enter firmware-load mode. The inverter itself "
-                "reported this; it is NOT a network or cable error. "
-                "To retry, ALL of the following must be true: "
-                "(1) the inverter is STOPPED — not running, not "
-                "grid-connected; "
-                "(2) no other Modbus master is talking to this gateway IP — "
-                "stop ISM, any SCADA/DAS, and every other dashboard or "
-                "poller, INCLUDING instances running on OTHER PCs on the "
-                "LAN; "
-                "(3) on each of those other dashboards, disable the WHOLE "
-                "inverter IP — not just one node. Every node behind this "
-                "gateway shares one RS-485 bus, so polls to ANY node on "
-                "the same IP keep the bus busy and the DSP will keep "
-                "refusing. "
-                "Note: the built-in bus lock only suppresses pollers on "
-                "THIS PC; it cannot reach a dashboard on a different "
-                "machine.")
+        if status == 1:
+            if attempt == num_intentos - 1:
+                # Lead with ISM's verbatim "error code 1" wording (precise),
+                # then the actionable next step (graceful).
+                raise FirmwareError(
+                    "Firmware load start (0x90) error code 1 — the inverter DSP "
+                    "rejected the start frame (checksum or format). Confirm the "
+                    "target node/slave address and that the firmware image "
+                    "matches this unit, then retry.")
+            sleep(nack_wait_s)
+            continue
+        if status == 2:
+            if attempt == num_intentos - 1:
+                # status==2 is the DSP's own 'busy / will not enter load' byte
+                # (ISM Cargador bTramaRx[2]==2), NOT a transport/socket error.
+                # The realistic field causes are a running inverter or a second
+                # Modbus master on the line — surface both as the next action.
+                # Multi-PC poller and per-IP/per-RS-485 reality are called out
+                # explicitly because operators routinely disable only the target
+                # node on a second dashboard, which does not free the bus. Lead
+                # with ISM's verbatim "error code 2" wording (precise).
+                raise FirmwareError(
+                    "Firmware load start (0x90) error code 2 — the inverter DSP "
+                    "will not enter firmware-load mode. The inverter itself "
+                    "reported this; it is NOT a network or cable error. "
+                    "To retry, ALL of the following must be true: "
+                    "(1) the inverter is STOPPED — not running, not "
+                    "grid-connected; "
+                    "(2) no other Modbus master is talking to this gateway IP — "
+                    "stop ISM, any SCADA/DAS, and every other dashboard or "
+                    "poller, INCLUDING instances running on OTHER PCs on the "
+                    "LAN; "
+                    "(3) on each of those other dashboards, disable the WHOLE "
+                    "inverter IP — not just one node. Every node behind this "
+                    "gateway shares one RS-485 bus, so polls to ANY node on "
+                    "the same IP keep the bus busy and the DSP will keep "
+                    "refusing. "
+                    "Note: the built-in bus lock only suppresses pollers on "
+                    "THIS PC; it cannot reach a dashboard on a different "
+                    "machine.")
+            sleep(err2_wait_s)
+            continue
     if not accepted:
         raise FirmwareError("Target did not reply to firmware update request")
 

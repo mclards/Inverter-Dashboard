@@ -290,11 +290,16 @@ function startCalibratorServer({
       process.env.PROGRAMDATA ||
       process.env.ALLUSERSPROFILE ||
       "C:\\ProgramData";
-    const candidates = [
+    const dataDir = String(process.env.INVERTER_DATA_DIR || "").trim();
+    const candidates = [];
+    if (dataDir) {
+      candidates.push(path.join(dataDir, "ipconfig.json"));
+    }
+    candidates.push(
       path.join(pd, "Inverter-Dashboard", "db", "ipconfig.json"),
       path.join(pd, "Inverter-Dashboard", "ipconfig.json"),
       path.join(pd, "Inverter-Dashboard", "config", "ipconfig.json"),
-    ];
+    );
     for (const p of candidates) {
       try {
         if (!fs.existsSync(p)) continue;
@@ -535,11 +540,16 @@ function startCalibratorServer({
       process.env.PROGRAMDATA ||
       process.env.ALLUSERSPROFILE ||
       "C:\\ProgramData";
-    const candidates = [
+    const dataDir = String(process.env.INVERTER_DATA_DIR || "").trim();
+    const candidates = [];
+    if (dataDir) {
+      candidates.push(path.join(dataDir, "ipconfig.json"));
+    }
+    candidates.push(
       path.join(pd, "Inverter-Dashboard", "db", "ipconfig.json"),
       path.join(pd, "Inverter-Dashboard", "ipconfig.json"),
       path.join(pd, "Inverter-Dashboard", "config", "ipconfig.json"),
-    ];
+    );
     for (const p of candidates) {
       try {
         if (!fs.existsSync(p)) continue;

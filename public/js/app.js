@@ -34877,6 +34877,8 @@ function initFieldCalibrationSection() {
     // displayed/used IP in sync with the picker.
     try { _fcalSyncTransportIp(); } catch (_) {}
     _fcalInvalidateSettings();
+    _fcalResetCabVacPreview();
+    _fcalSyncCabVacTarget();
   });
   slavePicker.addEventListener("change", () => {
     FieldCalibrationUI.slave = Number(slavePicker.value) || null;
@@ -34889,6 +34891,7 @@ function initFieldCalibrationSection() {
   // Utility Tool read-only view tabs (Phase C) — additive; calibration UI
   // untouched.
   _fcalBindViewTabs();
+  _fcalBindTriageAndCabVac();
   // Fleet Anomalies scan is no longer part of this tool — it moved to the
   // dashboard PARAMETERS page (wired in _paramWireOnce).
 
@@ -34914,7 +34917,9 @@ function initFieldCalibrationSection() {
   if (slavePicker.options.length > 0) {
     FieldCalibrationUI.slave = Number(slavePicker.options[0].value) || null;
   }
+  _fcalSyncCabVacTarget();
   _fcalTransportInit();
+  _fcalLoadDriftTriage();
   _fwPanelInit();
   _fcalApplyRemoteUiState();
 }
@@ -35053,10 +35058,16 @@ async function _fcalRefreshSerialPorts() {
       opt.textContent = "(no COM ports found)";
       sel.appendChild(opt);
     } else {
+      const detailMap = new Map(
+        (Array.isArray(j.port_details) ? j.port_details : [])
+          .map((d) => [String(d?.device || ""), String(d?.description || "").trim()]),
+      );
       j.ports.forEach((p) => {
+        const dev = String(p);
+        const desc = detailMap.get(dev);
         const opt = document.createElement("option");
-        opt.value = String(p);
-        opt.textContent = String(p);
+        opt.value = dev;
+        opt.textContent = desc && desc !== dev ? `${dev} — ${desc}` : dev;
         sel.appendChild(opt);
       });
       if (j.ports.map(String).includes(prev)) sel.value = prev;
@@ -35149,6 +35160,10 @@ async function _fcalApplyTransport() {
         ? `Ethernet → ${body.tcp.ip}`
         : `RS485-USB → ${body.serial.port} @ ${body.serial.baudrate} ${body.serial.parity}${body.serial.stopbits}${body.serial.bytesize}`;
     FieldCalibrationUI.transportReady = true;
+    FieldCalibrationUI._liveFailStreak = 0;
+    await _fcalResetOnTransportChange(label);
+    const discBtn = document.getElementById("btnFcalTransportDisconnect");
+    if (discBtn) discBtn.hidden = false;
     _fcalSetMsg("fcalTransportMsg", `Connected: ${label}`, "ok");
   } catch (err) {
     FieldCalibrationUI.transportReady = false;
@@ -35161,6 +35176,52 @@ async function _fcalApplyTransport() {
     if (btn) btn.disabled = false;
     // Keep the firmware modal's transport chip in sync if it is open.
     if (typeof _fwSyncTransportStatus === "function") _fwSyncTransportStatus();
+  }
+}
+
+async function _fcalResetOnTransportChange(targetLabel = "") {
+  _fcalStopLiveAutoRefresh();
+  if (FieldCalibrationUI.session) {
+    try { await _fcalEndSessionInternal(); } catch (_) {}
+  }
+  FieldCalibrationUI.lastState = null;
+  FieldCalibrationUI.settings = null;
+  FieldCalibrationUI._cabVacPreview = null;
+  FieldCalibrationUI.consignStatus = "";
+  FieldCalibrationUI.checkReport = null;
+  FieldCalibrationUI._liveFailStreak = 0;
+  const checkPill = document.getElementById("fcalCheckTargetPill");
+  if (checkPill) checkPill.textContent = targetLabel || (FieldCalibrationUI.transportReady ? "Connected" : "Disconnected");
+  _fcalRenderSingleEditable(null);
+  const view = FieldCalibrationUI.activeView;
+  if (_fcalIsSettingsView(view)) {
+    _fcalRenderSettingsGroup(view);
+  }
+}
+
+async function _fcalDisconnectTransport() {
+  const btn = document.getElementById("btnFcalTransportDisconnect");
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch("/api/transport/disconnect", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j?.ok) {
+      _fcalSetMsg("fcalTransportMsg", `Disconnect refused: ${j?.error || "HTTP " + r.status}`, "err");
+      return;
+    }
+    FieldCalibrationUI.transportReady = false;
+    if (btn) btn.hidden = true;
+    await _fcalResetOnTransportChange("Disconnected");
+    _fcalSetMsg("fcalTransportMsg", "Disconnected.", "info");
+    if (typeof _fwSyncTransportStatus === "function") _fwSyncTransportStatus();
+  } catch (err) {
+    _fcalSetMsg("fcalTransportMsg", `Disconnect failed: ${err?.message || err}`, "err");
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -35183,9 +35244,37 @@ function _fcalTransportInit() {
   document
     .getElementById("btnFcalTransportConnect")
     ?.addEventListener("click", _fcalApplyTransport);
+  document
+    .getElementById("btnFcalTransportDisconnect")
+    ?.addEventListener("click", _fcalDisconnectTransport);
 
   // Picking an IP from the (optional) IP-config dropdown fills the manual
   // input; the field stays fully editable afterwards.
+  const _syncCalibIpSelection = (rawIp) => {
+    const ip = String(rawIp || "").trim();
+    const matchedInv = _fcalResolveInverterByIp(ip);
+    if (matchedInv) {
+      FieldCalibrationUI.inverter = matchedInv;
+      const invPicker = document.getElementById("fcalInverterPicker");
+      if (invPicker) invPicker.value = String(matchedInv);
+      const slavePicker = document.getElementById("fcalSlavePicker");
+      if (slavePicker) {
+        _fcalPopulateSlavePicker(slavePicker, matchedInv);
+        if (slavePicker.options.length > 0) {
+          const cur = String(FieldCalibrationUI.slave || "");
+          const hasCur = Array.from(slavePicker.options).some((o) => o.value === cur);
+          if (!hasCur) {
+            slavePicker.value = slavePicker.options[0].value;
+            FieldCalibrationUI.slave = Number(slavePicker.options[0].value) || null;
+          } else {
+            slavePicker.value = cur;
+          }
+        }
+      }
+      _fcalResetCabVacPreview();
+    }
+    _fcalSyncCabVacTarget();
+  };
   document
     .getElementById("fcalTransportIpSelect")
     ?.addEventListener("change", (e) => {
@@ -35193,6 +35282,12 @@ function _fcalTransportInit() {
       if (!ip) return;
       const inp = document.getElementById("fcalTransportIp");
       if (inp) inp.value = ip;
+      _syncCalibIpSelection(ip);
+    });
+  document
+    .getElementById("fcalTransportIp")
+    ?.addEventListener("input", (e) => {
+      _syncCalibIpSelection(e.target.value);
     });
 
   _fcalSyncTransportPanes();
@@ -35219,9 +35314,12 @@ const _fwState = {
   dryOk: false,
   sha: null,
   file: null,
+  scope: "single",
   node: null,
+  cabinetNodes: [],
   argDsp: null,
   frameLen: null,
+  tcpProtocol: null,
   legacy50: null,
   allowDowngrade: null, // part of the blessing: toggling it forces a re-dry-run
   jobId: null,
@@ -35248,12 +35346,15 @@ async function _fwApi(path, { method = "GET", body = null, key = null } = {}) {
 }
 
 function _fwParams() {
+  const scope = String(document.getElementById("fwScope")?.value || "single").trim().toLowerCase();
   return {
     // Absolute path the operator picked via the native dialog (or pasted).
     file: String(document.getElementById("fwFilePath")?.value || "").trim(),
+    scope: scope === "cabinet" ? "cabinet" : "single",
     node: Number(document.getElementById("fwNode")?.value || 0),
     arg_dsp: Number(document.getElementById("fwArgDsp")?.value ?? 1),
     frame_len: Number(document.getElementById("fwFrameLen")?.value || 512),
+    tcp_protocol: String(document.getElementById("fwTcpProto")?.value || "auto").trim().toLowerCase(),
     legacy50: !!document.getElementById("fwLegacy50")?.checked,
     allow_downgrade: !!document.getElementById("fwAllowDowngrade")?.checked,
   };
@@ -35277,6 +35378,12 @@ function _fwHideArm() {
 function _fwInvalidateDryRun() {
   _fwHideArm();
   _fwState.lastFlashOk = false; // a fresh target is no longer "flashed"
+  _fwState.cabinetNodes = [];
+  const scopeEl = document.getElementById("fwScope");
+  const nodeEl = document.getElementById("fwNode");
+  if (nodeEl && scopeEl) {
+    nodeEl.disabled = scopeEl.value === "cabinet";
+  }
   // A changed file / node / param also makes any prior identity readout stale
   // — it described a different target. Clear it so the panel never shows
   // node 5's serial + firmware under a fwNode of 6.
@@ -35293,12 +35400,16 @@ function _fwInvalidateDryRun() {
 // All flash-affecting params are compared — including allow_downgrade, which
 // IS sent to the live flash (so changing it must invalidate the blessing).
 function _fwSameImage(p) {
+  const targetMatch = p.scope === "cabinet"
+    ? (_fwState.scope === "cabinet" && Array.isArray(_fwState.cabinetNodes) && _fwState.cabinetNodes.length > 0)
+    : (_fwState.scope === "single" && _fwState.node === p.node);
   return (
     _fwState.dryOk &&
     _fwState.file === p.file &&
-    _fwState.node === p.node &&
+    targetMatch &&
     _fwState.argDsp === p.arg_dsp &&
     _fwState.frameLen === p.frame_len &&
+    _fwState.tcpProtocol === p.tcp_protocol &&
     _fwState.legacy50 === p.legacy50 &&
     _fwState.allowDowngrade === p.allow_downgrade
   );
@@ -35384,7 +35495,7 @@ function _fwSetStep(n, state) {
 function _fwUpdateStepUI() {
   const p = _fwParams();
   const hasFile = !!p.file;
-  const nodeOk = p.node >= 1 && p.node <= 247;
+  const nodeOk = p.scope === "cabinet" ? true : (p.node >= 1 && p.node <= 247);
   const dryOk = _fwSameImage(p);
   const running = !!_fwState.jobId;
   const flashed = _fwState.lastFlashOk === true;
@@ -35411,9 +35522,16 @@ function _fwUpdateStepUI() {
     dryBtn.setAttribute("aria-disabled", dis ? "true" : "false");
   }
 
-  // The lock note shows only until the dry-run unlocks the live block.
+  // The lock Note shows only until the dry-run unlocks the live block.
   const lockNote = document.getElementById("fwLockNote");
   if (lockNote) lockNote.hidden = dryOk || running || flashed;
+
+  // Keep the Step 4 live-flash button label matched to the selected scope.
+  const flashBtn = document.getElementById("btnFwFlash");
+  if (flashBtn) {
+    const lbl = flashBtn.querySelector("span:last-child");
+    if (lbl) lbl.textContent = p.scope === "cabinet" ? "FLASH Cabinet (live)" : "FLASH (live)";
+  }
 }
 
 // Open the Electron native file picker and put the chosen ABSOLUTE path
@@ -35452,9 +35570,10 @@ async function _fwBrowse() {
 }
 
 async function _fwReadIdentity() {
-  const node = Number(document.getElementById("fwNode")?.value || 0);
+  const p = _fwParams();
+  const node = p.node;
   const box = document.getElementById("fwIdentityBox");
-  if (!node || node < 1) {
+  if (p.scope !== "cabinet" && (!node || node < 1)) {
     _fcalSetMsg("fwIdentityMsg", "Enter a target node first.", "err");
     return;
   }
@@ -35468,6 +35587,39 @@ async function _fwReadIdentity() {
       "err",
     );
     _fwSyncTransportStatus();
+    return;
+  }
+  if (p.scope === "cabinet") {
+    _fcalSetMsg("fwIdentityMsg", "Scanning N1–N4 via FC11…", "info");
+    const { j } = await _fwApi("/api/firmware/check?slaves=1,2,3,4");
+    if (!j.ok || !Array.isArray(j.nodes)) {
+      _fcalSetMsg("fwIdentityMsg", `Cabinet identity scan failed: ${j.error || "error"}`, "err");
+      if (box) box.hidden = true;
+      return;
+    }
+    const online = j.nodes.filter((n) => n && n.status !== "unknown");
+    _fwState.cabinetNodes = online.map((n) => Number(n.slave)).filter((n) => n >= 1 && n <= 247);
+    if (!_fwState.cabinetNodes.length) {
+      _fcalSetMsg("fwIdentityMsg", "No online nodes responded to FC11 on N1–N4.", "err");
+      if (box) box.hidden = true;
+      return;
+    }
+    _fcalSetMsg(
+      "fwIdentityMsg",
+      `Detected ${_fwState.cabinetNodes.length} node(s): ${_fwState.cabinetNodes.map((n) => `N${n}`).join(", ")} (verdict: ${j.verdict || "—"})`,
+      "ok",
+    );
+    if (box) {
+      box.hidden = false;
+      box.innerHTML = j.nodes.map((n) => {
+        if (n.status === "unknown") {
+          return `<strong>Node ${n.slave}:</strong> offline / no FC11 reply`;
+        }
+        return `<strong>Node ${n.slave}:</strong> ${_fcalEsc(n.serial || "—")} · ${_fcalEsc(n.model_code || "—")}` +
+          _fwDirectionLine(n.model_code).replace(/\n/g, " · ");
+      }).join("\n");
+    }
+    _fwUpdateStepUI();
     return;
   }
   _fcalSetMsg("fwIdentityMsg", "Reading FC11 identity…", "info");
@@ -35528,15 +35680,77 @@ async function _fwRunDryRun() {
     _fcalSetMsg("fwDryRunMsg", "Pick a firmware file first.", "err");
     return;
   }
-  if (!p.node || p.node < 1 || p.node > 247) {
+  if (p.scope !== "cabinet" && (!p.node || p.node < 1 || p.node > 247)) {
     _fcalSetMsg("fwDryRunMsg", "Target node must be 1–247.", "err");
     return;
   }
   const btn = document.getElementById("btnFwDryRun");
   if (btn) btn.disabled = true;
-  _fcalSetMsg("fwDryRunMsg", "Running hardware-free dry-run…", "info");
   const box = document.getElementById("fwDryRunBox");
   try {
+    if (p.scope === "cabinet") {
+      if (!_fwState.cabinetNodes.length) {
+        if (!_fcalInCalibratorMode() || FieldCalibrationUI.transportReady) {
+          await _fwReadIdentity();
+        }
+      }
+      const targets = _fwState.cabinetNodes.length ? _fwState.cabinetNodes.slice() : [1, 2, 3, 4];
+      _fwState.cabinetNodes = targets;
+      _fcalSetMsg("fwDryRunMsg", `Running hardware-free dry-run for ${targets.map((n) => `N${n}`).join(", ")}…`, "info");
+      let sha = null;
+      const lines = [];
+      for (const n of targets) {
+        const { j } = await _fwApi("/api/firmware/dryrun", {
+          method: "POST",
+          body: {
+            path: p.file,
+            node: n,
+            arg_dsp: p.arg_dsp,
+            frame_len: p.frame_len,
+            tcp_protocol: p.tcp_protocol,
+            legacy50: p.legacy50,
+          },
+        });
+        if (!j.ok) {
+          _fwState.dryOk = false;
+          _fcalSetMsg("fwDryRunMsg", `Dry-run FAILED on N${n}: ${j.error || "see log"}`, "err");
+          if (box) {
+            box.hidden = false;
+            box.textContent = j.error || `dry-run failed on N${n}`;
+          }
+          _fwRecomputeArmState();
+          return;
+        }
+        sha = j.sha256;
+        const rr = j.result || {};
+        lines.push(`N${n}: OK — acked ${rr.frames_acked}/${rr.frames_total}`);
+      }
+      _fwState.dryOk = true;
+      _fwState.sha = sha;
+      _fwState.file = p.file;
+      _fwState.scope = "cabinet";
+      _fwState.node = targets[0];
+      _fwState.argDsp = p.arg_dsp;
+      _fwState.frameLen = p.frame_len;
+      _fwState.tcpProtocol = p.tcp_protocol;
+      _fwState.legacy50 = p.legacy50;
+      _fwState.allowDowngrade = p.allow_downgrade;
+      _fcalSetMsg("fwDryRunMsg", `Dry-run PASSED for ${targets.length} node(s) — review, then arm below.`, "ok");
+      if (box) {
+        box.hidden = false;
+        box.textContent = lines.join("\n");
+      }
+      const shaEl = document.getElementById("fwShaText");
+      if (shaEl) shaEl.textContent = sha || "—";
+      const arm = document.getElementById("fwArmBlock");
+      if (arm) {
+        arm.hidden = false;
+        const authKey = document.getElementById("fwAuthKey");
+        if (authKey) { authKey.focus(); authKey.select(); }
+      }
+      return;
+    }
+    _fcalSetMsg("fwDryRunMsg", "Running hardware-free dry-run…", "info");
     const { j } = await _fwApi("/api/firmware/dryrun", {
       method: "POST",
       body: {
@@ -35544,6 +35758,7 @@ async function _fwRunDryRun() {
         node: p.node,
         arg_dsp: p.arg_dsp,
         frame_len: p.frame_len,
+        tcp_protocol: p.tcp_protocol,
         legacy50: p.legacy50,
       },
     });
@@ -35560,9 +35775,11 @@ async function _fwRunDryRun() {
     _fwState.dryOk = true;
     _fwState.sha = j.sha256;
     _fwState.file = p.file;
+    _fwState.scope = "single";
     _fwState.node = p.node;
     _fwState.argDsp = p.arg_dsp;
     _fwState.frameLen = p.frame_len;
+    _fwState.tcpProtocol = p.tcp_protocol;
     _fwState.legacy50 = p.legacy50;
     _fwState.allowDowngrade = p.allow_downgrade;
     _fcalSetMsg("fwDryRunMsg", "Dry-run PASSED — review, then arm below.", "ok");
@@ -35622,12 +35839,31 @@ function _fwRenderJob(j) {
     });
     const pLines = prog.map((s) => `  ${s.pct || 0}%  ${s.msg}`);
     let tail = "";
+    if (j.batch && j.node_results && typeof j.node_results === "object") {
+      tail += "\n\nCABINET SUMMARY:\n" + Object.entries(j.node_results)
+        .map(([n, info]) => {
+          const st = String(info?.status || "?");
+          const extra = info?.new_model_code
+            ? ` (${info.old_model_code || "—"} → ${info.new_model_code})`
+            : (info?.error ? ` — ${info.error}` : "");
+          return `  N${n}: ${st}${extra}`;
+        })
+        .join("\n");
+    }
     if (j.done) {
-      tail =
-        "\n" +
-        (j.flash_ok
-          ? `RESULT: OK  ${j.result ? j.result.diag : ""}`
-          : `RESULT: FAILED — ${j.error || (j.result ? j.result.message : "unknown")}`);
+      if (j.batch) {
+        tail +=
+          "\n" +
+          (j.flash_ok
+            ? "RESULT: OK (cabinet flash complete)"
+            : `RESULT: FAILED — ${j.error || "unknown"}`);
+      } else {
+        tail +=
+          "\n" +
+          (j.flash_ok
+            ? `RESULT: OK  ${j.result ? j.result.diag : ""}`
+            : `RESULT: FAILED — ${j.error || (j.result ? j.result.message : "unknown")}`);
+      }
       // ISM re-identifies the node after each flash — surface that result.
       if (j.verify) {
         tail += j.verify.ok
@@ -35704,16 +35940,28 @@ async function _fwStartFlash() {
   // phrase was retired 2026-05-19.)
   const btn = document.getElementById("btnFwFlash");
   if (btn) btn.disabled = true;
-  _fcalSetMsg("fwFlashMsg", "Arming live flash…", "info");
-  const { j } = await _fwApi("/api/firmware/flash", {
+  const isCab = p.scope === "cabinet";
+  _fcalSetMsg("fwFlashMsg", isCab ? "Arming sequential cabinet flash…" : "Arming live flash…", "info");
+  const { j } = await _fwApi(isCab ? "/api/firmware/flash-cabinet" : "/api/firmware/flash", {
     method: "POST",
     key: authKey,
-    body: {
+    body: isCab ? {
+      path: p.file,
+      nodes: _fwState.cabinetNodes.slice(),
+      arg_dsp: p.arg_dsp,
+      frame_len: p.frame_len,
+      tcp_protocol: p.tcp_protocol,
+      legacy50: p.legacy50,
+      allow_downgrade: p.allow_downgrade,
+      confirm_irreversible: true,
+      expected_sha256: _fwState.sha,
+    } : {
       path: p.file,
       node: p.node,
       slave: p.node,
       arg_dsp: p.arg_dsp,
       frame_len: p.frame_len,
+      tcp_protocol: p.tcp_protocol,
       legacy50: p.legacy50,
       allow_downgrade: p.allow_downgrade,
       confirm_irreversible: true,
@@ -35727,7 +35975,13 @@ async function _fwStartFlash() {
   }
   _fwState.jobId = j.job_id;
   _fwState.lastFlashOk = null;
-  _fcalSetMsg("fwFlashMsg", `Flashing node ${p.node}… do NOT power off.`, "info");
+  _fcalSetMsg(
+    "fwFlashMsg",
+    isCab
+      ? `Flashing cabinet nodes (${_fwState.cabinetNodes.map((n) => `N${n}`).join(", ")}) sequentially… do NOT power off.`
+      : `Flashing node ${p.node}… do NOT power off.`,
+    "info",
+  );
   const abortBtn = document.getElementById("btnFwAbort");
   if (abortBtn) abortBtn.hidden = false;
   _fwUpdateStepUI(); // reflect "running" on the rail immediately
@@ -35763,6 +36017,11 @@ function _fwPanelInit() {
   const _fwOpen = () => {
     if (!modal) return;
     modal.hidden = false;
+    const scopeEl = document.getElementById("fwScope");
+    const nodeEl = document.getElementById("fwNode");
+    if (nodeEl && scopeEl) {
+      nodeEl.disabled = scopeEl.value === "cabinet";
+    }
     // Refresh state that may have changed while the dialog was closed (the
     // operator might have connected a transport on the page behind it).
     _fwSyncTransportStatus();
@@ -35831,7 +36090,7 @@ function _fwPanelInit() {
   // downgrade is included because it IS sent to the live flash — toggling it
   // after a dry-run must force a fresh one (the server validates downgrade
   // direction, so the blessing has to cover it too).
-  ["fwNode", "fwArgDsp", "fwFrameLen", "fwLegacy50", "fwAllowDowngrade"].forEach((id) => {
+  ["fwScope", "fwNode", "fwArgDsp", "fwFrameLen", "fwTcpProto", "fwLegacy50", "fwAllowDowngrade"].forEach((id) => {
     const el = document.getElementById(id);
     el?.addEventListener("change", _fwInvalidateDryRun);
   });
@@ -36087,13 +36346,20 @@ async function _fcalAuthedFetch(url, _keyElUnused) {
   return body;
 }
 
+function _fcalIsSettingsView(view) {
+  return view === "B" || view === "C" || view === "D" || view === "I";
+}
+
 async function _fcalHandleRead() {
   // Route to the right loader for the active tab. The pinned-header
   // Read is the SINGLE entry point: Calibration tab reads the
-  // scale-factor block (this function's original behaviour); settings
+  // scale-factor block (this function's original behaviour); Field Check
+  // rescans N1-N4; Drift Triage refreshes triage telemetry; settings
   // tabs B/C/D/I read the full L2 config block via _fcalLoadSettings.
   const view = FieldCalibrationUI.activeView;
-  if (view && view !== "calibration") {
+  if (view === "check") return _fcalRunCabinetCheck();
+  if (view === "triage") return _fcalLoadDriftTriage({ force: true });
+  if (_fcalIsSettingsView(view)) {
     return _fcalLoadSettings();
   }
   const btn = document.getElementById("btnFcalRead");
@@ -36178,6 +36444,22 @@ function _fcalBindViewTabs() {
   // to _fcalLoadSettings when a settings tab is active.
   const wa = document.getElementById("btnFcalConfigWriteAll");
   if (wa) wa.addEventListener("click", _fcalConfigWriteAll);
+  const wc = document.getElementById("btnFcalConfigWriteCabinet");
+  if (wc) wc.addEventListener("click", _fcalConfigWriteCabinet);
+  const chkScan = document.getElementById("btnFcalCheckScan");
+  if (chkScan) chkScan.addEventListener("click", _fcalRunCabinetCheck);
+  const chkJson = document.getElementById("btnFcalCheckExportJson");
+  if (chkJson) chkJson.addEventListener("click", () => _fcalExportCabinetCheck("json"));
+  const chkCsv = document.getElementById("btnFcalCheckExportCsv");
+  if (chkCsv) chkCsv.addEventListener("click", () => _fcalExportCabinetCheck("csv"));
+  const sInp = document.getElementById("fcalSettingsSearch");
+  if (sInp && !sInp.dataset.bound) {
+    sInp.dataset.bound = "1";
+    sInp.addEventListener("input", () => {
+      FieldCalibrationUI.settingsQuery = String(sInp.value || "").trim().toLowerCase();
+      _fcalApplySettingsFilter();
+    });
+  }
   // Fire-and-forget: load the static field map so each tab renders its
   // layout immediately (before any Connect/Read). On completion re-render
   // the active settings view so it picks up the skeleton.
@@ -36207,7 +36489,7 @@ async function _fcalLoadCfgMap() {
         group_titles: body.group_titles || {},
       };
       const v = FieldCalibrationUI.activeView;
-      if (v && v !== "calibration") {
+      if (_fcalIsSettingsView(v)) {
         _fcalRenderSettingsGroup(v);
       }
       return;
@@ -36224,12 +36506,14 @@ async function _fcalLoadCfgMap() {
 function _fcalInvalidateSettings() {
   FieldCalibrationUI.settings = null;
   const v = FieldCalibrationUI.activeView;
-  if (v && v !== "calibration") _fcalSwitchView(v);
+  if (_fcalIsSettingsView(v)) _fcalSwitchView(v);
 }
 
 function _fcalSwitchView(view) {
   const sec = document.getElementById("fieldCalibrationSection");
   const sv = document.getElementById("fcalSettingsView");
+  const cv = document.getElementById("fcalCheckView");
+  const tv = document.getElementById("fcalTriageView");
   const tabs = document.getElementById("fcalViewTabs");
   if (!sec || !sv || !tabs) return;
   FieldCalibrationUI.activeView = view;
@@ -36240,8 +36524,23 @@ function _fcalSwitchView(view) {
     b.setAttribute("aria-selected", on ? "true" : "false");
   });
   const isCalib = view === "calibration";
-  sv.hidden = isCalib;
+  const isCheck = view === "check";
+  const isTriage = view === "triage";
+  sv.hidden = isCalib || isCheck || isTriage;
+  if (cv) cv.hidden = !isCheck;
+  if (tv) tv.hidden = !isTriage;
   if (isCalib) return;
+  if (isCheck) {
+    _fcalRenderCabinetCheck(FieldCalibrationUI.checkReport || null);
+    return;
+  }
+  if (isTriage) {
+    _fcalLoadDriftTriage();
+    return;
+  }
+  FieldCalibrationUI.settingsQuery = "";
+  const sInp = document.getElementById("fcalSettingsSearch");
+  if (sInp) sInp.value = "";
   // Settings group tab. The skeleton (from cfgMap) always paints
   // immediately so the operator can inspect each tab's LAYOUT without
   // connecting/reading. If a transport is ready and we don't have a
@@ -36319,13 +36618,870 @@ async function _fcalLoadSettings() {
   }
 }
 
+// ── Cabinet Field Check (N1–N4 read-only commissioning diagnostics) ──────
+
+async function _fcalRunCabinetCheck() {
+  const btn = document.getElementById("btnFcalCheckScan");
+  const inCalib = _fcalInCalibratorMode();
+  if (inCalib && !FieldCalibrationUI.transportReady) {
+    _fcalSetMsg("fcalCheckMsg", "Connect Ethernet (EKI-1222 / CommBoard) or COM Port above first.", "err");
+    return;
+  }
+  let url = "/api/calibration/cabinet-check?slaves=1,2,3,4&_t=" + Date.now();
+  if (!inCalib) {
+    const inv = FieldCalibrationUI.inverter;
+    if (!inv) {
+      _fcalSetMsg("fcalCheckMsg", "Pick an inverter first.", "err");
+      return;
+    }
+    url = `/api/calibration/cabinet-check?inverter=${encodeURIComponent(inv)}&_t=${Date.now()}`;
+  }
+  if (btn) btn.disabled = true;
+  _fcalSetMsg("fcalCheckMsg", "Scanning N1–N4 (calibration, alarms, insulation, temps, FC11 identity)…", "info");
+  try {
+    const r = await fetch(url, {
+      cache: "no-store",
+      headers: { accept: "application/json" },
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j?.ok) {
+      throw new Error(j?.error || `HTTP ${r.status}`);
+    }
+    FieldCalibrationUI.checkReport = j;
+    _fcalRenderCabinetCheck(j);
+    const s = j.summary || {};
+    _fcalSetMsg(
+      "fcalCheckMsg",
+      `Scan complete: ${s.online_count || 0}/${s.queried_count || 4} node(s) online · FW verdict: ${j.firmware?.verdict || "—"}.`,
+      s.online_count > 0 ? "ok" : "err",
+    );
+  } catch (err) {
+    _fcalSetMsg("fcalCheckMsg", `Field Check failed: ${err?.message || err}`, "err");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function _fcalRenderCabinetCheck(report) {
+  const kpiHost = document.getElementById("fcalCheckKpis");
+  const resHost = document.getElementById("fcalCheckResult");
+  const pill = document.getElementById("fcalCheckTargetPill");
+  const btnJson = document.getElementById("btnFcalCheckExportJson");
+  const btnCsv = document.getElementById("btnFcalCheckExportCsv");
+  if (!resHost) return;
+
+  if (!report) {
+    if (kpiHost) kpiHost.innerHTML = "";
+    if (btnJson) btnJson.disabled = true;
+    if (btnCsv) btnCsv.disabled = true;
+    if (pill) pill.textContent = FieldCalibrationUI.transportReady ? "Connected" : "Disconnected";
+    return;
+  }
+
+  if (btnJson) btnJson.disabled = false;
+  if (btnCsv) btnCsv.disabled = false;
+  if (pill) {
+    const targetTxt = report.inverter_ip
+      ? `${report.transport || "TCP"} · ${report.inverter_ip}`
+      : (report.transport || "Connected");
+    pill.textContent = `${targetTxt} · ${new Date(report.checked_at_ms || Date.now()).toLocaleTimeString()}`;
+  }
+
+  const s = report.summary || {};
+  const fwVerdict = report.firmware?.verdict || "none";
+  const fwCls = fwVerdict === "uniform" ? "is-ok" : fwVerdict === "split" ? "is-bad" : "is-warn";
+  if (kpiHost) {
+    kpiHost.innerHTML = `
+      <div class="fcal-triage-kpi">
+        <span class="fcal-triage-kpi-label">Nodes Online</span>
+        <strong class="fcal-triage-kpi-val">${s.online_count ?? 0}/${s.queried_count ?? 4}</strong>
+      </div>
+      <div class="fcal-triage-kpi">
+        <span class="fcal-triage-kpi-label">Firmware</span>
+        <strong class="fcal-triage-kpi-val"><span class="fcal-check-pill ${fwCls}">${_fcalEsc(fwVerdict)}</span></strong>
+      </div>
+      <div class="fcal-triage-kpi">
+        <span class="fcal-triage-kpi-label">Vac Spread</span>
+        <strong class="fcal-triage-kpi-val">${s.vac_busbar_spread_v != null ? `${s.vac_busbar_spread_v} V` : "—"}</strong>
+      </div>
+      <div class="fcal-triage-kpi">
+        <span class="fcal-triage-kpi-label">Max Iac Unbal</span>
+        <strong class="fcal-triage-kpi-val">${s.max_iac_unbalance_pct != null ? `${s.max_iac_unbalance_pct}%` : "—"}</strong>
+      </div>`;
+  }
+
+  const rowsHtml = (report.nodes || []).map((n) => {
+    if (!n.ok) {
+      return `<tr>
+        <td class="mono"><strong>N${n.slave}</strong></td>
+        <td><span class="fcal-check-pill is-bad">Offline</span></td>
+        <td colspan="6" class="fcal-cabvac-err">${_fcalEsc(n.error || "no reply")}</td>
+      </tr>`;
+    }
+    const lv = n.live || {};
+    const cal = n.calibration || {};
+    const id = n.identity || {};
+    const sentOk = !!cal.valid_cfg_code_ok;
+    const alarms = []
+      .concat(Array.isArray(lv.alarm_maint_names) ? lv.alarm_maint_names : [])
+      .concat(Array.isArray(lv.alarm_inst_names) ? lv.alarm_inst_names : []);
+    const pr = lv.power_reduction_flags || {};
+    const derateTags = [];
+    if (pr.high_temp) derateTags.push("HighTemp");
+    if (pr.fan_or_imax) derateTags.push("Fan/Imax");
+    if (pr.modbus_apc) derateTags.push("APC");
+    if (Number(lv.power_reduction_pct) > 0) derateTags.push(`${lv.power_reduction_pct}%`);
+    const phaseMap = { 0: "Init", 1: "InitMag", 2: "Run", 3: "ERROR" };
+    const phaseTxt = lv.state_phase != null ? (phaseMap[lv.state_phase] || `P${lv.state_phase}`) : "—";
+    const statusCls = (lv.state_phase === 3 || lv.state_blocked || lv.state_grid_fault || alarms.length) ? "is-bad" : (lv.state_phase === 2 ? "is-ok" : "is-warn");
+    const vacTxt = (lv.vac1_v != null) ? `${lv.vac1_v}/${lv.vac2_v}/${lv.vac3_v} V` : "—";
+    const iacTxt = (lv.iac1_a != null)
+      ? `${lv.iac1_a}/${lv.iac2_a}/${lv.iac3_a} A${lv.iac_unbalance_pct != null ? ` (${lv.iac_unbalance_pct}%)` : ""}`
+      : "—";
+    const tempTxt = lv.temp_ci_fault
+      ? `CI NTC FAULT / INT ${lv.temp_int_c ?? "—"}°C`
+      : (lv.temp_ci_c != null || lv.temp_int_c != null)
+        ? `CI ${lv.temp_ci_c ?? "—"}°C / INT ${lv.temp_int_c ?? "—"}°C`
+        : "—";
+    const isoTxt = (lv.zpos_kohm != null || lv.zneg_kohm != null)
+      ? `Z+ ${lv.zpos_kohm ?? "—"} / Z− ${lv.zneg_kohm ?? "—"} kΩ`
+      : "—";
+    const flagsHtml = [
+      sentOk ? `<span class="fcal-check-pill is-ok">0x1F1F</span>` : `<span class="fcal-check-pill is-bad">${_fcalEsc(cal.valid_cfg_code_hex || "BAD")}</span>`,
+      ...(lv.temp_ci_fault ? [`<span class="fcal-check-pill is-bad">NTC Fault</span>`] : []),
+      ...alarms.slice(0, 2).map((a) => `<span class="fcal-check-pill is-bad">${_fcalEsc(a)}</span>`),
+      ...derateTags.map((d) => `<span class="fcal-check-pill is-warn">${_fcalEsc(d)}</span>`),
+    ].join(" ");
+
+    return `<tr>
+      <td class="mono"><strong>N${n.slave}</strong><div class="fcal-triage-sub">${n.rtt_ms != null ? `${n.rtt_ms} ms` : ""}</div></td>
+      <td><span class="fcal-check-pill ${statusCls}">${_fcalEsc(phaseTxt)}</span><div class="fcal-triage-sub">${lv.pac_w != null ? `${(lv.pac_w / 1000).toFixed(1)} kW` : "—"} · ${lv.fac_hz != null ? `${lv.fac_hz} Hz` : "—"}</div></td>
+      <td class="mono">${_fcalEsc(id.model_code || "—")}<div class="fcal-triage-sub">${_fcalEsc(id.serial || n.identity_error || "—")}</div></td>
+      <td class="mono">${_fcalEsc(vacTxt)}<div class="fcal-triage-sub">PF ${lv.cosphi ?? "—"} · Vdc ${lv.vdc_v ?? "—"} V</div></td>
+      <td class="mono">${_fcalEsc(iacTxt)}<div class="fcal-triage-sub">Idc ${lv.idc_a ?? "—"} A</div></td>
+      <td class="mono">${_fcalEsc(tempTxt)}<div class="fcal-triage-sub">${_fcalEsc(isoTxt)}</div></td>
+      <td>${flagsHtml}</td>
+      <td><button type="button" class="btn btn-xs btn-outline js-fcal-check-cal" data-slave="${n.slave}">Calibrate →</button></td>
+    </tr>`;
+  }).join("");
+
+  resHost.innerHTML = `
+    <table class="fcal-check-table">
+      <thead>
+        <tr>
+          <th>Node</th><th>State</th><th>Firmware / Serial</th><th>Vac / DC</th><th>Iac (Unbal)</th><th>Temp / Isolation</th><th>Health Flags</th><th></th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>`;
+
+  resHost.querySelectorAll(".js-fcal-check-cal").forEach((b) => {
+    b.addEventListener("click", () => {
+      const sNum = Number(b.dataset.slave);
+      const sp = document.getElementById("fcalSlavePicker");
+      if (sp && sNum >= 1 && sNum <= 4) {
+        if (!Array.from(sp.options).some((o) => Number(o.value) === sNum)) {
+          const opt = document.createElement("option");
+          opt.value = String(sNum);
+          opt.textContent = `Node ${sNum}`;
+          sp.appendChild(opt);
+        }
+        sp.value = String(sNum);
+        FieldCalibrationUI.slave = sNum;
+      }
+      _fcalSwitchView("calibration");
+      _fcalHandleRead();
+    });
+  });
+}
+
+function _fcalDownloadBlob(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 150);
+}
+
+function _fcalExportCabinetCheck(format) {
+  const rep = FieldCalibrationUI.checkReport;
+  if (!rep) return;
+  const stamp = new Date(rep.checked_at_ms || Date.now()).toISOString().replace(/[:.]/g, "-");
+  const tag = String(rep.inverter_ip || rep.transport || "inverter").replace(/[^a-zA-Z0-9.-]/g, "_");
+  if (format === "json") {
+    _fcalDownloadBlob(`field-check-${tag}-${stamp}.json`, JSON.stringify(rep, null, 2), "application/json");
+    return;
+  }
+  const cols = [
+    "slave", "ok", "rtt_ms", "serial", "model_code", "valid_cfg_code",
+    "phase", "pac_w", "qac_var", "fac_hz", "cosphi", "vdc_v", "idc_a",
+    "vac1_v", "vac2_v", "vac3_v", "iac1_a", "iac2_a", "iac3_a", "iac_unbalance_pct",
+    "temp_ci_c", "temp_int_c", "zpos_kohm", "zneg_kohm", "power_reduction_pct", "alarms", "error",
+  ];
+  const escCsv = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
+  const lines = [cols.join(",")];
+  for (const n of (rep.nodes || [])) {
+    const lv = n.live || {};
+    const cal = n.calibration || {};
+    const id = n.identity || {};
+    const alarms = []
+      .concat(Array.isArray(lv.alarm_maint_names) ? lv.alarm_maint_names : [])
+      .concat(Array.isArray(lv.alarm_inst_names) ? lv.alarm_inst_names : [])
+      .join("|");
+    lines.push([
+      n.slave, n.ok, n.rtt_ms, id.serial, id.model_code, cal.valid_cfg_code_hex,
+      lv.state_phase, lv.pac_w, lv.qac_var, lv.fac_hz, lv.cosphi, lv.vdc_v, lv.idc_a,
+      lv.vac1_v, lv.vac2_v, lv.vac3_v, lv.iac1_a, lv.iac2_a, lv.iac3_a, lv.iac_unbalance_pct,
+      lv.temp_ci_c, lv.temp_int_c, lv.zpos_kohm, lv.zneg_kohm, lv.power_reduction_pct, alarms, n.error,
+    ].map(escCsv).join(","));
+  }
+  _fcalDownloadBlob(`field-check-${tag}-${stamp}.csv`, lines.join("\n"), "text/csv");
+}
+
+function _fcalExportBackupsJson() {
+  const inv = FieldCalibrationUI.inverter || "unknown";
+  const slave = FieldCalibrationUI.slave || "unknown";
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const payload = {
+    exported_at: new Date().toISOString(),
+    inverter: inv,
+    slave,
+    current_state: FieldCalibrationUI.lastState || null,
+    snapshots: FieldCalibrationUI.lastSnapshots || [],
+  };
+  _fcalDownloadBlob(`calibration-backup-inv${inv}-n${slave}-${stamp}.json`, JSON.stringify(payload, null, 2), "application/json");
+  _fcalSetMsg("fcalBackupMsg", "Exported calibration backup JSON.", "ok");
+}
+
+// ── 94-Node Telemetry Drift Triage + Cabinet Busbar Vac Sync ─────────────────
+
+function _fcalResolveInverterByIp(ip) {
+  const target = String(ip || "").trim();
+  if (!target) return null;
+  const map =
+    (State?.ipConfig?.inverters) ||
+    (State?.settings?.ipconfig?.inverters) ||
+    {};
+  for (const [k, v] of Object.entries(map)) {
+    if (String(v || "").trim() === target) {
+      const n = Number(k);
+      if (Number.isInteger(n) && n >= 1 && n <= 27) return n;
+    }
+  }
+  return null;
+}
+
+function _fcalSyncCabVacTarget() {
+  const el = document.getElementById("fcalCabVacTarget");
+  if (!el) return;
+  let inv = FieldCalibrationUI.inverter;
+  const slavePicker = document.getElementById("fcalSlavePicker");
+  const slaves = slavePicker
+    ? Array.from(slavePicker.options).map((o) => Number(o.value)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 4)
+    : [];
+  const nodeLabel = slaves.length ? slaves.map((s) => `N${s}`).join(", ") : "No active nodes";
+
+  if (_fcalInCalibratorMode()) {
+    const ip = String(document.getElementById("fcalTransportIp")?.value || "").trim();
+    if (ip) {
+      const matched = _fcalResolveInverterByIp(ip);
+      if (matched) {
+        inv = matched;
+        FieldCalibrationUI.inverter = matched;
+        el.textContent = `INV ${matched} (${ip}) · ${nodeLabel}`;
+      } else {
+        el.textContent = `${ip} · ${nodeLabel}`;
+      }
+      return;
+    }
+    el.textContent = inv ? `INV ${inv} · ${nodeLabel}` : "Select inverter IP above";
+    return;
+  }
+
+  if (!inv) {
+    el.textContent = "INV —";
+    return;
+  }
+  el.textContent = `INV ${inv} · ${nodeLabel}`;
+}
+
+function _fcalResetCabVacPreview() {
+  FieldCalibrationUI._cabVacPreview = null;
+  const preview = document.getElementById("fcalCabVacPreview");
+  if (preview) preview.innerHTML = "";
+  _fcalSetMsg("fcalCabVacMsg", "");
+  const applyBtn = document.getElementById("btnFcalCabVacApply");
+  if (applyBtn) applyBtn.disabled = true;
+}
+
+function _fcalBindTriageAndCabVac() {
+  const refreshBtn = document.getElementById("btnFcalTriageRefresh");
+  if (refreshBtn && !refreshBtn.dataset.bound) {
+    refreshBtn.dataset.bound = "1";
+    refreshBtn.addEventListener("click", () => _fcalLoadDriftTriage({ force: true }));
+  }
+
+  const searchInp = document.getElementById("fcalTriageSearch");
+  if (searchInp && !searchInp.dataset.bound) {
+    searchInp.dataset.bound = "1";
+    searchInp.addEventListener("input", () => {
+      FieldCalibrationUI.triageQuery = String(searchInp.value || "").trim().toLowerCase();
+      _fcalRenderDriftTriage();
+    });
+  }
+
+  const setFilter = (nextFilter) => {
+    FieldCalibrationUI._triageFilterUserSet = true;
+    FieldCalibrationUI.triageFilter = nextFilter || "all";
+    const filterWrap = document.getElementById("fcalTriageFilters");
+    if (filterWrap) {
+      filterWrap.querySelectorAll(".fcal-triage-filter").forEach((b) => {
+        b.classList.toggle("is-active", (b.dataset.filter || "all") === FieldCalibrationUI.triageFilter);
+      });
+    }
+    _fcalRenderDriftTriage();
+  };
+
+  const filterWrap = document.getElementById("fcalTriageFilters");
+  if (filterWrap && !filterWrap.dataset.bound) {
+    filterWrap.dataset.bound = "1";
+    filterWrap.addEventListener("click", (e) => {
+      const btn = e.target.closest(".fcal-triage-filter");
+      if (!btn) return;
+      setFilter(btn.dataset.filter || "all");
+    });
+  }
+
+  const kpiHost = document.getElementById("fcalTriageKpis");
+  if (kpiHost && !kpiHost.dataset.bound) {
+    kpiHost.dataset.bound = "1";
+    kpiHost.addEventListener("click", (e) => {
+      const card = e.target.closest("[data-kpi-filter]");
+      if (!card) return;
+      const target = card.dataset.kpiFilter || "all";
+      const cur = FieldCalibrationUI.triageFilter || "all";
+      setFilter(cur === target && target !== "all" ? "all" : target);
+    });
+  }
+
+  const triageHost = document.getElementById("fcalTriageResult");
+  if (triageHost && !triageHost.dataset.bound) {
+    triageHost.dataset.bound = "1";
+    triageHost.addEventListener("click", (e) => {
+      const btn = e.target.closest(".fcal-triage-jump");
+      if (!btn) return;
+      const inv = Number(btn.dataset.inv);
+      const slave = Number(btn.dataset.slave);
+      const ip = String(btn.dataset.ip || "").trim();
+      if (!inv || !slave) return;
+      const inCalib = _fcalInCalibratorMode();
+      if (inCalib) {
+        const tcpRadio = document.querySelector('input[name="fcalTransportMode"][value="tcp"]');
+        if (tcpRadio) tcpRadio.checked = true;
+        _fcalSyncTransportPanes();
+        if (ip) {
+          const ipInp = document.getElementById("fcalTransportIp");
+          if (ipInp) ipInp.value = ip;
+          const ipSel = document.getElementById("fcalTransportIpSelect");
+          if (ipSel && Array.from(ipSel.options).some((o) => o.value === ip)) {
+            ipSel.value = ip;
+          }
+        }
+      }
+      const invPicker = document.getElementById("fcalInverterPicker");
+      const slavePicker = document.getElementById("fcalSlavePicker");
+      if (invPicker) {
+        invPicker.value = String(inv);
+      }
+      FieldCalibrationUI.inverter = inv;
+      if (slavePicker) {
+        _fcalPopulateSlavePicker(slavePicker, inv);
+        slavePicker.value = String(slave);
+        FieldCalibrationUI.slave = slave;
+      }
+      _fcalHideResults();
+      _fcalStopLiveAutoRefresh();
+      _fcalInvalidateSettings();
+      _fcalResetCabVacPreview();
+      _fcalSyncCabVacTarget();
+      _fcalSwitchView("calibration");
+      const cabVacBox = document.getElementById("fcalCabVacBox");
+      if (cabVacBox) cabVacBox.open = true;
+      const panelSingle = document.getElementById("fcalPanelSingle");
+      if (panelSingle) panelSingle.scrollTop = 0;
+      if (inCalib && !FieldCalibrationUI.transportReady) {
+        _fcalSetMsg(
+          "fcalTransportMsg",
+          `Selected INV ${inv}${ip ? ` (${ip})` : ""} · N${slave} — click Connect, then Read.`,
+        );
+        return;
+      }
+      _fcalHandleRead();
+    });
+  }
+
+  const prevBtn = document.getElementById("btnFcalCabVacPreview");
+  if (prevBtn && !prevBtn.dataset.bound) {
+    prevBtn.dataset.bound = "1";
+    prevBtn.addEventListener("click", _fcalPreviewCabinetVac);
+  }
+  const applyBtn = document.getElementById("btnFcalCabVacApply");
+  if (applyBtn && !applyBtn.dataset.bound) {
+    applyBtn.dataset.bound = "1";
+    applyBtn.addEventListener("click", _fcalApplyCabinetVac);
+  }
+  const clearBtn = document.getElementById("btnFcalCabVacClear");
+  if (clearBtn && !clearBtn.dataset.bound) {
+    clearBtn.dataset.bound = "1";
+    clearBtn.addEventListener("click", () => {
+      ["fcalCabVac1", "fcalCabVac2", "fcalCabVac3"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      });
+      _fcalResetCabVacPreview();
+    });
+  }
+}
+
+async function _fcalLoadDriftTriage({ force = false } = {}) {
+  if (FieldCalibrationUI._triageLoading) return;
+  if (!force && FieldCalibrationUI._triageData && (Date.now() - (FieldCalibrationUI._triageAt || 0)) < 15000) {
+    _fcalRenderDriftTriage();
+    return;
+  }
+  const btn = document.getElementById("btnFcalTriageRefresh");
+  FieldCalibrationUI._triageLoading = true;
+  if (btn) btn.disabled = true;
+  _fcalSetMsg("fcalTriageMsg", "Analyzing fleet telemetry…");
+  try {
+    const body = await _fcalAuthedFetch(`/api/calibration/drift-triage?_t=${Date.now()}`);
+    if (!body?.ok) throw new Error(body?.error || "triage failed");
+    FieldCalibrationUI._triageData = body;
+    FieldCalibrationUI._triageAt = Date.now();
+    _fcalSetMsg("fcalTriageMsg", "");
+    _fcalRenderDriftTriage();
+  } catch (err) {
+    _fcalSetMsg("fcalTriageMsg", `Triage failed: ${err?.message || err}`, "err");
+  } finally {
+    FieldCalibrationUI._triageLoading = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+function _fcalRenderDriftTriage() {
+  const host = document.getElementById("fcalTriageResult");
+  const kpiHost = document.getElementById("fcalTriageKpis");
+  const srcEl = document.getElementById("fcalTriageSource");
+  const tabBadge = document.getElementById("fcalTriageTabBadge");
+  if (!host) return;
+
+  const data = FieldCalibrationUI._triageData;
+  if (!data) return;
+  if (data.available === false) {
+    if (srcEl) srcEl.textContent = "Unavailable";
+    if (kpiHost) kpiHost.innerHTML = "";
+    if (tabBadge) tabBadge.hidden = true;
+    host.innerHTML = `<div class="srn-empty">${_fcalEsc(data.reason || "Fleet telemetry unavailable.")}</div>`;
+    return;
+  }
+
+  const s = data.summary || {};
+  const allNodes = data.nodes || [];
+  if (tabBadge) {
+    const pCnt = Number(s.priority_count || 0);
+    tabBadge.textContent = pCnt > 0 ? String(pCnt) : "";
+    tabBadge.hidden = pCnt <= 0;
+  }
+  if (srcEl) {
+    const modeMap = { live: "Live Poller", db_5min: "Latest Midday 5-Min DB", mixed: "Live + 5-Min DB", none: "No Data" };
+    srcEl.textContent = modeMap[data.source_mode] || String(data.source_mode || "—");
+  }
+
+  if (!FieldCalibrationUI._triageFilterUserSet) {
+    const actionableCount = (s.priority_count || 0) + (s.watch_count || 0);
+    FieldCalibrationUI.triageFilter = actionableCount > 0 ? "action" : "all";
+  }
+  const filter = FieldCalibrationUI.triageFilter || "all";
+  const countMatches = {
+    all: allNodes.length,
+    action: allNodes.filter((n) => n.priority === "priority" || n.priority === "watch").length,
+    iac: allNodes.filter((n) => n.iac_status === "priority" || n.iac_status === "watch" || n.early_clip_risk).length,
+    vac: allNodes.filter((n) => n.vac_status === "priority" || n.vac_status === "watch").length,
+    reactive: allNodes.filter((n) => n.reactive_status === "priority" || n.reactive_status === "watch" || n.dc_status === "priority" || n.dc_status === "watch").length,
+    thermal: allNodes.filter((n) => n.thermal_status === "priority" || n.thermal_status === "watch").length,
+  };
+  const labelBase = {
+    all: "All",
+    action: "Action Needed",
+    iac: "Iac & 400A Clip",
+    vac: "Vac Drift",
+    reactive: "Q-V & Eff",
+    thermal: "Thermal",
+  };
+  document.querySelectorAll("#fcalTriageFilters .fcal-triage-filter").forEach((b) => {
+    const k = b.dataset.filter || "all";
+    if (labelBase[k]) b.textContent = `${labelBase[k]} (${countMatches[k] ?? 0})`;
+    b.classList.toggle("is-active", k === filter);
+  });
+
+  if (kpiHost) {
+    const mkKpi = (val, lbl, cls = "", kpiFilter = "") => {
+      const activeCls = kpiFilter && filter === kpiFilter ? " is-active" : "";
+      const attr = kpiFilter ? ` data-kpi-filter="${kpiFilter}" role="button" tabindex="0"` : "";
+      return `<div class="fcal-triage-kpi ${cls}${activeCls}"${attr}><span class="fcal-triage-kpi-val">${val}</span><span class="fcal-triage-kpi-lbl">${lbl}</span></div>`;
+    };
+    kpiHost.innerHTML = [
+      mkKpi(s.priority_count ?? 0, "Priority", "is-priority", "action"),
+      mkKpi(s.watch_count ?? 0, "Watch", "is-watch", "action"),
+      mkKpi(s.early_clip_count ?? 0, "400A Clip", (s.early_clip_count || 0) > 0 ? "is-priority" : "", "iac"),
+      mkKpi(s.vac_drift_count ?? 0, "Vac Drift", (s.vac_drift_count || 0) > 0 ? "is-watch" : "", "vac"),
+      mkKpi(s.iac_drift_count ?? 0, "Iac Imbal", (s.iac_drift_count || 0) > 0 ? "is-watch" : "", "iac"),
+      mkKpi(s.thermal_derate_count ?? 0, "Thermal", (s.thermal_derate_count || 0) > 0 ? "is-watch" : "", "thermal"),
+    ].join("");
+  }
+
+  const query = (FieldCalibrationUI.triageQuery || "").trim().toLowerCase();
+  const rows = allNodes.filter((n) => {
+    if (filter === "action" && !(n.priority === "priority" || n.priority === "watch")) return false;
+    else if (filter === "iac" && !(n.iac_status === "priority" || n.iac_status === "watch" || n.early_clip_risk)) return false;
+    else if (filter === "vac" && !(n.vac_status === "priority" || n.vac_status === "watch")) return false;
+    else if (filter === "reactive" && !(n.reactive_status === "priority" || n.reactive_status === "watch" || n.dc_status === "priority" || n.dc_status === "watch")) return false;
+    else if (filter === "thermal" && !(n.thermal_status === "priority" || n.thermal_status === "watch")) return false;
+    if (query) {
+      const hay = `inv ${n.inverter} inv${n.inverter} n${n.slave} ${n.ip} ${(n.reasons || []).join(" ")} ${n.recommended_action || ""}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+
+  if (!rows.length) {
+    host.innerHTML = `<div class="srn-empty">No nodes match the current filter${query ? ` (“${_fcalEsc(query)}”)` : ""}.</div>`;
+    return;
+  }
+
+  const fmtPrio = (p) => {
+    const lbl = p === "priority" ? "PRIORITY" : (p === "watch" ? "WATCH" : (p === "ok" ? "OK" : "NO DATA"));
+    return `<span class="fcal-triage-badge fcal-triage-badge-${_fcalEsc(p)}">${lbl}</span>`;
+  };
+  const bodyHtml = rows.map((n) => {
+    const cabAbs = Math.abs(n.vac_cabinet_delta_v || 0);
+    const cabCls = cabAbs >= 4.0 ? "is-err" : (cabAbs >= 2.0 ? "is-warn" : "");
+    const vacCell = n.vac_avg_v != null
+      ? `${n.vac1_v} / ${n.vac2_v} / ${n.vac3_v} V`
+        + (n.vac_cabinet_delta_v != null ? `<div class="fcal-triage-sub ${cabCls}">Cab &Delta; ${n.vac_cabinet_delta_v > 0 ? "+" : ""}${n.vac_cabinet_delta_v.toFixed(1)} V</div>` : "")
+      : "—";
+    const fmtIac = (v) => (v != null && v >= 395 ? `<strong class="fcal-triage-hot">${v}</strong>` : `${v}`);
+    const iacCell = n.iac_avg_a != null
+      ? `${fmtIac(n.iac1_a)} / ${fmtIac(n.iac2_a)} / ${fmtIac(n.iac3_a)} A`
+        + (n.iac_spread_pct != null ? `<div class="fcal-triage-sub">${n.early_clip_risk ? '<span class="fcal-triage-clip">400A CLIP</span> ' : ""}Spread ${n.iac_spread_pct.toFixed(1)}%</div>` : "")
+      : "—";
+    const pwrSubParts = [];
+    if (n.eff_pct != null) pwrSubParts.push(`Eff ${n.eff_pct.toFixed(1)}%`);
+    if (n.qac_kvar != null) pwrSubParts.push(`Q ${n.qac_kvar > 0 ? "+" : ""}${n.qac_kvar.toFixed(1)} kVAr`);
+    else if (n.cosphi != null && Math.abs(n.cosphi) < 0.995) pwrSubParts.push(`PF ${n.cosphi.toFixed(3)}`);
+    const pacCell = (n.pac_kw != null || pwrSubParts.length)
+      ? `${n.pac_kw != null ? `${n.pac_kw.toFixed(1)} kW` : "—"}`
+        + (pwrSubParts.length ? `<div class="fcal-triage-sub">${pwrSubParts.join(" · ")}</div>` : "")
+      : "—";
+    const flagPills = (n.pwr_flags || []).map((t) => `<span class="fcal-triage-flag">${_fcalEsc(t)}</span>`).join(" ");
+    const thCell = (n.temp_c != null || flagPills)
+      ? `${n.temp_c != null ? `${n.temp_c.toFixed(0)} °C` : "—"}`
+        + (n.power_reduction_pct != null ? ` · Red ${n.power_reduction_pct}%` : "")
+        + (flagPills ? `<div class="fcal-triage-flags">${flagPills}</div>` : "")
+      : "—";
+    const srcTag = n.source === "live" ? "Live" : (n.source === "db_5min" ? (n.date_local || "5m DB") : "—");
+    return `
+      <tr class="fcal-triage-row-${_fcalEsc(n.priority)}">
+        <td class="mono"><strong>INV ${n.inverter} · N${n.slave}</strong><div class="fcal-triage-sub">${_fcalEsc(n.ip)} · ${_fcalEsc(srcTag)}</div></td>
+        <td>${fmtPrio(n.priority)}</td>
+        <td class="mono">${vacCell}</td>
+        <td class="mono">${iacCell}</td>
+        <td class="mono">${pacCell}</td>
+        <td class="mono">${thCell}</td>
+        <td class="fcal-triage-finding-cell">
+          <div class="fcal-triage-reasons">${_fcalEsc((n.reasons || []).join(" · "))}</div>
+          <div class="fcal-triage-action-line">${_fcalEsc(n.recommended_action || "")}</div>
+        </td>
+        <td class="fcal-triage-act-col"><button type="button" class="btn btn-xs btn-outline fcal-triage-jump" data-inv="${n.inverter}" data-slave="${n.slave}" data-ip="${_fcalEsc(n.ip)}">Calibrate &rarr;</button></td>
+      </tr>`;
+  }).join("");
+
+  host.innerHTML = `
+    <table class="fcal-triage-table">
+      <thead>
+        <tr>
+          <th>Target</th>
+          <th>Status</th>
+          <th>Vac (L1 / L2 / L3)</th>
+          <th>Iac (L1 / L2 / L3)</th>
+          <th>Power &amp; Eff</th>
+          <th>Temp / Red</th>
+          <th>Finding &amp; Recommended Action</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>${bodyHtml}</tbody>
+    </table>`;
+}
+
+async function _fcalPreviewCabinetVac() {
+  const inv = FieldCalibrationUI.inverter;
+  const slavePicker = document.getElementById("fcalSlavePicker");
+  const previewHost = document.getElementById("fcalCabVacPreview");
+  const applyBtn = document.getElementById("btnFcalCabVacApply");
+  if (!inv || !slavePicker || !previewHost) return;
+
+  if (_fcalInCalibratorMode() && !FieldCalibrationUI.transportReady) {
+    _fcalSetMsg("fcalCabVacMsg", "Connect a transport above before previewing.", "err");
+    return;
+  }
+
+  const m1 = Number(document.getElementById("fcalCabVac1")?.value);
+  const m2 = Number(document.getElementById("fcalCabVac2")?.value);
+  const m3 = Number(document.getElementById("fcalCabVac3")?.value);
+  const meters = { 81: m1, 82: m2, 83: m3 };
+  for (const [off, v] of Object.entries(meters)) {
+    if (!Number.isFinite(v) || v < 150 || v > 260) {
+      _fcalSetMsg("fcalCabVacMsg", `Enter valid L1-N, L2-N, and L3-N meter voltages (150–260 V) before previewing (offset ${off}).`, "err");
+      return;
+    }
+  }
+
+  const slaves = Array.from(slavePicker.options)
+    .map((o) => Number(o.value))
+    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 4);
+  if (!slaves.length) {
+    _fcalSetMsg("fcalCabVacMsg", `INV ${inv} has no active nodes configured.`, "err");
+    return;
+  }
+
+  const prevBtn = document.getElementById("btnFcalCabVacPreview");
+  if (prevBtn) prevBtn.disabled = true;
+  if (applyBtn) applyBtn.disabled = true;
+  FieldCalibrationUI._cabVacPreview = null;
+  _fcalSetMsg("fcalCabVacMsg", `Reading Vac1–3 and F_E_Vac1–3 on INV ${inv} (${slaves.map((s) => `N${s}`).join(", ")})…`);
+
+  const planNodes = [];
+  try {
+    for (const slave of slaves) {
+      const st = await _fcalAuthedFetch(`/api/calibration/state/${inv}/${slave}?_t=${Date.now()}`);
+      if (!st?.ok || !st?.calibration?.fields) {
+        planNodes.push({ slave, ok: false, error: st?.error || "read failed", writes: [], rows: [] });
+        continue;
+      }
+      const byOff = new Map(st.calibration.fields.map((f) => [Number(f.offset), f]));
+      const live = st.live || {};
+      const phaseSpecs = [
+        { off: 81, name: "Vac1", meter: m1, liveVal: Number(live.vac1_v) },
+        { off: 82, name: "Vac2", meter: m2, liveVal: Number(live.vac2_v) },
+        { off: 83, name: "Vac3", meter: m3, liveVal: Number(live.vac3_v) },
+      ];
+      const rows = [];
+      const writes = [];
+      for (const p of phaseSpecs) {
+        const f = byOff.get(p.off);
+        const curFactor = f ? Number(f.raw_u16) : NaN;
+        if (!Number.isFinite(curFactor) || curFactor <= 0 || !Number.isFinite(p.liveVal) || p.liveVal <= 0) {
+          rows.push({ ...p, curFactor: null, target: null, deltaPct: null, error: "live Vac unavailable" });
+          continue;
+        }
+        const target = Math.max(1, Math.min(65535, Math.round(curFactor * (p.meter / p.liveVal))));
+        const deltaPct = ((target - curFactor) / curFactor) * 100;
+        const guard = Math.abs(deltaPct) > 50;
+        rows.push({ ...p, curFactor, target, deltaPct, guard });
+        if (target !== curFactor) {
+          writes.push({ offset: p.off, value: target });
+        }
+      }
+      planNodes.push({ slave, ok: true, valid_cfg_code_ok: !!st.calibration.valid_cfg_code_ok, rows, writes });
+    }
+
+    const totalWrites = planNodes.reduce((acc, n) => acc + n.writes.length, 0);
+    FieldCalibrationUI._cabVacPreview = { ready: totalWrites > 0, inverter: inv, nodes: planNodes };
+
+    const trHtml = planNodes.map((n) => {
+      if (!n.ok) {
+        return `<tr><td class="mono">N${n.slave}</td><td colspan="4" class="fcal-cabvac-err">${_fcalEsc(n.error || "Read failed")}</td></tr>`;
+      }
+      const cells = n.rows.map((r) => {
+        if (r.target == null) return `<td class="mono">—</td>`;
+        const chg = r.target !== r.curFactor;
+        const warn = r.guard ? ' title="Exceeds 50% range guard"' : "";
+        return `<td class="mono"${warn}>${r.liveVal}V &rarr; <strong>${r.meter}V</strong><div class="fcal-triage-sub">${r.curFactor} &rarr; ${chg ? `<strong>${r.target}</strong>` : `${r.target} (same)`} (${r.deltaPct >= 0 ? "+" : ""}${r.deltaPct.toFixed(1)}%)</div></td>`;
+      }).join("");
+      const statusTxt = n.writes.length
+        ? `<span class="fcal-cabvac-pill is-ready">Ready (${n.writes.length})</span>`
+        : `<span class="fcal-cabvac-pill is-aligned">Aligned</span>`;
+      const warnGuard = n.rows.some((r) => r.guard)
+        ? ` <span class="fcal-cabvac-pill is-warn">&gt;50% Guard</span>` : "";
+      return `<tr data-cabvac-slave="${n.slave}"><td class="mono"><strong>INV ${inv} · N${n.slave}</strong></td>${cells}<td class="fcal-cabvac-node-status">${statusTxt}${warnGuard}</td></tr>`;
+    }).join("");
+
+    previewHost.innerHTML = `
+      <table class="fcal-cabvac-table">
+        <thead><tr><th>Node</th><th>Vac1 (81)</th><th>Vac2 (82)</th><th>Vac3 (83)</th><th>Status</th></tr></thead>
+        <tbody>${trHtml}</tbody>
+      </table>`;
+
+    const inCalib = (FieldCalibrationUI.mode === "CALIBRATION");
+    if (applyBtn) applyBtn.disabled = !(inCalib && totalWrites > 0);
+    _fcalSetMsg(
+      "fcalCabVacMsg",
+      totalWrites > 0
+        ? `Preview ready: ${totalWrites} scale-factor update(s) across ${planNodes.filter((n) => n.writes.length > 0).length} node(s). ${inCalib ? "Click Apply to Cabinet." : "Enter Calibration Mode (top-right) to apply."}`
+        : "All configured nodes already match the meter reading within 1 factor step.",
+      "ok",
+    );
+  } catch (err) {
+    _fcalSetMsg("fcalCabVacMsg", `Preview failed: ${err?.message || err}`, "err");
+  } finally {
+    if (prevBtn) prevBtn.disabled = false;
+  }
+}
+
+async function _fcalApplyCabinetVac() {
+  const plan = FieldCalibrationUI._cabVacPreview;
+  if (!plan?.ready || !plan.nodes?.length) {
+    _fcalSetMsg("fcalCabVacMsg", "Run Preview N1–N4 first.", "err");
+    return;
+  }
+  if (FieldCalibrationUI.mode !== "CALIBRATION") {
+    _fcalSetMsg("fcalCabVacMsg", "Enter Calibration Mode (top-right) first.", "err");
+    return;
+  }
+  const authKey = await _fcalGetBulkAuth();
+  if (!authKey) {
+    _fcalSetMsg("fcalCabVacMsg", "Calibration Mode key missing — re-enter Calibration Mode.", "err");
+    return;
+  }
+
+  const applyBtn = document.getElementById("btnFcalCabVacApply");
+  const prevBtn = document.getElementById("btnFcalCabVacPreview");
+  const previewHost = document.getElementById("fcalCabVacPreview");
+  if (applyBtn) applyBtn.disabled = true;
+  if (prevBtn) prevBtn.disabled = true;
+
+  const setNodeStatus = (slave, text, cls = "") => {
+    const cell = previewHost?.querySelector(`tr[data-cabvac-slave="${slave}"] .fcal-cabvac-node-status`);
+    if (cell) {
+      cell.textContent = text;
+      cell.className = `fcal-cabvac-node-status ${cls}`.trim();
+    }
+  };
+
+  // End any dangling single-node session cleanly before stepping through N1..N4
+  if (FieldCalibrationUI.session) {
+    await _fcalEndSessionInternal();
+  }
+
+  const force = !!(document.getElementById("fcalForceWrite")?.checked || FieldCalibrationUI.forceWrite);
+  const forceSafety = !!(document.getElementById("fcalForceSafetyGate")?.checked || FieldCalibrationUI.forceSafety);
+  let okCount = 0;
+  let failCount = 0;
+
+  try {
+    for (const n of plan.nodes) {
+      if (!n.ok || !n.writes.length) continue;
+      setNodeStatus(n.slave, "Writing…");
+      let sid = null;
+      try {
+        // Re-arm calibrationWritesEnabled (session/end on the prior node auto-disables it)
+        const ftResp = await fetch("/api/calibration/feature-toggle", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-topology-key": authKey },
+          body: JSON.stringify({ enable: "1" }),
+        });
+        if (ftResp.status === 401 || ftResp.status === 403 || ftResp.status === 429) {
+          throw new Error("Calibration key expired");
+        }
+
+        const startResp = await fetch("/api/calibration/session/start", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-topology-key": authKey },
+          body: JSON.stringify({ inverter: plan.inverter, slave: n.slave, operator: "field" }),
+        });
+        const startJson = await startResp.json().catch(() => null);
+        if (!startResp.ok || !startJson?.ok || !startJson?.session?.session_id) {
+          throw new Error(startJson?.error || `session start HTTP ${startResp.status}`);
+        }
+        sid = startJson.session.session_id;
+
+        // Capture pre-write NVRAM backup (best-effort safety point)
+        await fetch(`/api/calibration/snapshot/${plan.inverter}/${n.slave}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ note: "Auto backup before Cabinet Busbar Vac Sync", operator: "field" }),
+        }).catch(() => {});
+
+        const writeResp = await fetch("/api/calibration/write-bulk", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-topology-key": authKey },
+          body: JSON.stringify({
+            session_id: sid,
+            writes: n.writes,
+            authKey,
+            max_delta_pct: force ? null : 50.0,
+            force_safety_gate: forceSafety || undefined,
+            operator: "field",
+          }),
+        });
+        const writeJson = await writeResp.json().catch(() => null);
+        if (!writeResp.ok || !writeJson?.ok) {
+          throw new Error(writeJson?.error || `write HTTP ${writeResp.status}`);
+        }
+        const verified = (writeJson.writes || []).filter((w) => w.verify_ok).length;
+        setNodeStatus(n.slave, `Verified (${verified}/${n.writes.length})`, "fcal-cabvac-ok");
+        okCount++;
+      } catch (nodeErr) {
+        failCount++;
+        setNodeStatus(n.slave, `Failed: ${nodeErr?.message || nodeErr}`, "fcal-cabvac-err");
+      } finally {
+        if (sid) {
+          await fetch("/api/calibration/session/end", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-topology-key": authKey },
+            body: JSON.stringify({ session_id: sid, reason: "cabinet_vac_sync" }),
+          }).catch(() => {});
+        }
+      }
+    }
+
+    // Restore Calibration Mode writes_enabled state while operator remains in Calibration Mode
+    if (FieldCalibrationUI.mode === "CALIBRATION") {
+      await fetch("/api/calibration/feature-toggle", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-topology-key": authKey },
+        body: JSON.stringify({ enable: "1" }),
+      }).catch(() => {});
+      if (FieldCalibrationUI.featureStatus) FieldCalibrationUI.featureStatus.writes_enabled = true;
+    }
+
+    _fcalSetMsg(
+      "fcalCabVacMsg",
+      `Cabinet Vac Sync finished: ${okCount} node(s) updated${failCount ? `, ${failCount} failed` : ""}.`,
+      failCount ? "err" : "ok",
+    );
+    FieldCalibrationUI._cabVacPreview = null;
+    await _fcalHandleRead();
+  } finally {
+    if (prevBtn) prevBtn.disabled = false;
+    _fcalRefreshWritesBadge();
+  }
+}
+
 // ─── Utility Tool config-write: writable-field policy (mirrors the
 //     Python services/cfg_block_write.py module so the UI never offers
 //     a write the backend would refuse). Keep these two lists in sync
 //     with cfg_block_write.UNSUPPORTED_KINDS / NON_WRITABLE_FIELDS. ───
 const _FCAL_CFG_UNSUPPORTED_KINDS = new Set(["dt6", "recta", "byte"]);
 const _FCAL_CFG_PROTECTED_FIELDS = new Set([
-  "ValidCfgCode", "FechaConfiguracion", "NumGrabaciones",
+  "ValidCfgCode", "FechaConfiguracion", "NumGrabaciones", "NumeroNodoModbus",
 ]);
 
 // Human-readable English labels for each field. The cfg_trif_map values
@@ -36420,20 +37576,20 @@ const _FCAL_FIELD_UNIT_EN = {
   TanFi:                     "ratio",
   // Reactive curve (operator note in label already says % Pn)
   comp_per_vacio:            "raw",
-  comp_reactiva_x1:          "% Pn",
+  comp_reactiva_x1:          "raw",
   comp_reactiva_y1:          "raw",
-  comp_reactiva_x2:          "% Pn",
+  comp_reactiva_x2:          "raw",
   comp_reactiva_y2:          "raw",
   // Grid envelope trip cycle counts
   R40103_Vac_min_num_cycles: "cycles",
   R40104_Vac_max_num_cycles: "cycles",
   Freq_min_value_num_cycles: "cycles",
   Freq_max_value_num_cycles: "cycles",
-  // Temporary thresholds (V for Vac_*, Hz for Freq_*)
+  // Temporary thresholds (V for Vac_*, raw c100 = 0.01 Hz for Freq_*)
   Vac_min_temp_value:        "V",
   Vac_max_temp_value:        "V",
-  Freq_min_temp_value:       "Hz",
-  Freq_max_temp_value:       "Hz",
+  Freq_min_temp_value:       "×0.01 Hz",
+  Freq_max_temp_value:       "×0.01 Hz",
   // Temporary dwell tick counters
   Vac_min_temp_ticks:        "ticks",
   Vac_max_temp_ticks:        "ticks",
@@ -36441,7 +37597,7 @@ const _FCAL_FIELD_UNIT_EN = {
   Freq_max_temp_ticks:       "ticks",
   // Misc grid + timing
   Vgrid_max_slope:           "V/cycle",
-  CX_Waiting_Time_PI:        "ticks",
+  CX_Waiting_Time_PI:        "s",
   // Insulation differential
   DifFalloAisl:              "raw",
   // Temp derating
@@ -36488,22 +37644,37 @@ function _fcalRenderConfigInput(row, cfgField, opts) {
     const bits = String(cfgField?.bits || "");
     const parts = bits.split(";").filter((b) => b !== "").map(Number);
     if (parts.length === 1) {
-      const hasValue = dec !== null && dec !== undefined && dec !== "";
-      const isOn = dec === 1 || dec === "1" || dec === true;
+      const bitPos = parts[0];
+      const hasRaw = row.raw_u16 !== null && row.raw_u16 !== undefined && Number.isFinite(Number(row.raw_u16));
+      const hasValue = hasRaw || (dec !== null && dec !== undefined && dec !== "");
+      const isOn = hasRaw
+        ? (((Number(row.raw_u16) >> bitPos) & 1) === 1)
+        : (dec === 1 || dec === "1" || dec === true);
+      const enumName = String(cfgField?.enum || "");
+      let onLabel = "On";
+      let offLabel = "Off";
+      if (enumName === "EnumMarchaParo") {
+        onLabel = "Run (Marcha)";
+        offLabel = "Stop (Paro)";
+      } else if (enumName === "eReferenciaTensionEntrada") {
+        onLabel = "Fixed";
+        offLabel = "MPPT";
+      } else if (enumName === "eIdiomaLocalOIngles") {
+        onLabel = "English";
+        offLabel = "Local";
+      }
       const checked = isOn ? " checked" : "";
       // When the operator hasn't read live values yet the toggle is in
-      // its skeleton state — render "—" instead of "Off" so the cell
-      // reads "no value yet" matching the dash placeholder used in every
-      // other column. The toggle CSS handles the dashed-outline track.
-      const labelText = !hasValue && disabled ? "—" : (isOn ? "On" : "Off");
+      // its skeleton state — render "—" instead of a misleading off state.
+      const labelText = !hasValue && disabled ? "—" : (isOn ? onLabel : offLabel);
       const tip = disabled
         ? "No value read yet — click Read in the header above."
-        : "Click to toggle between Off and On.";
+        : `Click to toggle between ${offLabel} and ${onLabel}.`;
       return (
         `<label class="fcal-toggle" title="${escapeHtml(tip)}">` +
-        `<input type="checkbox" class="fcal-set-input-el" ${dataField}${checked}${dis}>` +
+        `<input type="checkbox" class="fcal-set-input-el" ${dataField} data-initial-checked="${isOn ? "1" : "0"}"${checked}${dis}>` +
         '<span class="fcal-toggle-track"></span>' +
-        `<span class="fcal-toggle-label" data-on="On" data-off="Off">${labelText}</span>` +
+        `<span class="fcal-toggle-label" data-on="${escapeHtml(onLabel)}" data-off="${escapeHtml(offLabel)}">${escapeHtml(labelText)}</span>` +
         "</label>"
       );
     }
@@ -36522,7 +37693,7 @@ function _fcalRenderConfigInput(row, cfgField, opts) {
 
 function _fcalRenderSettingsGroup(view) {
   const host = document.getElementById("fcalSettingsResult");
-  if (!host || view === "calibration") return;
+  if (!host || !_fcalIsSettingsView(view)) return;
   // Always render the layout: prefer the decoded values (`settings.groups`)
   // if a Read has populated them; otherwise build a SKELETON from the
   // static `cfgMap` so each tab shows its own field list immediately.
@@ -36555,6 +37726,8 @@ function _fcalRenderSettingsGroup(view) {
     // doesn't linger above the empty body.
     const ph = document.getElementById("fcalSettingsPinnedHeader");
     if (ph) ph.innerHTML = "";
+    const gh = document.getElementById("fcalSettingsGateHost");
+    if (gh) gh.innerHTML = "";
     return;
   }
   // Join decoded rows with cfgMap by field name so each row carries its
@@ -36622,10 +37795,20 @@ function _fcalRenderSettingsGroup(view) {
   // host. Older markup without the subheader element still works — the
   // title falls back into the result host to preserve compatibility.
   const pinned = document.getElementById("fcalSettingsPinnedHeader");
+  const gateHost = document.getElementById("fcalSettingsGateHost");
+  const groupIcons = {
+    B: "mdi-chip",
+    C: "mdi-shield-check-outline",
+    D: "mdi-lightning-bolt-outline",
+    I: "mdi-thermometer-alert",
+  };
+  const groupIcon = groupIcons[view] || "mdi-tune-variant";
   const titleHtml =
-    '<div class="fcal-settings-group-title">' + escapeHtml(title) +
+    '<div class="fcal-settings-group-title">' +
+    `<span class="mdi ${groupIcon} icon-inline" aria-hidden="true"></span>` +
+    "<span>" + escapeHtml(title) + "</span>" +
     '<span class="fcal-settings-group-count">' + escapeHtml(countLabel) + "</span>" +
-    "</div>" + gateBanner;
+    "</div>";
   const tableHtml =
     '<table class="fcal-settings-table fcal-settings-table-edit"><thead><tr>' +
     '<th class="fcal-set-val">Setting</th>' +
@@ -36636,22 +37819,24 @@ function _fcalRenderSettingsGroup(view) {
     '<th class="fcal-set-action">Write</th>' +
     "</tr></thead><tbody>" + trs + "</tbody></table>";
   if (pinned) {
-    pinned.innerHTML = titleHtml;
+    pinned.innerHTML = gateHost ? titleHtml : (titleHtml + gateBanner);
+    if (gateHost) gateHost.innerHTML = gateBanner;
     host.innerHTML = '<div class="fcal-settings-group">' + tableHtml + "</div>";
   } else {
     host.innerHTML =
-      '<div class="fcal-settings-group">' + titleHtml + tableHtml + "</div>";
+      '<div class="fcal-settings-group">' + titleHtml + gateBanner + tableHtml + "</div>";
   }
+  _fcalApplySettingsFilter();
   // Wire per-row Write buttons (skip disabled). Delegate per render so we
   // don't accumulate listeners across re-renders.
   host.querySelectorAll(".fcal-write-one").forEach((btn) => {
     btn.addEventListener("click", () => _fcalConfigWriteOne(btn.dataset.field));
   });
-  // Live label flip on toggle switches: Off ⇄ On as the operator clicks.
+  // Live label flip on toggle switches using their semantic data-on/data-off labels.
   host.querySelectorAll(".fcal-toggle input[type='checkbox']").forEach((el) => {
     el.addEventListener("change", () => {
       const lbl = el.parentElement && el.parentElement.querySelector(".fcal-toggle-label");
-      if (lbl) lbl.textContent = el.checked ? "On" : "Off";
+      if (lbl) lbl.textContent = el.checked ? (lbl.dataset.on || "On") : (lbl.dataset.off || "Off");
     });
   });
   // Reflect the gate state on the top-level Write all changed button.
@@ -36661,6 +37846,44 @@ function _fcalRenderSettingsGroup(view) {
     wa.title = writesGated
       ? "Read live values first — Write all is disabled until then."
       : "Write every row whose New value column is non-empty (adsiMM authorization required).";
+  }
+  const wc = document.getElementById("btnFcalConfigWriteCabinet");
+  if (wc) {
+    wc.disabled = writesGated;
+    wc.title = writesGated
+      ? "Read live values first — Write to N1–N4 is disabled until then."
+      : "Write every changed setting sequentially to all nodes N1–N4 (skips node-address fields; adsiMM required).";
+  }
+}
+
+function _fcalApplySettingsFilter() {
+  const host = document.getElementById("fcalSettingsResult");
+  if (!host) return;
+  const tbody = host.querySelector("table.fcal-settings-table tbody");
+  if (!tbody) return;
+  const q = String(FieldCalibrationUI.settingsQuery || "").trim().toLowerCase();
+  const rows = Array.from(tbody.querySelectorAll("tr[data-field]"));
+  let shown = 0;
+  for (const tr of rows) {
+    const label = tr.children[0] ? tr.children[0].textContent : "";
+    const reg = tr.children[4] ? tr.children[4].textContent : "";
+    const hay = `${label} ${tr.dataset.field || ""} ${reg}`.toLowerCase();
+    const match = !q || hay.includes(q);
+    tr.hidden = !match;
+    if (match) shown += 1;
+  }
+  let emptyRow = tbody.querySelector("tr.fcal-settings-no-match");
+  if (rows.length > 0 && shown === 0) {
+    if (!emptyRow) {
+      emptyRow = document.createElement("tr");
+      emptyRow.className = "fcal-settings-no-match";
+      emptyRow.innerHTML = `<td colspan="6" class="srn-empty">No settings match “${escapeHtml(q)}”.</td>`;
+      tbody.appendChild(emptyRow);
+    } else {
+      emptyRow.innerHTML = `<td colspan="6" class="srn-empty">No settings match “${escapeHtml(q)}”.</td>`;
+    }
+  } else if (emptyRow) {
+    emptyRow.remove();
   }
 }
 
@@ -36836,7 +38059,7 @@ async function _fcalConfigWriteOne(fieldName) {
 
 async function _fcalConfigWriteAll() {
   const view = FieldCalibrationUI.activeView;
-  if (!view || view === "calibration") return;
+  if (!_fcalIsSettingsView(view)) return;
   const host = document.getElementById("fcalSettingsResult");
   if (!host) return;
   const inv = FieldCalibrationUI.inverter;
@@ -36856,6 +38079,12 @@ async function _fcalConfigWriteAll() {
     if (!el) return;
     let v = null;
     if (el.type === "checkbox") {
+      // Only include a checkbox in Write All when the operator ACTUALLY
+      // flipped it from its loaded state (prevents untouched MarchaParo /
+      // ConsignaDeVin toggles from accidentally stopping a running inverter).
+      const curState = el.checked ? "1" : "0";
+      const initState = el.dataset.initialChecked;
+      if (initState === undefined || curState === initState) return;
       v = el.checked ? 1 : 0;
     } else {
       const s = String(el.value || "").trim();
@@ -36885,10 +38114,13 @@ async function _fcalConfigWriteAll() {
     return;
   }
   const allBtn = document.getElementById("btnFcalConfigWriteAll");
+  const cabBtn = document.getElementById("btnFcalConfigWriteCabinet");
   if (allBtn) allBtn.disabled = true;
+  if (cabBtn) cabBtn.disabled = true;
   let okCount = 0, failCount = 0, noChangeCount = 0;
   let blockedCount = 0;
   let abortedReason = null;
+  try {
   for (const p of pending) {
     _fcalSetMsg("fcalSettingsMsg", `Writing ${p.field}…`, "info");
     let resp, body;
@@ -36978,11 +38210,131 @@ async function _fcalConfigWriteAll() {
     summary,
     (failCount || blockedCount || abortedReason) ? "err" : "ok",
   );
-  if (allBtn) allBtn.disabled = false;
   // Refresh the Current column from the wire — even on partial success,
   // the displayed values must reflect what the inverter actually holds.
   FieldCalibrationUI.settings = null;
   await _fcalLoadSettings();
+  } finally {
+    if (allBtn) allBtn.disabled = false;
+    if (cabBtn) cabBtn.disabled = false;
+  }
+}
+
+async function _fcalConfigWriteCabinet() {
+  const view = FieldCalibrationUI.activeView;
+  if (!view || view === "calibration" || view === "check" || view === "triage") return;
+  const host = document.getElementById("fcalSettingsResult");
+  if (!host) return;
+  const inv = FieldCalibrationUI.inverter;
+  if (!inv) {
+    _fcalSetMsg("fcalSettingsMsg", "Pick an inverter first.", "err");
+    return;
+  }
+  const skippedAddrFields = [];
+  const pending = [];
+  host.querySelectorAll("tr[data-field]").forEach((tr) => {
+    const field = tr.dataset.field;
+    if (!field) return;
+    const el = tr.querySelector(".fcal-set-input-el");
+    if (!el) return;
+    let v = null;
+    if (el.type === "checkbox") {
+      const curState = el.checked ? "1" : "0";
+      const initState = el.dataset.initialChecked;
+      if (initState === undefined || curState === initState) return;
+      v = el.checked ? 1 : 0;
+    } else {
+      const s = String(el.value || "").trim();
+      if (s === "") return;
+      v = s;
+    }
+    if (field === "NumeroNodoCAN" || field === "NumeroNodoModbus") {
+      skippedAddrFields.push(field);
+      return;
+    }
+    pending.push({ field, value: v });
+  });
+  if (!pending.length) {
+    _fcalSetMsg(
+      "fcalSettingsMsg",
+      skippedAddrFields.length
+        ? `Skipped node-address field(s) (${skippedAddrFields.join(", ")}) — nothing else changed.`
+        : "Nothing to write — enter new values in any row first.",
+      "info",
+    );
+    return;
+  }
+  const slavePicker = document.getElementById("fcalSlavePicker");
+  const slaves = slavePicker && slavePicker.options.length
+    ? Array.from(slavePicker.options).map((o) => Number(o.value)).filter((n) => n >= 1 && n <= 4)
+    : [1, 2, 3, 4];
+  const note = skippedAddrFields.length
+    ? `\n\nNote: skipping node-address field(s): ${skippedAddrFields.join(", ")}.`
+    : "";
+  const proceed = window.confirm(
+    `Write ${pending.length} changed setting(s) sequentially to ALL ${slaves.length} node(s) (${slaves.map((s) => `N${s}`).join(", ")}) on inverter ${inv}?${note}\n\nThis is IRREVERSIBLE on the inverter.`,
+  );
+  if (!proceed) return;
+  let authKey;
+  try {
+    authKey = await _fcalEnsureConfigAuth();
+  } catch (err) {
+    _fcalSetMsg("fcalSettingsMsg", err.message, "err");
+    return;
+  }
+  const cabBtn = document.getElementById("btnFcalConfigWriteCabinet");
+  const allBtn = document.getElementById("btnFcalConfigWriteAll");
+  if (cabBtn) cabBtn.disabled = true;
+  if (allBtn) allBtn.disabled = true;
+  let okCount = 0;
+  let failCount = 0;
+  let noChangeCount = 0;
+  let aborted = null;
+  try {
+    for (const s of slaves) {
+      if (aborted) break;
+      for (const p of pending) {
+        _fcalSetMsg("fcalSettingsMsg", `Cabinet N${s}: writing ${p.field}…`, "info");
+        try {
+          const resp = await fetch("/api/calibration/config-write", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ inverter: Number(inv), slave: Number(s), field: p.field, value: p.value, authKey }),
+          });
+          const body = await resp.json().catch(() => ({}));
+          if (resp.status === 403 || resp.status === 423) {
+            aborted = body.error || `HTTP ${resp.status}`;
+            if (resp.status === 403) {
+              _fcalConfigAuthKey = null;
+              if (typeof clearBulkAuthCache === "function") {
+                try { clearBulkAuthCache(); } catch (_) {}
+              }
+            }
+            break;
+          }
+          if (!resp.ok || !body.ok) {
+            failCount += 1;
+            continue;
+          }
+          if (body.status === "no_change") noChangeCount += 1;
+          else okCount += 1;
+        } catch (_) {
+          failCount += 1;
+        }
+      }
+    }
+    const extra = skippedAddrFields.length ? ` (skipped ${skippedAddrFields.join(", ")})` : "";
+    _fcalSetMsg(
+      "fcalSettingsMsg",
+      `Cabinet write (${slaves.map((n) => `N${n}`).join(", ")}): ${okCount} ok, ${noChangeCount} no-change, ${failCount} failed${extra}${aborted ? ` — ${aborted}` : "."}`,
+      (failCount || aborted) ? "err" : "ok",
+    );
+    FieldCalibrationUI.settings = null;
+    await _fcalLoadSettings();
+  } finally {
+    if (cabBtn) cabBtn.disabled = false;
+    if (allBtn) allBtn.disabled = false;
+  }
 }
 
 // ─── Fleet Scan (removed 2026-05-20) ──────────────────────────────────
@@ -37009,20 +38361,20 @@ function _fcalStopLiveAutoRefresh() {
   }
 }
 async function _fcalQuietRefreshLive() {
-  // Skip when tab is hidden — saves Modbus polls / battery on remote viewers.
+  // Skip when tab is hidden, away from Calibration view, disconnected, flashing,
+  // mid-write, or a previous refresh is still in flight.
   if (typeof document !== "undefined" && document.hidden) return;
+  if (FieldCalibrationUI.activeView && FieldCalibrationUI.activeView !== "calibration") return;
+  if (_fcalInCalibratorMode() && !FieldCalibrationUI.transportReady) return;
+  if (_fwState.jobId) return;
+  if (FieldCalibrationUI._writing && FieldCalibrationUI._writing.size > 0) return;
+  if (FieldCalibrationUI._liveInFlight) return;
   const inv = FieldCalibrationUI.inverter;
   const slave = FieldCalibrationUI.slave;
   if (!inv || !slave) return;
   const host = document.getElementById("fcalReadResult");
   if (!host || host.hidden) return;
-  // /api/calibration/state is a PUBLIC read endpoint — the Live column must
-  // refresh in plain read-only viewing too (operator: "live is not
-  // realtime"). The old `_fcalIsUnlocked()` / cached-key gate killed the
-  // refresh whenever the operator hadn't entered Calibration Mode. A bare
-  // fetch() never opens the unlock modal (only _fcalAuthedFetch does), so
-  // there is nothing to guard against here. Send the topology key only if
-  // it happens to be cached; the endpoint works fine without it.
+  FieldCalibrationUI._liveInFlight = true;
   try {
     const key = getCachedTopologyKey();
     const headers = { "accept": "application/json" };
@@ -37031,9 +38383,19 @@ async function _fcalQuietRefreshLive() {
       headers,
       cache: "no-store",
     });
-    if (!r.ok) return;            // silent — operator already gets red on Read
+    if (!r.ok) {
+      FieldCalibrationUI._liveFailStreak = (FieldCalibrationUI._liveFailStreak || 0) + 1;
+      if (FieldCalibrationUI._liveFailStreak === 3) {
+        _fcalSetMsg("fcalReadMsg", "Live refresh paused (link error) — click Read to retry.", "info");
+      }
+      return;
+    }
     const body = await r.json();
-    if (!body?.ok) return;
+    if (!body?.ok) {
+      FieldCalibrationUI._liveFailStreak = (FieldCalibrationUI._liveFailStreak || 0) + 1;
+      return;
+    }
+    FieldCalibrationUI._liveFailStreak = 0;
     // Stash for write/restore handlers that read FieldCalibrationUI.lastState.
     if (FieldCalibrationUI.lastState) {
       FieldCalibrationUI.lastState.live = body.live || null;
@@ -37041,7 +38403,14 @@ async function _fcalQuietRefreshLive() {
     }
     _fcalPatchLiveCells(body.live || null);
     _fcalPatchStateStrip(body.live || null, body.read_at_ms || Date.now());
-  } catch (_) { /* silent */ }
+  } catch (_) {
+    FieldCalibrationUI._liveFailStreak = (FieldCalibrationUI._liveFailStreak || 0) + 1;
+    if (FieldCalibrationUI._liveFailStreak === 3) {
+      _fcalSetMsg("fcalReadMsg", "Live refresh paused (link error) — click Read to retry.", "info");
+    }
+  } finally {
+    FieldCalibrationUI._liveInFlight = false;
+  }
 }
 
 // Patch only the .fcal-live cells in place — keeps focus / cursor in any
@@ -38118,7 +39487,7 @@ function _fcalRenderSingleEditable(state) {
           // Procedure: set consign 0 % (inverter NOT generating), read the
           // real active power on the wattmeter, Meter mode lands the factor.
           dispLabel = "Per. Vacio";
-          nameTitle = "Per. Vacio (offset 90) — no-load / self-consumption compensation, an EDITABLE active-power scale factor (Ingeteam ISM writes it). Calibrate with the inverter NOT generating: set consign to 0 %, read the real active power on the wattmeter, then use Meter mode (factor = current × wattmeter ÷ reported Pac, rounded) or trim by hand until reported Pac matches the wattmeter. The inverter HMI calls the typed value 'Pot. Activ' and shows the resulting Per. Vacio coefficient.";
+          nameTitle = "Per. Vacio (offset 90) — additive no-load / self-consumption loss compensation (short, −5000..5000 W in AAV1003BD.json). Calibrate with the inverter NOT generating: set consign to 0 %, read the real active power on the wattmeter, then trim this value directly in Factor mode until reported Pac matches the wattmeter.";
         } else {
           dispLabel = String(f.label).replace(/Reactiv?/g, "React");
           nameTitle = `${f.desc} — ${f.field} (offset ${f.offset})`;
@@ -38141,7 +39510,12 @@ function _fcalRenderSingleEditable(state) {
         // input (single write source) is auto-filled, then the normal
         // Write + range + TrinPM20 (0 %-consign) gates apply. NOT for
         // reactive 91–94 (Q≈0 trial-and-error, not a gain trim).
-        const isLinearScale = Number(f.offset) >= 81 && Number(f.offset) <= 90;
+        // Linear scale factors (81–89) only: Meter mode computes
+        // F_E_new = round(F_E_cur × meter / live). Offset 90 (Per. Vacio)
+        // is an additive no-load loss offset (W, signed −5000..5000 in
+        // AAV1003BD.json), NOT a multiplicative gain factor, so it uses
+        // direct Factor mode only to prevent wild gain-ratio errors near 0 W.
+        const isLinearScale = Number(f.offset) >= 81 && Number(f.offset) <= 89;
         const _lm = _FCAL_LIVE_MAP[Number(f.offset)];
         const _unit = (_lm && _lm.unit) || "";
         const writeBlock = slotReadonly ? `
@@ -38156,7 +39530,7 @@ function _fcalRenderSingleEditable(state) {
             <input class="inp fcal-write-input" type="number" step="1"
                    data-off="${f.offset}" data-base="${inBase}"
                    value="${inVal}" ${dis}
-                   title="Enter the new value from your meter reading. Range guard rejects deltas > 50 % unless Force is armed." />
+                   title="${_fcalEsc(`Enter the new value from your meter reading.${(f.hw_min != null && f.hw_max != null) ? ` Firmware envelope: ${f.hw_min}..${f.hw_max}.` : ""} Range guard rejects deltas > 50 % unless Force is armed.`)}" />
             ${isLinearScale ? `<input class="inp fcal-meter-input" type="number" step="any" inputmode="decimal"
                    data-off="${f.offset}" data-base="${inBase}"
                    placeholder="meter${_unit ? " (" + _unit + ")" : ""}" ${dis} hidden
@@ -38207,9 +39581,9 @@ function _fcalRenderSingleEditable(state) {
         <div class="fcal-group-title">
           <span class="fcal-group-name">${_fcalEsc(groupInfo.title)}</span>
           <span class="fcal-group-count">${allOffsets.length}</span>
+          ${writeAllBtn}
         </div>
         <div class="fcal-param-grid" style="--fcal-cols:${colCount}">${allSlots.join("")}</div>
-        <div class="fcal-group-foot">${writeAllBtn}</div>
       </div>
     `;
   }).join("");
@@ -38445,6 +39819,23 @@ async function _fcalWriteOne(offset, { silent = false } = {}) {
   }
 
   const field = String(row.dataset.field || "");
+  const catEntry = (FieldCalibrationUI.lastState?.calibration?.fields || [])
+    .find((f) => Number(f.offset) === Number(offset));
+  if (catEntry && catEntry.hw_min != null && catEntry.hw_max != null) {
+    const intVal = Math.trunc(value);
+    const checkVal = (catEntry.hw_min < 0 && intVal >= 0x8000) ? intVal - 0x10000 : intVal;
+    if (checkVal < Number(catEntry.hw_min) || checkVal > Number(catEntry.hw_max)) {
+      if (silent) {
+        return { ok: false, skipped: true, reason: `outside envelope ${catEntry.hw_min}..${catEntry.hw_max}` };
+      }
+      const okBounds = window.confirm(
+        `${field} (offset ${offset}): value ${intVal} (signed ${checkVal}) is outside the AAV1003BD firmware envelope [${catEntry.hw_min}, ${catEntry.hw_max}].\n\nContinue writing anyway?`,
+      );
+      if (!okBounds) {
+        return { ok: false, skipped: true, reason: "cancelled (outside firmware envelope)" };
+      }
+    }
+  }
 
   // Read force toggles from BOTH the live DOM and the persisted flag —
   // the persisted flag wins (a re-render between arming and clicking can
@@ -38546,7 +39937,8 @@ async function _fcalHandleWriteAll(groupName) {
     const offset = Number(row.dataset.off);
     const input = host.querySelector(`.fcal-write-input[data-off="${offset}"]`);
     const currentValue = Number(row.querySelector(".fcal-val")?.textContent);
-    if (input && input.value && Number(input.value) !== currentValue) {
+    const rawStr = String(input?.value ?? "").trim();
+    if (rawStr !== "" && Number.isFinite(Number(rawStr)) && Number(rawStr) !== currentValue) {
       offsets.push(offset);
     }
   });
@@ -38603,11 +39995,15 @@ async function _fcalHandleWriteAll(groupName) {
     }
   }
 
-  // Re-enable all write buttons only if no writes still in flight
+  // Re-enable group/slot write buttons only if no writes remain in flight,
+  // preserving TrinPM20-blocked and Calibration-Mode disabled states.
   if (FieldCalibrationUI._writing.size === 0) {
-    document.querySelectorAll(".fcal-write-btn, button[data-fcal-group]").forEach((b) => {
-      b.disabled = false;
+    const writesEnabled = (FieldCalibrationUI.mode === "CALIBRATION")
+      && !!(FieldCalibrationUI.featureStatus?.writes_enabled);
+    document.querySelectorAll("button[data-fcal-group]").forEach((b) => {
+      b.disabled = !writesEnabled;
     });
+    _fcalSyncControlCards();
   }
 
   const msg = `${groupName}: ${written} written${skipped ? `, ${skipped} skipped (gate)` : ""}${failed ? `, ${failed} failed` : ""}.`;
@@ -38767,12 +40163,15 @@ async function _fcalHandleWrite(offset) {
     }
   } finally {
     FieldCalibrationUI._writing.delete(offset);
-    if (btn) btn.disabled = false;
-    // Re-enable write buttons only if no writes still in flight
+    // Re-enable group/slot write buttons only if no writes still in flight,
+    // preserving TrinPM20-blocked and Calibration-Mode disabled states.
     if (FieldCalibrationUI._writing.size === 0) {
-      document.querySelectorAll(".fcal-write-btn, button[data-fcal-group]").forEach((b) => {
-        b.disabled = false;
+      const writesEnabled = (FieldCalibrationUI.mode === "CALIBRATION")
+        && !!(FieldCalibrationUI.featureStatus?.writes_enabled);
+      document.querySelectorAll("button[data-fcal-group]").forEach((b) => {
+        b.disabled = !writesEnabled;
       });
+      _fcalSyncControlCards();
     }
   }
 }
@@ -38991,13 +40390,14 @@ async function _fcalLoadBackups(/* opts = {} */) {
 }
 
 function _fcalRenderBackupList(snapshots) {
+  FieldCalibrationUI.lastSnapshots = Array.isArray(snapshots) ? snapshots : [];
   const host = document.getElementById("fcalBackupList");
   if (!host) return;
   if (!snapshots.length) {
     host.innerHTML = `<div class="srn-empty">No snapshots yet. Click <strong>Backup Now</strong> to capture one.</div>`;
     return;
   }
-  const sessionActive = !!FieldCalibrationUI.session;
+  const canRestore = (FieldCalibrationUI.mode === "CALIBRATION") || !!FieldCalibrationUI.session;
   const rows = snapshots.map((s) => {
     const ts = new Date(s.ts_utc).toLocaleString();
     const sentinelOk = Number(s.valid_cfg_code) === 0x1F1F;
@@ -39012,11 +40412,11 @@ function _fcalRenderBackupList(snapshots) {
     })[s.source] || s.source;
     const sessionLink = s.session_id ? `<span class="mono fcal-backup-session" title="Calibration session this snapshot belongs to">session ${String(s.session_id).slice(0, 8)}</span>` : "";
     const noteHtml = s.notes ? `<div class="fcal-backup-note">“${_fcalEsc(s.notes)}”</div>` : "";
-    const restoreDisabled = !sessionActive || !sentinelOk;
+    const restoreDisabled = !canRestore || !sentinelOk;
     const restoreTitle = !sentinelOk
       ? "Snapshot's ValidCfgCode is not 0x1F1F — refusing restore"
-      : !sessionActive
-        ? "Restore requires an active calibration session on the same (inverter, node)"
+      : !canRestore
+        ? "Enter Calibration Mode (top-right) to restore this snapshot."
         : "Replay all 14 scale-factor writes from this snapshot through the unlock + write + verify pipeline.";
     const deleteBtn = s.source === "manual"
       ? `<button class="btn btn-outline btn-xs fcal-backup-del" data-snap-id="${s.id}" title="Delete this manual snapshot. Baseline / post-session snapshots are part of the audit trail and cannot be deleted.">
@@ -39104,16 +40504,19 @@ async function _fcalHandleBackupNow() {
 }
 
 async function _fcalHandleRestore(snapshotId) {
-  const session = FieldCalibrationUI.session;
-  if (!session) {
-    _fcalSetMsg("fcalBackupMsg", "Start a calibration session on this node before restoring.", "err");
+  if (FieldCalibrationUI.mode !== "CALIBRATION" && !FieldCalibrationUI.session) {
+    _fcalSetMsg("fcalBackupMsg", "Enter Calibration Mode first (top-right) to unlock restore.", "err");
     return;
   }
+  const session = await _fcalEnsureSession();
+  if (!session) return;
   const authKey = await _fcalGetBulkAuth();
   if (!authKey) {
     _fcalSetMsg("fcalBackupMsg", "Enter Calibration Mode first (button at top-right) to unlock restore.", "err");
     return;
   }
+  const force = !!(document.getElementById("fcalForceWrite")?.checked
+    || FieldCalibrationUI.forceWrite);
   const forceSafety = !!(document.getElementById("fcalForceSafetyGate")?.checked
     || FieldCalibrationUI.forceSafety);
   _fcalSetMsg("fcalBackupMsg", `Restoring snapshot ${snapshotId}…`);
@@ -39126,7 +40529,7 @@ async function _fcalHandleRestore(snapshotId) {
         session_id: session.session_id,
         authKey,
         operator: session.operator,
-        max_delta_pct: 50.0,
+        max_delta_pct: force ? null : 50.0,
         force_safety_gate: forceSafety || undefined,
       }),
     });
@@ -39196,8 +40599,10 @@ async function _fcalHandleDeleteSnapshot(snapshotId) {
 const _fcalHandleReadOriginal = _fcalHandleRead;
 _fcalHandleRead = async function _fcalHandleReadWrapped() {
   await _fcalHandleReadOriginal();
-  // Refresh backup history alongside the calibration grid.
-  _fcalLoadBackups().catch(() => {});
+  // Refresh backup history alongside the calibration grid only.
+  if (!FieldCalibrationUI.activeView || FieldCalibrationUI.activeView === "calibration") {
+    _fcalLoadBackups().catch(() => {});
+  }
 };
 
 // Patch initFieldCalibrationSection to also wire session/consign/copy controls.
@@ -39234,6 +40639,11 @@ initFieldCalibrationSection = async function initFieldCalibrationSectionWrapped(
   if (backupRefreshBtn && !backupRefreshBtn.dataset.bound) {
     backupRefreshBtn.dataset.bound = "1";
     backupRefreshBtn.addEventListener("click", () => _fcalLoadBackups({ prompt: true }));
+  }
+  const backupExportBtn = document.getElementById("btnFcalBackupExport");
+  if (backupExportBtn && !backupExportBtn.dataset.bound) {
+    backupExportBtn.dataset.bound = "1";
+    backupExportBtn.addEventListener("click", _fcalExportBackupsJson);
   }
   // Tab clicks — swap the matching header block (single vs fleet) so the
   // controls above the scroll always reflect the active tab.
@@ -39320,6 +40730,10 @@ function _fcalRefreshWritesBadge() {
         t.title = "Enable Calibration Mode (top-right) first to use consign.";
       }
     });
+    const cabVacApplyBtn = document.getElementById("btnFcalCabVacApply");
+    if (cabVacApplyBtn) {
+      cabVacApplyBtn.disabled = !(inCalib && !!FieldCalibrationUI._cabVacPreview?.ready);
+    }
   } catch (_) {}
 }
 
@@ -39417,6 +40831,9 @@ async function _fcalHandleToggleWrites() {
       _fcalRefreshWritesBadge();
       _fcalApplySessionUi();
       _fcalRenderSingleEditable(FieldCalibrationUI.lastState || null);
+      if (Array.isArray(FieldCalibrationUI.lastSnapshots) && FieldCalibrationUI.lastSnapshots.length) {
+        _fcalRenderBackupList(FieldCalibrationUI.lastSnapshots);
+      }
       _fcalSetMsg("fcalReadMsg", "Calibration Mode disabled — read-only.", "ok");
     } catch (err) {
       _fcalSetMsg("fcalReadMsg", `Exit failed: ${err?.message || err}`, "err");
@@ -39475,6 +40892,9 @@ async function _fcalHandleToggleWrites() {
     // header notice) re-gate to the new Calibration Mode state without
     // requiring a fresh Read. Preserves cached values when present.
     _fcalRenderSingleEditable(FieldCalibrationUI.lastState || null);
+    if (Array.isArray(FieldCalibrationUI.lastSnapshots) && FieldCalibrationUI.lastSnapshots.length) {
+      _fcalRenderBackupList(FieldCalibrationUI.lastSnapshots);
+    }
     _fcalSetMsg("fcalReadMsg", "Calibration Mode ENABLED.", "ok");
   } catch (err) {
     _fcalSetMsg("fcalReadMsg", `Toggle failed: ${err?.message || err}`, "err");

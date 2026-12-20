@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="ADSI Dashboard" />
     <link rel="apple-touch-icon" href="/assets/icon-256.png" />
-    <link rel="stylesheet" href="css/style.css?v=2.2.14" />
+    <link rel="stylesheet" href="css/style.css?v=2.2.27" />
     <script>
       // Pre-paint calibrator-mode gate. Runs during <head> parsing — before
       // <body> exists — so the fleet dashboard chrome is hidden on the very
@@ -1423,10 +1423,17 @@
           <div class="tl-left">
             <span class="toolbar-info" title="Field Calibration — Phase 1 read-only + Phase 2-4 write/consign/copy paths. Lockdown engages when a session is active.">
               <span class="mdi mdi-tune-variant icon-inline" aria-hidden="true"></span>
-              Field Calibration
+              <span>Field Calibration</span>
+              <span class="fcal-title-sub">INGECON SUN PMax</span>
             </span>
           </div>
           <div class="tl-right">
+            <button id="btnFwOpen" class="btn btn-xs btn-outline fcal-fw-open" type="button"
+                    title="Open the experimental per-node firmware upgrade tool (standalone calibrator only). Dry-Run is safe and touches no hardware.">
+              <span class="mdi mdi-memory icon-inline" aria-hidden="true"></span>
+              <span>FW Upgrade</span>
+            </button>
+            <span class="fcal-tb-sep" aria-hidden="true"></span>
             <span class="toolbar-status" id="fcalFeatureBadge" title="Writes feature flag (calibrationWritesEnabled). When OFF, the page is read-only.">
               <span id="fcalFeatureBadgeText">—</span>
             </span>
@@ -1480,6 +1487,12 @@
             <button class="fcal-view-tab" type="button" data-fcal-view="I"
                     role="tab" aria-selected="false"
                     title="Read-only: isolation thresholds and temperature derating."><span class="mdi mdi-thermometer-alert icon-inline" aria-hidden="true"></span><span>Isolation &amp; Temp</span></button>
+            <button class="fcal-view-tab" type="button" data-fcal-view="check"
+                    role="tab" aria-selected="false"
+                    title="Read-only commissioning check across all nodes N1–N4 on the connected inverter: firmware homogeneity, ValidCfgCode, Vac busbar spread, Iac unbalance, alarms, insulation, temperatures, and derating."><span class="mdi mdi-clipboard-check-outline icon-inline" aria-hidden="true"></span><span>Field Check</span></button>
+            <button class="fcal-view-tab" type="button" data-fcal-view="triage"
+                    role="tab" aria-selected="false"
+                    title="Telemetry-based 94-node drift triage: highlights intra-cabinet Vac drift, 3-phase Iac spread / early 400 A clipping, Q-V drift, and thermal derating."><span class="mdi mdi-radar icon-inline" aria-hidden="true"></span><span>Drift Triage</span><span id="fcalTriageTabBadge" class="fcal-triage-tab-badge" hidden></span></button>
           </div>
           <div id="fcalSettingsView" class="fcal-settings-view" hidden
                role="region" aria-label="Inverter settings (read-only)">
@@ -1489,22 +1502,100 @@
                  scroll container; we add this inner sticky wrapper so the
                  row+title+banner ride together at the top of every tab. -->
             <div class="fcal-settings-pinned">
-              <div class="srn-controls fcal-settings-controls">
-                <!-- No per-tab Read button: the pinned-header Read serves
-                     every tab. When a settings tab is active the main Read
-                     loads the full config block; on the Calibration tab it
-                     loads the scale-factor block. -->
-                <button id="btnFcalConfigWriteAll" class="btn btn-danger" type="button"
-                        title="Write every row whose New value column is non-empty. Requires adsiMM authorization (one prompt per page visit).">
-                  <span class="mdi mdi-content-save-all-outline icon-inline" aria-hidden="true"></span>
-                  <span>Write all changed</span>
-                </button>
-                <span class="smsg" id="fcalSettingsMsg"></span>
+              <div class="fcal-settings-bar">
+                <div id="fcalSettingsPinnedHeader" class="fcal-settings-pinned-header"></div>
+                <div class="fcal-settings-bar-right">
+                  <span class="smsg" id="fcalSettingsMsg"></span>
+                  <input id="fcalSettingsSearch" class="inp fcal-settings-search" type="search"
+                         autocomplete="off" spellcheck="false"
+                         placeholder="Filter setting or reg…"
+                         aria-label="Filter inverter settings" />
+                  <button id="btnFcalConfigWriteAll" class="btn btn-danger btn-xs" type="button"
+                          title="Write every row whose New value column is non-empty. Requires adsiMM authorization (one prompt per page visit).">
+                    <span class="mdi mdi-content-save-all-outline icon-inline" aria-hidden="true"></span>
+                    <span>Write all changed</span>
+                  </button>
+                  <button id="btnFcalConfigWriteCabinet" class="btn btn-outline btn-xs" type="button" disabled
+                          title="Write every changed setting sequentially to all nodes (N1–N4) on the connected inverter. Automatically skips node-address fields (NumeroNodoCAN / NumeroNodoModbus). Requires adsiMM authorization.">
+                    <span class="mdi mdi-server-network icon-inline" aria-hidden="true"></span>
+                    <span>Write to N1&ndash;N4</span>
+                  </button>
+                </div>
               </div>
-              <div id="fcalSettingsPinnedHeader" class="fcal-settings-pinned-header"></div>
+              <div id="fcalSettingsGateHost" class="fcal-settings-gate-host"></div>
             </div>
             <div id="fcalSettingsResult" class="srn-table-host">
               <div class="srn-empty">Pick an inverter + node, then click <strong>Read</strong> in the header above.</div>
+            </div>
+          </div>
+
+          <div id="fcalCheckView" class="fcal-check-view" hidden
+               role="region" aria-label="Inverter cabinet commissioning check">
+            <div class="fcal-check-pinned">
+              <div class="fcal-check-bar">
+                <div class="fcal-check-title-wrap">
+                  <span class="mdi mdi-clipboard-check-outline icon-inline" aria-hidden="true"></span>
+                  <strong>Cabinet Field Check (N1&ndash;N4)</strong>
+                  <span id="fcalCheckTargetPill" class="fcal-triage-source-pill">Disconnected</span>
+                </div>
+                <div class="fcal-check-toolbar-right">
+                  <button id="btnFcalCheckScan" class="btn btn-accent btn-xs" type="button"
+                          title="Sequentially read calibration block, ValidCfgCode, FC04 diagnostics (alarms, Fac, CosPhi, Zpos/Zneg, TempCI/TempINT, RedPotencia, RTT), and FC11 identity across N1–N4 on the connected inverter. Strictly read-only.">
+                    <span class="mdi mdi-radar icon-inline" aria-hidden="true"></span><span>Scan N1&ndash;N4</span>
+                  </button>
+                  <button id="btnFcalCheckExportJson" class="btn btn-outline btn-xs" type="button" disabled
+                          title="Export the latest Field Check report as JSON for field documentation.">
+                    <span class="mdi mdi-code-json icon-inline" aria-hidden="true"></span><span>Export JSON</span>
+                  </button>
+                  <button id="btnFcalCheckExportCsv" class="btn btn-outline btn-xs" type="button" disabled
+                          title="Export the latest Field Check report as CSV.">
+                    <span class="mdi mdi-file-delimited-outline icon-inline" aria-hidden="true"></span><span>Export CSV</span>
+                  </button>
+                </div>
+              </div>
+              <div id="fcalCheckKpis" class="fcal-check-kpis"></div>
+              <span class="smsg" id="fcalCheckMsg"></span>
+            </div>
+            <div id="fcalCheckResult" class="srn-table-host fcal-check-table-host">
+              <div class="srn-empty">Connect Ethernet (EKI-1222 / CommBoard) or COM Port above, then click <strong>Scan N1&ndash;N4</strong> to run a full read-only health &amp; calibration check.</div>
+            </div>
+          </div>
+
+          <div id="fcalTriageView" class="fcal-triage-view" hidden
+               role="region" aria-label="Telemetry calibration drift triage">
+            <div class="fcal-triage-pinned">
+              <div class="fcal-triage-bar">
+                <div class="fcal-triage-title-wrap">
+                  <span class="mdi mdi-radar icon-inline" aria-hidden="true"></span>
+                  <strong>Calibration Drift Triage</strong>
+                  <span id="fcalTriageSource" class="fcal-triage-source-pill">—</span>
+                </div>
+                <div class="fcal-triage-toolbar-right">
+                  <input id="fcalTriageSearch" class="inp fcal-triage-search" type="search"
+                         autocomplete="off" spellcheck="false"
+                         placeholder="Search INV #, IP, or finding…"
+                         aria-label="Filter drift triage nodes" />
+                  <button id="btnFcalTriageRefresh" class="btn btn-accent btn-xs" type="button"
+                          title="Re-analyze live poller frames and recent midday 5-minute telemetry across all configured nodes.">
+                    <span class="mdi mdi-refresh icon-inline" aria-hidden="true"></span><span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+              <div id="fcalTriageKpis" class="fcal-triage-kpis"></div>
+              <div class="fcal-triage-filter-row">
+                <div class="fcal-triage-filters" id="fcalTriageFilters" role="group" aria-label="Drift triage filter">
+                  <button type="button" class="btn btn-xs btn-outline fcal-triage-filter is-active" data-filter="action">Action Needed</button>
+                  <button type="button" class="btn btn-xs btn-outline fcal-triage-filter" data-filter="all">All</button>
+                  <button type="button" class="btn btn-xs btn-outline fcal-triage-filter" data-filter="iac">Iac &amp; 400A Clip</button>
+                  <button type="button" class="btn btn-xs btn-outline fcal-triage-filter" data-filter="vac">Vac Drift</button>
+                  <button type="button" class="btn btn-xs btn-outline fcal-triage-filter" data-filter="reactive">Q-V &amp; Eff</button>
+                  <button type="button" class="btn btn-xs btn-outline fcal-triage-filter" data-filter="thermal">Thermal</button>
+                </div>
+                <span class="smsg" id="fcalTriageMsg"></span>
+              </div>
+            </div>
+            <div id="fcalTriageResult" class="srn-table-host fcal-triage-table-host">
+              <div class="srn-empty">Open this tab to rank nodes by sensor drift, early 400 A clipping, Q-V error, and thermal derating.</div>
             </div>
           </div>
 
@@ -1522,48 +1613,40 @@
                    calibrator server's /api/transport/select + /api/serial/ports.
                    Hidden in every other context via CSS. -->
               <div class="fcal-transport" id="fcalTransportBar" role="group" aria-label="Calibration transport">
-                <div class="fcal-transport-row fcal-transport-row-top">
-                  <span class="fcal-transport-label"><span class="mdi mdi-swap-horizontal icon-inline" aria-hidden="true"></span><span>Transport</span></span>
-                  <div class="fcal-transport-modes" role="radiogroup" aria-label="Transport mode">
-                    <label class="fcal-transport-mode is-active" title="Modbus TCP over the inverter's Ethernet IP (resolved from the selected inverter below).">
-                      <input type="radio" name="fcalTransportMode" value="tcp" checked />
-                      <span class="mdi mdi-ethernet icon-inline" aria-hidden="true"></span>
-                      <span>Ethernet</span>
-                    </label>
-                    <label class="fcal-transport-mode" title="Modbus RTU over a direct RS485-USB / COM-port link to one inverter.">
-                      <input type="radio" name="fcalTransportMode" value="serial" />
-                      <span class="mdi mdi-serial-port icon-inline" aria-hidden="true"></span>
-                      <span>COM Port (RS485-USB)</span>
-                    </label>
-                  </div>
-                  <button id="btnFcalTransportConnect" class="btn btn-accent fcal-transport-connect" type="button"
-                          title="Open the selected transport on the calibrator service. Required before Read or Write.">
-                    <span class="mdi mdi-lan-connect icon-inline" aria-hidden="true"></span><span>Connect</span>
-                  </button>
+                <div class="fcal-transport-modes" role="radiogroup" aria-label="Transport mode">
+                  <label class="fcal-transport-mode is-active" title="Modbus TCP over the inverter's Ethernet IP.">
+                    <input type="radio" name="fcalTransportMode" value="tcp" checked />
+                    <span class="mdi mdi-ethernet icon-inline" aria-hidden="true"></span>
+                    <span>Ethernet</span>
+                  </label>
+                  <label class="fcal-transport-mode" title="Modbus RTU over a direct RS485-USB / COM-port link to one inverter.">
+                    <input type="radio" name="fcalTransportMode" value="serial" />
+                    <span class="mdi mdi-serial-port icon-inline" aria-hidden="true"></span>
+                    <span>COM Port</span>
+                  </label>
                 </div>
 
                 <div class="fcal-transport-row fcal-transport-pane" data-fcal-transport="tcp">
                   <span class="fcal-tg" id="fcalTransportIpSelectWrap" hidden>
-                    <label class="invclock-label" for="fcalTransportIpSelect">From IP config</label>
                     <select id="fcalTransportIpSelect" class="inp invclock-input"
-                            style="max-width: 230px;"
+                            aria-label="Select inverter from IP config"
+                            style="max-width: 195px;"
                             title="Pick an inverter IP from the loaded IP configuration. Optional convenience — you can still type any IP in the field beside it.">
                     </select>
                   </span>
                   <span class="fcal-tg">
-                    <label class="invclock-label" for="fcalTransportIp">Inverter IP</label>
+                    <label class="invclock-label" for="fcalTransportIp">IP</label>
                     <input id="fcalTransportIp" class="inp invclock-input" type="text"
                            inputmode="decimal" autocomplete="off" spellcheck="false"
-                           placeholder="192.168.1.x" style="min-width: 170px;"
+                           placeholder="192.168.1.x" style="width: 136px;"
                            title="IPv4 address of the inverter to calibrate over Ethernet (Modbus TCP). This is a standalone direct connection — type any IP, or pick one from the IP-config dropdown if available." />
                   </span>
-                  <span class="fcal-transport-sub">direct Modbus-TCP to one inverter</span>
                 </div>
 
                 <div class="fcal-transport-row fcal-transport-pane" data-fcal-transport="serial" hidden>
                   <span class="fcal-tg">
                     <label class="invclock-label" for="fcalSerialPort">COM</label>
-                    <select id="fcalSerialPort" class="inp invclock-input" style="min-width: 180px;"
+                    <select id="fcalSerialPort" class="inp invclock-input" style="min-width: 130px; max-width: 165px;"
                             title="COM port of the RS485-USB adapter. Click Ports to enumerate."></select>
                   </span>
                   <button id="btnFcalSerialRefresh" class="btn btn-outline" type="button"
@@ -1572,7 +1655,7 @@
                   </button>
                   <span class="fcal-tg">
                     <label class="invclock-label" for="fcalSerialBaud">Baud</label>
-                    <select id="fcalSerialBaud" class="inp invclock-input" style="max-width: 96px;"
+                    <select id="fcalSerialBaud" class="inp invclock-input" style="max-width: 82px;"
                             title="Serial baud rate (default 9600).">
                       <option>1200</option><option>2400</option><option>4800</option>
                       <option selected>9600</option><option>19200</option><option>38400</option>
@@ -1580,29 +1663,36 @@
                     </select>
                   </span>
                   <span class="fcal-tg">
-                    <label class="invclock-label" for="fcalSerialParity">Parity</label>
-                    <select id="fcalSerialParity" class="inp invclock-input" style="max-width: 72px;"
+                    <label class="invclock-label" for="fcalSerialParity">P</label>
+                    <select id="fcalSerialParity" class="inp invclock-input" style="max-width: 56px;"
                             title="Parity (default None).">
                       <option value="N" selected>N</option><option value="E">E</option><option value="O">O</option>
                     </select>
                   </span>
                   <span class="fcal-tg">
-                    <label class="invclock-label" for="fcalSerialStop">Stop</label>
-                    <select id="fcalSerialStop" class="inp invclock-input" style="max-width: 64px;"
+                    <label class="invclock-label" for="fcalSerialStop">S</label>
+                    <select id="fcalSerialStop" class="inp invclock-input" style="max-width: 52px;"
                             title="Stop bits (default 1).">
                       <option selected>1</option><option>2</option>
                     </select>
                   </span>
                   <span class="fcal-tg">
-                    <label class="invclock-label" for="fcalSerialBits">Bits</label>
-                    <select id="fcalSerialBits" class="inp invclock-input" style="max-width: 64px;"
+                    <label class="invclock-label" for="fcalSerialBits">B</label>
+                    <select id="fcalSerialBits" class="inp invclock-input" style="max-width: 52px;"
                             title="Data bits (default 8).">
                       <option>7</option><option selected>8</option>
                     </select>
                   </span>
                 </div>
 
-                <span class="smsg fcal-transport-msg" id="fcalTransportMsg"></span>
+                <button id="btnFcalTransportConnect" class="btn btn-accent fcal-transport-connect" type="button"
+                        title="Open the selected transport on the calibrator service. Required before Read or Write.">
+                  <span class="mdi mdi-lan-connect icon-inline" aria-hidden="true"></span><span>Connect</span>
+                </button>
+                <button id="btnFcalTransportDisconnect" class="btn btn-outline fcal-transport-disconnect" type="button" hidden
+                        title="Close the active Ethernet or COM Port connection cleanly.">
+                  <span class="mdi mdi-lan-disconnect icon-inline" aria-hidden="true"></span><span>Disconnect</span>
+                </button>
               </div>
 
               <div class="fcal-header-controls">
@@ -1611,7 +1701,7 @@
                 <select id="fcalInverterPicker" class="inp invclock-input"
                         title="Pick the inverter (controller) to read."></select>
                 <label class="invclock-label" for="fcalSlavePicker">Node</label>
-                <select id="fcalSlavePicker" class="inp invclock-input" style="max-width: 90px;"
+                <select id="fcalSlavePicker" class="inp invclock-input" style="max-width: 88px;"
                         title="Modbus slave id (1..4) of the electronic block within the inverter."></select>
                 <button id="btnFcalRead" class="btn btn-accent" type="button"
                         title="Read the live calibration block from the inverter. Read-only — no authorization prompt.">
@@ -1627,18 +1717,14 @@
                   </label>
                   <label class="fcal-force-toggle" for="fcalForceSafetyGate"
                          title="Bypass the TrinPM20 per-offset safety gate: skips the inverter-state / Pac-band check (inverter must normally be grid-connected, no ERROR/BLOCKED/GRID-FAULT, and Pac/Pn in the required band for Fesc_ipv / reactive). Arm only when you have deliberately accepted the operating point is off on purpose. Stays armed across writes until you turn it off; disabled unless you are in Calibration Mode. Note: the display-only paired reactive coordinates (offsets 91 + 94) remain refused even with this armed; Per. Vacio (90) IS editable — its 0 %-consign gate is one of the gates this bypasses.">
-
                     <input type="checkbox" id="fcalForceSafetyGate" />
                     <span class="fcal-force-toggle-label">Force TrinPM20 gate</span>
                   </label>
                 </span>
-                <button id="btnFwOpen" class="btn btn-outline fcal-fw-open" type="button"
-                        title="Open the experimental per-node firmware upgrade tool (standalone calibrator only). Dry-Run is safe and touches no hardware.">
-                  <span class="mdi mdi-memory icon-inline" aria-hidden="true"></span>
-                  <span>FW Upgrade</span>
-                </button>
                 </div>
               </div>
+
+              <span class="smsg fcal-transport-msg" id="fcalTransportMsg"></span>
 
               <!-- Calibration session is fully automatic and has no UI:
                    it starts on the first Write in Calibration Mode and
@@ -1654,6 +1740,54 @@
           <!-- Tab panel: per-(inverter, slave) read + decoded fields -->
           <div id="fcalPanelSingle" class="card-tab-panel" data-card-tab-panel="single"
                role="tabpanel" aria-labelledby="fcalPanelSingle">
+            <details id="fcalCabVacBox" class="fcal-cabvac-box">
+              <summary class="fcal-cabvac-summary">
+                <span class="mdi mdi-chevron-right fcal-cabvac-chevron" aria-hidden="true"></span>
+                <span class="mdi mdi-flash-outline icon-inline" aria-hidden="true"></span>
+                <span>Cabinet Busbar Vac Sync</span>
+                <span id="fcalCabVacTarget" class="fcal-cabvac-target">INV —</span>
+                <span class="fcal-cabvac-hint">1 meter read &rarr; sync all nodes in this cabinet</span>
+              </summary>
+              <div class="fcal-cabvac-body">
+                <div class="fcal-cabvac-steps">
+                  <span><strong>1.</strong> Measure busbar L1&ndash;L3 once</span>
+                  <span class="fcal-cabvac-step-sep">&middot;</span>
+                  <span><strong>2.</strong> Preview N1&ndash;N4</span>
+                  <span class="fcal-cabvac-step-sep">&middot;</span>
+                  <span><strong>3.</strong> Enter Calibration Mode &amp; Apply (auto-backup)</span>
+                </div>
+                <div class="fcal-cabvac-inputs">
+                  <div class="fcal-cabvac-fields">
+                    <label class="fcal-cabvac-field">
+                      <span>L1-N (V)</span>
+                      <input id="fcalCabVac1" class="inp invclock-input" type="number" step="0.1" min="150" max="260" inputmode="decimal" placeholder="207.0" />
+                    </label>
+                    <label class="fcal-cabvac-field">
+                      <span>L2-N (V)</span>
+                      <input id="fcalCabVac2" class="inp invclock-input" type="number" step="0.1" min="150" max="260" inputmode="decimal" placeholder="207.0" />
+                    </label>
+                    <label class="fcal-cabvac-field">
+                      <span>L3-N (V)</span>
+                      <input id="fcalCabVac3" class="inp invclock-input" type="number" step="0.1" min="150" max="260" inputmode="decimal" placeholder="207.0" />
+                    </label>
+                  </div>
+                  <div class="fcal-cabvac-actions">
+                    <button id="btnFcalCabVacPreview" class="btn btn-accent btn-sm" type="button"
+                            title="Read F_E_Vac1-3 and live Vac1-3 on every configured node in the selected inverter cabinet and compute exact target scale factors. Read-only.">
+                      <span class="mdi mdi-magnify icon-inline" aria-hidden="true"></span><span>Preview N1&ndash;N4</span>
+                    </button>
+                    <button id="btnFcalCabVacApply" class="btn btn-danger btn-sm" type="button" disabled
+                            title="Capture pre-write NVRAM backup and write computed F_E_Vac1-3 targets to each changed node. Requires Calibration Mode.">
+                      <span class="mdi mdi-content-save-all-outline icon-inline" aria-hidden="true"></span><span>Apply to Cabinet</span>
+                    </button>
+                    <button id="btnFcalCabVacClear" class="btn btn-outline btn-sm" type="button"
+                            title="Clear entered voltages and preview.">Clear</button>
+                  </div>
+                </div>
+                <div class="fcal-cabvac-status"><span class="smsg" id="fcalCabVacMsg"></span></div>
+                <div id="fcalCabVacPreview" class="fcal-cabvac-preview"></div>
+              </div>
+            </details>
             <!-- Per-Node Readout — a PERMANENT grid of grouped parameter
                  cards. The Consign Mode + Safety Bypass control cards are
                  generated as the FIRST TWO grid cells by
@@ -1687,6 +1821,11 @@
                           title="Re-fetch the snapshot list for this (inverter, node).">
                     <span class="mdi mdi-refresh icon-inline" aria-hidden="true"></span>
                     <span>Refresh</span>
+                  </button>
+                  <button id="btnFcalBackupExport" class="btn btn-outline" type="button"
+                          title="Export the current node calibration values and snapshot history as a portable JSON backup file.">
+                    <span class="mdi mdi-download-outline icon-inline" aria-hidden="true"></span>
+                    <span>Export JSON</span>
                   </button>
                 </div>
               </div>
@@ -1816,10 +1955,19 @@
                           <option value="0">DSP803 (0)</option>
                         </select>
                         <label class="invclock-label" for="fwFrameLen">Frame</label>
-                        <select id="fwFrameLen" class="inp invclock-input" style="max-width: 96px;"
-                                title="Data words per 0x91 frame (ISM default 512).">
-                          <option value="512" selected>512</option>
+                        <select id="fwFrameLen" class="inp invclock-input" style="max-width: 136px;"
+                                title="Data words per 0x91 frame. ISM default is 512 (1032 B PDU, works on CommBoard TCP:7128 &amp; RS-485). Use 64 (136 B) for strict Modbus-TCP port 502 gateways (e.g. EKI-1222-BE) that enforce the 253 B PDU limit.">
+                          <option value="64">64 (136 B &mdash; EKI)</option>
+                          <option value="128">128 (264 B)</option>
+                          <option value="512" selected>512 (ISM default)</option>
                           <option value="1024">1024</option>
+                        </select>
+                        <label class="invclock-label" for="fwTcpProto">Ethernet</label>
+                        <select id="fwTcpProto" class="inp invclock-input" style="max-width: 150px;"
+                                title="Ethernet DSP flash transport: Auto tries CommBoard Ethernet-Serial Gateway (TCP 7128 raw RTU, matches ISM) first and falls back to Modbus-TCP MBAP (TCP 502) for EKI gateways. Ignored when connected via COM Port.">
+                          <option value="auto" selected>Auto (7128 &rarr; 502)</option>
+                          <option value="rtu7128">CommBoard 7128 (RTU)</option>
+                          <option value="mbap502">Gateway 502 (MBAP)</option>
                         </select>
                         <label class="fcal-force-toggle" for="fwLegacy50"
                                title="Use the pre-2009 legacy opcodes 0x50/0x51/0x52 instead of 0x90/0x91/0x92. Only for very old units.">
@@ -1845,6 +1993,12 @@
                   </header>
                   <div class="fcal-fw-step-body">
                     <div class="fcal-fw-row">
+                      <label class="invclock-label" for="fwScope">Target</label>
+                      <select id="fwScope" class="inp invclock-input" style="max-width: 245px;"
+                              title="Single node flashes one module address. Entire inverter discovers online N1–N4 modules via FC11 and flashes them strictly sequentially (one at a time, stops on first error).">
+                        <option value="single" selected>Single node</option>
+                        <option value="cabinet">Entire inverter (all detected N1&ndash;N4)</option>
+                      </select>
                       <label class="invclock-label" for="fwNode">Node</label>
                       <input id="fwNode" class="inp invclock-input" type="number"
                              min="1" max="247" step="1" style="max-width: 90px;"
@@ -3810,7 +3964,7 @@ Hover any pill in the column for the row-specific explanation.">Anchor</th>
 
     <script defer src="js/jsmpeg.min.js"></script>
     <script defer src="/vendor/hls.min.js"></script>
-    <script defer src="js/app.js?v=2.1.59"></script>
+    <script defer src="js/app.js?v=2.1.68"></script>
 
     <!-- Cap Schedule Form Modal -->
     <div id="capScheduleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="capScheduleFormTitle">

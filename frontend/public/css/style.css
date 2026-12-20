@@ -22448,16 +22448,64 @@ body.mode-transition-active {
 
 #page-field-calibration .page-toolbar {
   flex-shrink: 0;
+  margin: 0;
+  border-radius: 0;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: none;
+  padding: 7px 18px;
+  min-height: 44px;
+}
+#page-field-calibration .page-toolbar .tl-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+#page-field-calibration .page-toolbar .toolbar-info {
+  border: none;
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-family: var(--font-main);
+  font-size: 14px;
+  font-weight: var(--fw-bold, 700);
+  color: var(--text);
+  gap: 8px;
+  letter-spacing: 0.01em;
+}
+#page-field-calibration .fcal-title-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text3);
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  white-space: nowrap;
+}
+#page-field-calibration .fcal-tb-sep {
+  display: none;
+}
+.calibrator-mode #page-field-calibration .fcal-tb-sep {
+  display: inline-block;
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  margin: 0 2px;
 }
 
 #page-field-calibration .toolbar-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 11px;
+  font-weight: var(--fw-bold, 700);
+  letter-spacing: 0.04em;
   color: var(--text2);
-  padding: 2px 8px;
-  border-radius: 4px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg2);
+}
   background: color-mix(in srgb, var(--surface) 60%, transparent);
 }
 
@@ -22529,21 +22577,31 @@ body.mode-transition-active {
   color: var(--text2);
 }
 
-/* Pinned header — static, compact toolbar row with per-tab controls. */
+/* Pinned header — unified single-row workstation command deck. */
 #page-field-calibration #fieldCalibrationSection .fcal-header {
   flex-shrink: 0;
-  background-color: transparent;
-  padding: 8px 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  background: var(--surface);
+  padding: 8px 12px;
+  margin: 4px 0 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 #page-field-calibration #fieldCalibrationSection .fcal-header-block {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.calibrator-mode #page-field-calibration #fieldCalibrationSection .fcal-header-block[data-fcal-header="single"] {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }
 
 #page-field-calibration #fieldCalibrationSection .fcal-header-block[hidden] {
@@ -22556,13 +22614,46 @@ body.mode-transition-active {
   flex-direction: column;
   gap: 8px;
 }
+.calibrator-mode #page-field-calibration #fieldCalibrationSection .fcal-header-controls {
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: row;
+  align-items: center;
+}
+.calibrator-mode #page-field-calibration #fieldCalibrationSection .fcal-header-controls .srn-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+.calibrator-mode #fcalSlavePicker,
+.calibrator-mode #btnFcalRead,
+.calibrator-mode #fcalTransportIpSelect,
+.calibrator-mode #fcalTransportIp,
+.calibrator-mode #btnFcalTransportConnect {
+  height: 28px;
+  box-sizing: border-box;
+}
+.calibrator-mode #btnFcalRead {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.calibrator-mode #fcalReadMsg:empty {
+  display: none;
+}
 
 /* Only the active tab panel scrolls. Inactive panel is display:none. */
 #page-field-calibration #fieldCalibrationSection .card-tab-panel {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px 0 24px;
+  padding: 2px 0 48px;
   display: none;
 }
 
@@ -22822,8 +22913,8 @@ body.mode-transition-active {
    rounded, no inter-row noise bleeding between groups. */
 #page-field-calibration #fieldCalibrationSection .fcal-group {
   margin: 0;
-  background: var(--surface2);
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
   /* Flex column so the footer (Write all / status) can be pushed to the
@@ -22837,13 +22928,15 @@ body.mode-transition-active {
   align-items: center;
   gap: 8px;
   margin: 0;
-  padding: 9px 14px;
+  padding: 7px 12px;
+  min-height: 36px;
+  box-sizing: border-box;
   font-size: 12.5px;
   font-weight: var(--fw-semibold, 600);
   letter-spacing: 0;
   color: var(--text);
-  background: color-mix(in srgb, var(--panel2) 40%, transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  background: var(--surface2);
+  border-bottom: 1px solid var(--border);
 }
 #page-field-calibration #fieldCalibrationSection .fcal-group-name { text-transform: none; }
 #page-field-calibration #fieldCalibrationSection .fcal-group-count {
@@ -22861,24 +22954,26 @@ body.mode-transition-active {
   display: flex;
   justify-content: flex-end;
   padding: 8px 10px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-  background: color-mix(in srgb, var(--panel2) 22%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  background: color-mix(in srgb, var(--surface2) 55%, var(--surface));
   /* Pin to the card bottom so footers line up across a stretched row. */
   margin-top: auto;
 }
 /* Write all — quiet ghost; lights up only when the card has dirty rows. */
 #page-field-calibration #fieldCalibrationSection .fcal-write-all-btn {
   flex-shrink: 0;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 11px;
   font-weight: var(--fw-semibold, 600);
+  line-height: 1.2;
   color: var(--text2);
   background: transparent;
   border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   border-radius: 6px;
-  padding: 4px 10px;
+  padding: 3px 9px;
   cursor: pointer;
   opacity: 0.55;
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
@@ -22943,8 +23038,8 @@ body.mode-transition-active {
 #page-field-calibration #fieldCalibrationSection .fcal-param-grid {
   display: grid;
   grid-template-columns: repeat(var(--fcal-cols, 3), minmax(0, 1fr));
-  gap: 12px;
-  padding: 14px;
+  gap: 10px;
+  padding: 12px;
 }
 /* Very narrow viewport — drop to a single field so inputs never overflow
    (overrides the per-field column count above). */
@@ -22971,12 +23066,16 @@ body.mode-transition-active {
 #page-field-calibration #fieldCalibrationSection .fcal-slot {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 11px 13px;
-  background: var(--card);
-  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg2);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
   border-radius: 8px;
   transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+#page-field-calibration #fieldCalibrationSection .fcal-slot:hover,
+#page-field-calibration #fieldCalibrationSection .fcal-slot:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 #page-field-calibration #fieldCalibrationSection .fcal-slot-head {
   display: flex;
@@ -23395,7 +23494,8 @@ body.mode-transition-active {
   white-space: pre-wrap;
   word-break: break-all;
   padding: 8px 12px;
-  background: color-mix(in srgb, var(--panel2) 60%, transparent);
+  background: var(--bg2);
+  border: 1px solid var(--border);
   border-radius: 6px;
   max-height: 280px;
   overflow: auto;
@@ -24021,7 +24121,7 @@ body.calib-session-active {
 }
 
 #page-field-calibration #fieldCalibrationSection .fcal-consign-tile {
-  background: color-mix(in srgb, var(--panel2) 80%, transparent);
+  background: var(--surface2);
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   color: var(--text);
   border-radius: 6px;
@@ -24032,7 +24132,7 @@ body.calib-session-active {
   transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
 }
 #page-field-calibration #fieldCalibrationSection .fcal-consign-tile:hover {
-  background: color-mix(in srgb, var(--accent) 18%, var(--panel2));
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface2));
   border-color: var(--accent);
   transform: translateY(-1px);
 }
@@ -24120,15 +24220,25 @@ body.calib-session-active {
    the flex .srn-controls row, tooltip-only (no subtitle text, no note).
    The .fcal-force-toggle pill / armed styling is shared, just tightened. */
 #page-field-calibration #fieldCalibrationSection .fcal-bypass-inline {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
   margin-left: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: 0;
 }
 #page-field-calibration #fieldCalibrationSection .fcal-bypass-inline .fcal-force-toggle {
-  padding: 4px 10px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-radius: 6px;
   font-size: 11.5px;
+  gap: 6px;
+  background: var(--bg2);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
 }
 #page-field-calibration #fieldCalibrationSection .fcal-bypass-inline .fcal-force-toggle input[type="checkbox"] {
   width: 14px;
@@ -24154,7 +24264,7 @@ body.calib-session-active {
   cursor: not-allowed;
 }
 #page-field-calibration #fieldCalibrationSection .fcal-consign-tile:disabled:hover {
-  background: color-mix(in srgb, var(--panel2) 80%, transparent);
+  background: var(--surface2);
   border-color: color-mix(in srgb, var(--border) 80%, transparent);
   transform: none;
 }
@@ -24276,16 +24386,16 @@ body.calib-session-active {
 /* ── Copy panel (Phase 4) — card system ───────────────────────────────── */
 #page-field-calibration #fieldCalibrationSection .fcal-copy-panel {
   margin: 10px 0;
-  background: var(--surface2);
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
 }
 
 #page-field-calibration #fieldCalibrationSection .fcal-copy-header {
   padding: 9px 14px;
-  background: color-mix(in srgb, var(--panel2) 40%, transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  background: var(--surface2);
+  border-bottom: 1px solid var(--border);
 }
 
 #page-field-calibration #fieldCalibrationSection .fcal-copy-title {
@@ -24305,16 +24415,16 @@ body.calib-session-active {
 /* ── Backup / snapshot panel — card system ────────────────────────────── */
 #page-field-calibration #fieldCalibrationSection .fcal-backup-panel {
   margin: 10px 0;
-  background: var(--surface2);
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
 }
 
 #page-field-calibration #fieldCalibrationSection .fcal-backup-header {
   padding: 9px 14px;
-  background: color-mix(in srgb, var(--panel2) 40%, transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  background: var(--surface2);
+  border-bottom: 1px solid var(--border);
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -24372,15 +24482,15 @@ body.calib-session-active {
   gap: 12px;
   padding: 9px 12px 9px 14px;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--panel2) 80%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  background: var(--bg2);
+  border: 1px solid var(--border);
   border-left: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
   font-size: 12.5px;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 #page-field-calibration #fieldCalibrationSection .fcal-backup-row:hover {
-  background: color-mix(in srgb, var(--panel2) 95%, transparent);
-  border-color: color-mix(in srgb, var(--border) 85%, transparent);
+  background: var(--surface2);
+  border-color: var(--border2);
 }
 /* Left stripe mirrors the source badge color for at-a-glance scanning. */
 #page-field-calibration #fieldCalibrationSection .fcal-backup-row:has(.fcal-backup-source-baseline) {
@@ -24633,14 +24743,16 @@ body.camera-popout-mode > :not(#main) {
 
 .calibrator-mode .fcal-transport {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
-  padding: 6px 10px;
-  margin-bottom: 6px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 0;
+  margin: 0;
+  border: none;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
 }
 
 /* ── Firmware Upgrade (EXPERIMENTAL) — calibrator mode ONLY ────────────────
@@ -24649,8 +24761,7 @@ body.camera-popout-mode > :not(#main) {
    top-right "FW Upgrade" button as a centred modal dialog. Theme-token
    styled so it adapts across all themes. */
 
-/* Top-right opener button — calibrator mode only, pushed to the right
-   edge of the .srn-controls row. */
+/* Header-bar opener button — calibrator mode only. */
 .fcal-fw-open {
   display: none;
 }
@@ -24658,10 +24769,18 @@ body.camera-popout-mode > :not(#main) {
 .calibrator-mode .fcal-fw-open {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-left: auto;
-  border-color: var(--red, #d9534f);
+  gap: 5px;
+  height: 28px;
+  margin-left: 0;
+  padding: 0 10px;
+  font-size: 11.5px;
+  border-color: color-mix(in srgb, var(--red, #d9534f) 55%, var(--border));
   color: var(--red, #d9534f);
+  background: transparent;
+}
+.calibrator-mode .fcal-fw-open:hover {
+  background: color-mix(in srgb, var(--red, #d9534f) 14%, transparent);
+  border-color: var(--red, #d9534f);
 }
 
 /* The modal is never shown outside calibrator mode and is hidden until
@@ -25246,39 +25365,77 @@ body.camera-popout-mode > :not(#main) {
 }
 
 .calibrator-mode .fcal-transport-row-top {
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 4px;
+  border-bottom: none;
+  padding-bottom: 0;
+  gap: 10px;
 }
 
 .calibrator-mode .fcal-transport-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-weight: 600;
   color: var(--accent);
   letter-spacing: 0.02em;
 }
 
 .calibrator-mode .fcal-transport-modes {
-  display: flex;
-  gap: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  height: 28px;
+  box-sizing: border-box;
+  border-radius: 7px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
 }
 
 .calibrator-mode .fcal-transport-mode {
-  display: flex;
+  position: relative;
+  display: inline-flex;
   align-items: center;
   gap: 5px;
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.calibrator-mode .fcal-transport-mode input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  margin: 0;
+  pointer-events: none;
+}
+.calibrator-mode .fcal-transport-mode:hover {
+  color: var(--text);
 }
 .calibrator-mode .fcal-transport-mode.is-active {
-  background: var(--accent);
-  color: #fff;
-  border-color: var(--accent);
-  box-shadow: 0 2px 6px rgba(45, 126, 247, 0.25);
+  background: color-mix(in srgb, var(--accent) 20%, var(--surface2));
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  font-weight: var(--fw-semibold, 600);
+  box-shadow: none;
 }
 
-
-/* Push Connect to the far right of the top row. */
+/* Keep Connect immediately next to the IP / COM inputs it connects. */
 .calibrator-mode .fcal-transport-connect {
-  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 0;
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
 }
 
 /* Hidden serial/tcp pane. */
@@ -25287,16 +25444,18 @@ body.camera-popout-mode > :not(#main) {
 }
 
 /* Uniform control height across BOTH panes so the Ethernet <-> COM Port
-   swap is a clean in-place exchange with zero vertical jump (every input,
-   select and button is exactly the same height; the pane reserves that
-   height even while the other mode is shown). */
+   swap is a clean in-place exchange with zero vertical jump. */
 .calibrator-mode .fcal-transport-pane {
-  min-height: 26px;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
 }
 
 .calibrator-mode .fcal-transport-pane .inp,
 .calibrator-mode .fcal-transport-pane .btn {
-  height: 26px;
+  height: 28px;
   box-sizing: border-box;
   padding-top: 2px;
   padding-bottom: 2px;
@@ -25339,7 +25498,22 @@ body.camera-popout-mode > :not(#main) {
 }
 
 .calibrator-mode .fcal-transport-msg {
-  min-height: 16px;
+  flex: 1 0 100%;
+  min-height: 0;
+  font-size: 11.5px;
+  margin-top: 2px;
+}
+.calibrator-mode .fcal-transport-msg:empty {
+  display: none;
+}
+@media (max-width: 1180px) {
+  .calibrator-mode .fcal-transport {
+    border-right: none;
+    padding-right: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+    padding-bottom: 8px;
+    width: 100%;
+  }
 }
 
 /* Standalone tool connects to ONE inverter by IP (Ethernet) or COM port —
@@ -25358,11 +25532,12 @@ body.camera-popout-mode > :not(#main) {
    so it adapts to every theme (dark/light/classic/midnight) automatically. */
 #calibratorThemeFab {
   position: fixed;
-  bottom: 16px;
-  left: 16px;
-  z-index: 100000;
-  width: 38px;
-  height: 38px;
+  bottom: 76px;
+  left: auto;
+  right: 18px;
+  z-index: 900;
+  width: 34px;
+  height: 34px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -25371,7 +25546,7 @@ body.camera-popout-mode > :not(#main) {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--accent);
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1;
   cursor: pointer;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
@@ -25394,29 +25569,38 @@ body.camera-popout-mode > :not(#main) {
 .fcal-view-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin: 4px 0 2px;
+  gap: 3px;
+  margin: 2px 0 8px;
   border-bottom: 1px solid var(--border);
 }
 .fcal-view-tab {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   background: transparent;
   border: 1px solid transparent;
-  border-bottom: none;
+  border-bottom: 2px solid transparent;
   color: var(--text2);
   font: inherit;
   font-size: 12.5px;
   font-weight: var(--fw-semibold, 600);
-  padding: 6px 12px;
-  border-radius: 6px 6px 0 0;
+  padding: 7px 13px;
+  border-radius: 8px 8px 0 0;
   cursor: pointer;
-  transition: color 140ms ease, background 140ms ease;
+  transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
 }
-.fcal-view-tab:hover { color: var(--text); background: var(--surface2, var(--surface)); }
+.fcal-view-tab .mdi {
+  font-size: 14px;
+  line-height: 1;
+  margin: 0;
+}
+.fcal-view-tab:hover { color: var(--text); background: color-mix(in srgb, var(--surface2) 70%, transparent); }
 .fcal-view-tab-active {
-  color: var(--accent);
+  color: var(--text);
   background: var(--surface);
   border-color: var(--border);
+  border-bottom-color: var(--accent);
   font-weight: var(--fw-bold, 700);
 }
 .fcal-settings-controls { align-items: center; gap: 10px; margin-bottom: 8px; }
@@ -25436,25 +25620,35 @@ body.camera-popout-mode > :not(#main) {
   padding: 2px 7px;
   background: color-mix(in srgb, var(--surface2, var(--surface)) 70%, transparent);
 }
-.fcal-settings-group { margin: 0 0 14px; }
+.fcal-settings-group {
+  margin: 0 0 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
 .fcal-settings-group:last-child { margin-bottom: 0; }
 .fcal-settings-group-title {
-  display: flex;
-  align-items: baseline;
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: var(--fw-bold, 700);
-  letter-spacing: 0.4px;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--text);
-  margin: 0 0 6px;
-  padding: 0 2px;
+  margin: 0;
+  padding: 0;
 }
 .fcal-settings-group-title .fcal-settings-group-count {
   font-size: 10.5px;
-  font-weight: var(--fw-regular, 400);
-  color: var(--text3);
-  letter-spacing: 0.3px;
+  font-weight: var(--fw-semibold, 600);
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text2);
+  letter-spacing: 0.2px;
   text-transform: none;
 }
 /* Unified data table: matches .fcal-table padding/header treatment so
@@ -25473,7 +25667,7 @@ table.fcal-settings-table td {
   padding: 7px 12px;
   text-align: left;
   vertical-align: middle;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 table.fcal-settings-table tbody tr:last-child td { border-bottom: 0; }
 table.fcal-settings-table th:first-child,
@@ -25490,7 +25684,9 @@ table.fcal-settings-table th {
   text-transform: uppercase;
   letter-spacing: 0.4px;
   color: var(--text2);
-  background: transparent;
+  background: var(--surface2);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 12px;
   white-space: nowrap;
 }
 /* Body cells default to high-contrast --text. Specialized cells below
@@ -25543,10 +25739,10 @@ table.fcal-settings-table td.fcal-set-ip {
 table.fcal-settings-table th.fcal-set-status,
 table.fcal-settings-table td.fcal-set-status { text-align: center; }
 table.fcal-settings-table tbody tr:nth-child(even) td {
-  background: color-mix(in srgb, var(--surface2, var(--surface)) 28%, transparent);
+  background: color-mix(in srgb, var(--bg2) 45%, transparent);
 }
 table.fcal-settings-table tbody tr:hover td {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
 }
 /* Empty-state cell (skeleton "click Scan fleet…" row) needs readable text
    on every theme — was inheriting muted/undefined colours. */
@@ -25576,12 +25772,16 @@ table.fcal-settings-table th.fcal-set-action,
 table.fcal-settings-table td.fcal-set-action { text-align: left; white-space: nowrap; }
 
 table.fcal-settings-table td.fcal-set-input input.fcal-set-input-el {
-  width: 110px;
+  width: 118px;
   max-width: 100%;
-  height: 26px;
+  height: 28px;
   padding: 2px 8px;
   font-size: 12px;
   font-family: var(--font-mono, monospace);
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-sizing: border-box;
 }
 
 /* Toggle switch for single-bit fields (calibration write table).
@@ -25606,9 +25806,10 @@ table.fcal-settings-table td.fcal-set-input input.fcal-set-input-el {
 }
 .fcal-toggle input[type="checkbox"] {
   position: absolute;
-  opacity: 0;
-  width: 0;
-  height: 0;
+  opacity: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  margin: 0 !important;
   pointer-events: none;
 }
 .fcal-toggle-track {
@@ -25686,7 +25887,7 @@ table.fcal-settings-table td.fcal-set-input input.fcal-set-input-el {
 
 /* Disabled input + Write button styling for the gated state (no live
    values read yet). Keeps the row visible but visually de-emphasized. */
-table.fcal-settings-table input.fcal-set-input-el:disabled {
+table.fcal-settings-table input.fcal-set-input-el:not([type="checkbox"]):disabled {
   opacity: 0.55;
   cursor: not-allowed;
   background: color-mix(in srgb, var(--text3) 6%, transparent);
@@ -25702,27 +25903,37 @@ table.fcal-settings-table .fcal-write-one:disabled {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 14px;
-  margin: 8px 16px 12px;
+  padding: 7px 12px;
+  margin: 0;
   font-size: 12px;
   color: var(--text);
-  background: color-mix(in srgb, var(--accent, #2f7ed8) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent, #2f7ed8) 35%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border));
   border-radius: 8px;
 }
 .fcal-settings-gate-banner .mdi {
-  color: var(--accent, #2f7ed8);
+  color: var(--accent);
   font-size: 15px;
   flex: none;
 }
 
 table.fcal-settings-table .fcal-write-one {
-  height: 24px;
-  min-height: 24px;
+  height: 26px;
+  min-height: 26px;
   padding: 0 10px;
   font-size: 11.5px;
+  font-weight: var(--fw-semibold, 600);
   line-height: 1.1;
-  border-radius: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--orange);
+  color: var(--orange);
+  background: transparent;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+table.fcal-settings-table .fcal-write-one:hover:not(:disabled) {
+  background: var(--orange);
+  border-color: var(--orange);
+  color: #fff;
 }
 
 table.fcal-settings-table .fcal-set-readonly {
@@ -25737,37 +25948,8 @@ table.fcal-settings-table .fcal-set-readonly {
   letter-spacing: 0.4px;
   background: color-mix(in srgb, var(--text3) 7%, transparent);
 }
-/* Persistent header layout: the transport selector + node picker live
-/* Pinned subheader wrapper holds the Write-all controls AND the group
-   title + gate banner. It sticks at the top of the scrolling settings
-   view so all three pieces ride together across every tab. The inner
-   controls row no longer needs its own sticky ΓÇö the wrapper handles it. */
-#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-pinned {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  padding: 2px 0 0;
-  margin: 0 0 4px;
-  background: var(--bg, var(--surface));
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 35%, transparent);
-}
-#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-controls {
-  padding: 0 0 4px;
-  margin: 0;
-}
-/* The pinned header subdivision (group title + gate banner) ΓÇö keep tight
-   spacing so the strip doesn't dominate the viewport. */
-#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-pinned-header {
-  padding: 0;
-}
-#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-pinned-header .fcal-settings-group-title {
-  margin: 4px 0 0;
-}
-#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-pinned-header .fcal-settings-gate-banner {
-  margin: 6px 16px 0;
-}
 
-/* On settings tabs hide ONLY the calibration scale-factor body ΓÇö the
+/* On settings tabs hide ONLY the calibration scale-factor body — the
    pinned-header controls (Read, bypass toggles, FW Upgrade, read msg)
    stay visible across every tab so the single Read button serves all
    tabs uniformly. */
@@ -25778,7 +25960,7 @@ table.fcal-settings-table .fcal-set-readonly {
 /* --- Modern Card Grid for IGBT Asset Health --- */
 .igbt-fleet-grid-wrapper {
   padding: 16px;
-  background: var(--bg-level2);
+  background: var(--bg2);
   border-radius: 4px; /* Flatter radius */
   border: 1px solid var(--border); /* Flat border instead of shadow */
   overflow-y: auto;
@@ -25968,7 +26150,7 @@ table.fcal-settings-table .fcal-set-readonly {
   margin: 0 auto;
 }
 
-   ABOVE the tab strip so they're available across every tab (the operator
+/* Keep header ABOVE the tab strip so they're available across every tab (the operator
    connects/picks once, then browses tabs). The .field-calibration-container
    is a flex column — we reorder children with `order:` instead of moving
    DOM nodes, so the existing init/event wiring stays untouched. */
@@ -25976,19 +26158,395 @@ table.fcal-settings-table .fcal-set-readonly {
 #page-field-calibration #fieldCalibrationSection > .fcal-header      { order: 1; }
 #page-field-calibration #fieldCalibrationSection > .fcal-view-tabs   { order: 2; }
 #page-field-calibration #fieldCalibrationSection > #fcalSettingsView { order: 3; }
+#page-field-calibration #fieldCalibrationSection > #fcalCheckView    { order: 3; }
+#page-field-calibration #fieldCalibrationSection > #fcalTriageView   { order: 3; }
 #page-field-calibration #fieldCalibrationSection > #fcalPanelSingle  { order: 4; }
 
 /* The settings view (B/C/D/I/Fleet) must scroll INSIDE its own viewport
    so the pinned header + tab strip stay put when the table is tall. The
    container is overflow:hidden, so we need explicit flex sizing here. */
-#page-field-calibration #fieldCalibrationSection > #fcalSettingsView {
+#page-field-calibration #fieldCalibrationSection > #fcalSettingsView,
+#page-field-calibration #fieldCalibrationSection > #fcalCheckView,
+#page-field-calibration #fieldCalibrationSection > #fcalTriageView {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 0 24px;
+  padding: 0 0 48px;
 }
-#page-field-calibration #fieldCalibrationSection > #fcalSettingsView[hidden] {
+#page-field-calibration #fieldCalibrationSection > #fcalSettingsView[hidden],
+#page-field-calibration #fieldCalibrationSection > #fcalCheckView[hidden],
+#page-field-calibration #fieldCalibrationSection > #fcalTriageView[hidden] {
   display: none !important;
+}
+
+/* ── Telemetry Drift Triage + Cabinet Busbar Vac Sync ───────────────────── */
+.fcal-triage-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  margin-left: 2px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: var(--fw-bold, 700);
+  background: color-mix(in srgb, var(--red) 20%, transparent);
+  color: var(--red);
+  border: 1px solid color-mix(in srgb, var(--red) 45%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+#page-field-calibration .fcal-triage-pinned {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 0 8px;
+  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+#page-field-calibration .fcal-triage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+#page-field-calibration .fcal-triage-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+}
+#page-field-calibration .fcal-triage-toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#page-field-calibration .fcal-triage-search {
+  width: 220px;
+  height: 28px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+#page-field-calibration .fcal-triage-source-pill {
+  font-size: 10.5px;
+  font-weight: var(--fw-semibold, 600);
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: var(--surface2);
+  color: var(--text2);
+}
+#page-field-calibration .fcal-triage-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px;
+}
+#page-field-calibration .fcal-triage-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+#page-field-calibration .fcal-triage-kpi:hover {
+  border-color: var(--border2);
+}
+#page-field-calibration .fcal-triage-kpi.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface2));
+}
+#page-field-calibration .fcal-triage-kpi-val {
+  font-size: 16px;
+  font-weight: var(--fw-bold, 700);
+  line-height: 1.1;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+#page-field-calibration .fcal-triage-kpi-lbl {
+  font-size: 10px;
+  font-weight: var(--fw-semibold, 600);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text2);
+}
+#page-field-calibration .fcal-triage-kpi.is-priority { box-shadow: inset 0 2px 0 var(--red); }
+#page-field-calibration .fcal-triage-kpi.is-watch { box-shadow: inset 0 2px 0 var(--orange); }
+#page-field-calibration .fcal-triage-kpi.is-ok { box-shadow: inset 0 2px 0 var(--green); }
+#page-field-calibration .fcal-triage-kpi.is-priority .fcal-triage-kpi-val { color: var(--red); }
+#page-field-calibration .fcal-triage-kpi.is-watch .fcal-triage-kpi-val { color: var(--orange); }
+#page-field-calibration .fcal-triage-kpi.is-ok .fcal-triage-kpi-val { color: var(--green); }
+#page-field-calibration .fcal-triage-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#page-field-calibration .fcal-triage-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+#page-field-calibration .fcal-triage-filter.is-active {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface2));
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: var(--fw-semibold, 600);
+}
+#page-field-calibration .fcal-triage-table-host {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+#page-field-calibration .fcal-triage-table,
+#page-field-calibration .fcal-cabvac-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+#page-field-calibration .fcal-triage-table th,
+#page-field-calibration .fcal-triage-table td,
+#page-field-calibration .fcal-cabvac-table th,
+#page-field-calibration .fcal-cabvac-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  text-align: left;
+  vertical-align: middle;
+}
+#page-field-calibration .fcal-triage-table th:first-child,
+#page-field-calibration .fcal-triage-table td:first-child,
+#page-field-calibration .fcal-cabvac-table th:first-child,
+#page-field-calibration .fcal-cabvac-table td:first-child { padding-left: 16px; }
+#page-field-calibration .fcal-triage-table th:last-child,
+#page-field-calibration .fcal-triage-table td:last-child,
+#page-field-calibration .fcal-cabvac-table th:last-child,
+#page-field-calibration .fcal-cabvac-table td:last-child { padding-right: 16px; }
+#page-field-calibration .fcal-triage-table tbody tr:last-child td,
+#page-field-calibration .fcal-cabvac-table tbody tr:last-child td { border-bottom: 0; }
+#page-field-calibration .fcal-triage-table th,
+#page-field-calibration .fcal-cabvac-table th {
+  font-size: 10.5px;
+  color: var(--text2);
+  font-weight: var(--fw-bold, 700);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+  background: var(--surface2);
+  border-bottom: 1px solid var(--border);
+}
+#page-field-calibration .fcal-triage-table tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--bg2) 45%, transparent);
+}
+#page-field-calibration .fcal-triage-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+#page-field-calibration .fcal-triage-row-priority td:first-child {
+  box-shadow: inset 3px 0 0 var(--red);
+}
+#page-field-calibration .fcal-triage-row-watch td:first-child {
+  box-shadow: inset 3px 0 0 var(--orange);
+}
+#page-field-calibration .fcal-triage-sub {
+  font-size: 10.5px;
+  color: var(--text2);
+  margin-top: 2px;
+}
+#page-field-calibration .fcal-triage-sub.is-err { color: var(--red); font-weight: 600; }
+#page-field-calibration .fcal-triage-sub.is-warn { color: var(--orange); font-weight: 600; }
+#page-field-calibration .fcal-triage-hot { color: var(--red); }
+#page-field-calibration .fcal-triage-finding-cell { max-width: 300px; }
+#page-field-calibration .fcal-triage-reasons { color: var(--text); font-weight: 500; line-height: 1.35; }
+#page-field-calibration .fcal-triage-action-line { font-size: 11px; color: var(--accent); margin-top: 2px; font-weight: 600; }
+#page-field-calibration .fcal-triage-act-col { white-space: nowrap; vertical-align: middle; text-align: right; }
+#page-field-calibration .fcal-triage-flags { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
+#page-field-calibration .fcal-triage-flag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--orange) 14%, transparent);
+  color: var(--orange);
+  border: 1px solid color-mix(in srgb, var(--orange) 35%, transparent);
+  white-space: nowrap;
+}
+#page-field-calibration .fcal-triage-badge {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  letter-spacing: 0.35px;
+  white-space: nowrap;
+}
+#page-field-calibration .fcal-triage-badge-priority {
+  background: color-mix(in srgb, var(--red) 16%, transparent);
+  color: var(--red);
+  border: 1px solid color-mix(in srgb, var(--red) 40%, transparent);
+}
+#page-field-calibration .fcal-triage-badge-watch {
+  background: color-mix(in srgb, var(--orange) 16%, transparent);
+  color: var(--orange);
+  border: 1px solid color-mix(in srgb, var(--orange) 40%, transparent);
+}
+#page-field-calibration .fcal-triage-badge-ok {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  color: var(--green);
+  border: 1px solid color-mix(in srgb, var(--green) 35%, transparent);
+}
+#page-field-calibration .fcal-triage-badge-no_data {
+  background: color-mix(in srgb, var(--text3) 14%, transparent);
+  color: var(--text2);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+#page-field-calibration .fcal-triage-clip {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--red) 18%, transparent);
+  color: var(--red);
+  font-weight: 700;
+}
+#page-field-calibration .fcal-cabvac-box {
+  margin: 0 0 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+#page-field-calibration .fcal-cabvac-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 14px;
+  background: var(--surface2);
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: var(--fw-semibold, 600);
+  color: var(--text);
+  list-style: none;
+  user-select: none;
+}
+#page-field-calibration .fcal-cabvac-summary::-webkit-details-marker { display: none; }
+#page-field-calibration .fcal-cabvac-chevron {
+  font-size: 16px;
+  color: var(--text2);
+  transition: transform 150ms ease;
+}
+#page-field-calibration .fcal-cabvac-box[open] .fcal-cabvac-chevron {
+  transform: rotate(90deg);
+}
+#page-field-calibration .fcal-cabvac-target {
+  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+}
+#page-field-calibration .fcal-cabvac-hint {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--text2);
+  margin-left: auto;
+}
+#page-field-calibration .fcal-cabvac-body {
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+#page-field-calibration .fcal-cabvac-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text2);
+  margin-bottom: 10px;
+}
+#page-field-calibration .fcal-cabvac-step-sep { color: var(--text3); }
+#page-field-calibration .fcal-cabvac-inputs {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+#page-field-calibration .fcal-cabvac-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+#page-field-calibration .fcal-cabvac-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+#page-field-calibration .fcal-cabvac-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: var(--fw-semibold, 600);
+  color: var(--text2);
+}
+#page-field-calibration .fcal-cabvac-field input {
+  width: 102px;
+  font-family: var(--font-mono, monospace);
+}
+#page-field-calibration .fcal-cabvac-status {
+  margin-top: 8px;
+  min-height: 18px;
+}
+#page-field-calibration .fcal-cabvac-preview {
+  margin-top: 8px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg2);
+}
+#page-field-calibration .fcal-cabvac-preview:empty { display: none; }
+#page-field-calibration .fcal-cabvac-pill {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+#page-field-calibration .fcal-cabvac-pill.is-ready {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+#page-field-calibration .fcal-cabvac-pill.is-aligned {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  color: var(--green);
+}
+#page-field-calibration .fcal-cabvac-pill.is-warn {
+  background: color-mix(in srgb, var(--orange) 16%, transparent);
+  color: var(--orange);
+}
+#page-field-calibration .fcal-cabvac-ok {
+  color: var(--green);
+  font-weight: 600;
+}
+#page-field-calibration .fcal-cabvac-err {
+  color: var(--red);
+  font-weight: 600;
 }
 /* Pinned subheader wrapper holds the Write-all controls AND the group
    title + gate banner. It sticks at the top of the scrolling settings
@@ -25997,26 +26555,156 @@ table.fcal-settings-table .fcal-set-readonly {
 #page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-pinned {
   position: sticky;
   top: 0;
-  z-index: 2;
-  padding: 2px 0 0;
-  margin: 0 0 4px;
-  background: var(--bg, var(--surface));
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 35%, transparent);
+  z-index: 3;
+  padding: 8px 0;
+  margin: 0 0 8px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
-#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-controls {
-  padding: 0 0 4px;
-  margin: 0;
+#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
 }
-/* The pinned header subdivision (group title + gate banner) — keep tight
-   spacing so the strip doesn't dominate the viewport. */
+#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-search {
+  width: 210px;
+  height: 28px;
+  padding: 3px 10px;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+#page-field-calibration #fieldCalibrationSection > #fcalSettingsView #btnFcalConfigWriteAll,
+#page-field-calibration #fieldCalibrationSection > #fcalSettingsView #btnFcalConfigWriteCabinet {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+#page-field-calibration .fcal-transport-disconnect {
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+#page-field-calibration .fcal-transport-disconnect[hidden] {
+  display: none !important;
+}
+#page-field-calibration .fcal-check-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 0 16px;
+}
+#page-field-calibration .fcal-check-view[hidden] {
+  display: none !important;
+}
+#page-field-calibration .fcal-check-pinned {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 10px 0 8px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#page-field-calibration .fcal-check-bar,
+#page-field-calibration .fcal-check-toolbar-right {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#page-field-calibration .fcal-check-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+}
+#page-field-calibration .fcal-check-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+#page-field-calibration .fcal-check-kpis:empty {
+  display: none;
+}
+#page-field-calibration .fcal-check-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+#page-field-calibration .fcal-check-table th,
+#page-field-calibration .fcal-check-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+#page-field-calibration .fcal-check-table th {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text2);
+  background: color-mix(in srgb, var(--surface) 88%, var(--text) 4%);
+}
+#page-field-calibration .fcal-check-pill {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+#page-field-calibration .fcal-check-pill.is-ok {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  color: var(--green);
+}
+#page-field-calibration .fcal-check-pill.is-warn {
+  background: color-mix(in srgb, var(--orange) 16%, transparent);
+  color: var(--orange);
+}
+#page-field-calibration .fcal-check-pill.is-bad {
+  background: color-mix(in srgb, var(--red) 15%, transparent);
+  color: var(--red);
+}
 #page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-pinned-header {
   padding: 0;
 }
-#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-pinned-header .fcal-settings-group-title {
-  margin: 4px 0 0;
+#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-gate-host:empty {
+  display: none;
 }
-#page-field-calibration #fieldCalibrationSection > #fcalSettingsView .fcal-settings-pinned-header .fcal-settings-gate-banner {
-  margin: 6px 16px 0;
+#page-field-calibration #fcalSettingsResult > .srn-empty,
+#page-field-calibration #fcalCheckResult > .srn-empty,
+#page-field-calibration #fcalTriageResult > .srn-empty {
+  padding: 28px 18px;
+  text-align: center;
+  color: var(--text2);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
 
 /* On settings tabs hide ONLY the calibration scale-factor body — the
@@ -26030,7 +26718,7 @@ table.fcal-settings-table .fcal-set-readonly {
 /* --- Modern Card Grid for IGBT Asset Health --- */
 .igbt-fleet-grid-wrapper {
   padding: 16px;
-  background: var(--bg-level2);
+  background: var(--bg2);
   border-radius: 4px; /* Flatter radius */
   border: 1px solid var(--border); /* Flat border instead of shadow */
   overflow-y: auto;
@@ -29611,6 +30299,73 @@ table.fcal-settings-table .fcal-set-readonly {
   }
   #page-igbt-health .inv-hl-table .col-outlook {
     display: none !important;
+  }
+  #page-field-calibration .fcal-cabvac-hint {
+    margin-left: 0 !important;
+    width: 100% !important;
+  }
+  #page-field-calibration .fcal-cabvac-inputs {
+    flex-direction: column !important;
+    align-items: stretch !important;
+  }
+  #page-field-calibration .fcal-cabvac-fields {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  #page-field-calibration .fcal-cabvac-field,
+  #page-field-calibration .fcal-cabvac-field input {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+  #page-field-calibration .fcal-cabvac-actions {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr auto !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  #page-field-calibration .fcal-triage-bar,
+  #page-field-calibration .fcal-triage-toolbar-right,
+  #page-field-calibration .fcal-settings-bar,
+  #page-field-calibration .fcal-settings-bar-right {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    width: 100% !important;
+  }
+  #page-field-calibration .fcal-triage-search,
+  #page-field-calibration .fcal-settings-search {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+  #page-field-calibration .fcal-triage-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+  }
+  #page-field-calibration .fcal-check-bar,
+  #page-field-calibration .fcal-check-toolbar-right {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    width: 100% !important;
+  }
+  #page-field-calibration .fcal-check-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+  }
+  #page-field-calibration .fcal-triage-filters {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    width: 100% !important;
+    padding-bottom: 2px;
+  }
+  #page-field-calibration .fcal-triage-filter {
+    flex: 0 0 auto !important;
+    white-space: nowrap !important;
   }
 
 }

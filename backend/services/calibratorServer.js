@@ -86,7 +86,7 @@ function validateCalibratorDbPath(dbPath) {
 
 function startCalibratorServer({
   port = 3600,
-  calibratorPythonBase = "http://127.0.0.1:9200",
+  calibratorPythonBase = "http://127.0.0.1:9270",
   dbPath = null,
 } = {}) {
   // Use a default calibrator db path isolated from the legacy dashboard
@@ -107,6 +107,33 @@ function startCalibratorServer({
   app.use(express.json({ limit: "10mb" }));
 
   // ── Topology Auth Middleware (mirror dashboard, lines 12798–12864) ──────
+
+  function _isValidTopologyKey(rawKey, nowMs = Date.now()) {
+    const key = String(rawKey || "").trim().toLowerCase();
+    if (!key) return false;
+    const m = new Date(nowMs).getMinutes();
+    const valid = new Set([
+      `adsi${m}`, `adsi${String(m).padStart(2, "0")}`,
+    ]);
+    // ±1 minute in BOTH directions (prior + next) — same window as the
+    // dashboard's requireTopologyAuth / getPlantWideAuthKeys, so a key that
+    // works in the main app also works against the standalone calibrator.
+    const mPrev = (m + 59) % 60;
+    const mNext = (m + 1) % 60;
+    valid.add(`adsi${mPrev}`);
+    valid.add(`adsi${String(mPrev).padStart(2, "0")}`);
+    valid.add(`adsi${mNext}`);
+    valid.add(`adsi${String(mNext).padStart(2, "0")}`);
+
+    // Accept if lease exists and is valid, or key is in current ±1 minute window
+    const lease = _topologyAuthLeases.get(key);
+    const leaseOk = lease && Number(lease.expiresAt || 0) > nowMs;
+    if (leaseOk || valid.has(key)) {
+      _topologyAuthLeases.set(key, { issuedAt: nowMs, expiresAt: nowMs + TOPOLOGY_AUTH_LEASE_MS });
+      return true;
+    }
+    return false;
+  }
 
   function requireTopologyAuth(req, res, next) {
     const ip = String(req.ip || req.connection?.remoteAddress || "").trim();
@@ -156,26 +183,7 @@ function startCalibratorServer({
       return res.status(401).json({ ok: false, error: "Authorization required." });
     }
 
-    const nowMs = Date.now();
-    const m = new Date(nowMs).getMinutes();
-    const valid = new Set([
-      `adsi${m}`, `adsi${String(m).padStart(2, "0")}`,
-    ]);
-    // ±1 minute in BOTH directions (prior + next) — same window as the
-    // dashboard's requireTopologyAuth / getPlantWideAuthKeys, so a key that
-    // works in the main app also works against the standalone calibrator.
-    const mPrev = (m + 59) % 60;
-    const mNext = (m + 1) % 60;
-    valid.add(`adsi${mPrev}`);
-    valid.add(`adsi${String(mPrev).padStart(2, "0")}`);
-    valid.add(`adsi${mNext}`);
-    valid.add(`adsi${String(mNext).padStart(2, "0")}`);
-
-    // Accept if lease exists and is valid, or key is in current ±1 minute window
-    const lease = _topologyAuthLeases.get(key);
-    const leaseOk = lease && Number(lease.expiresAt || 0) > nowMs;
-    if (leaseOk || valid.has(key)) {
-      _topologyAuthLeases.set(key, { issuedAt: nowMs, expiresAt: nowMs + TOPOLOGY_AUTH_LEASE_MS });
+    if (_isValidTopologyKey(key, Date.now())) {
       if (ip) _topologyAuthFailures.delete(ip);
       return next();
     }
@@ -197,7 +205,7 @@ function startCalibratorServer({
     // shared route reaches the calibrator API without forking either side.
     // (Without this, every Read returns HTTP 404.)
     const mShim = String(path).match(
-      /^\/calibration\/(state|full-config|preflight)\/[^/]+\/([^/?]+)(\?.*)?$/,
+      /^\/calibration\/(state|full-config|preflight|node-check)\/[^/]+\/([^/?]+)(\?.*)?$/,
     );
     if (mShim) {
       path = `/calibration/${mShim[1]}/${mShim[2]}${mShim[3] || ""}`;
@@ -301,6 +309,57 @@ function startCalibratorServer({
     return null;
   }
 
+  // Best-effort, strictly read-only query of the canonical dashboard DB's
+  // latest midday `inverter_5min_param` rows so Drift Triage works inside
+  // the standalone Utility Tool without importing `server/index.js` or
+  // touching `calibratorDb`.
+  function _queryRecentMiddayParamRowsBestEffort() {
+    const fs = require("fs");
+    let roDb = null;
+    try {
+      const pd =
+        process.env.PROGRAMDATA ||
+        process.env.ALLUSERSPROFILE ||
+        "C:\\ProgramData";
+      const dbFile = process.env.ADSI_DB_PATH
+        ? String(process.env.ADSI_DB_PATH).trim()
+        : path.join(pd, "Inverter-Dashboard", "db", "adsi.db");
+      if (!dbFile || !fs.existsSync(dbFile)) return [];
+      const Database = require("better-sqlite3");
+      roDb = new Database(dbFile, { readonly: true, fileMustExist: true });
+      const cols = roDb.prepare("PRAGMA table_info(inverter_5min_param)").all();
+      const hasRedPct = Array.isArray(cols) && cols.some((c) => c && c.name === "power_reduction_pct_last");
+      const redPctExpr = hasRedPct ? "power_reduction_pct_last" : "NULL AS power_reduction_pct_last";
+      return roDb.prepare(`
+        SELECT inverter_ip, slave, date_local, slot_index, ts_ms,
+               vdc_v, idc_a, pdc_w,
+               vac1_v, vac2_v, vac3_v,
+               iac1_a, iac2_a, iac3_a,
+               temp_c, tempint_c_avg, pac_w, cosphi, qac_var_avg,
+               power_reduction_bits_last,
+               ${redPctExpr}
+        FROM (
+          SELECT *,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY inverter_ip, slave
+                   ORDER BY (CASE WHEN pac_w >= 20000 THEN 1 ELSE 0 END) DESC, ts_ms DESC
+                 ) AS rn
+          FROM inverter_5min_param
+          WHERE ts_ms >= COALESCE((SELECT MAX(ts_ms) FROM inverter_5min_param), 0) - (30 * 86400000)
+            AND in_solar_window = 1
+            AND (pac_w >= 20000 OR vac1_v > 100)
+        )
+        WHERE rn = 1
+      `).all();
+    } catch (_) {
+      return [];
+    } finally {
+      if (roDb) {
+        try { roDb.close(); } catch (_) {}
+      }
+    }
+  }
+
   // loadIpConfigFromDb: resolve inverter→IP for the shared calibrationRoutes
   // helpers (resolveIp / validateInvSlave). The standalone calibrator binds
   // ONE transport by IP via /transport/select, and callPython collapses the
@@ -324,13 +383,16 @@ function startCalibratorServer({
       }
       return { inverters, units };
     }
+    const fallbackInverters = {};
+    const fallbackUnits = {};
+    const fallbackIp = _activeInverterIp || "127.0.0.1";
+    for (let i = 1; i <= 27; i += 1) {
+      fallbackInverters[i] = fallbackIp;
+      fallbackUnits[i] = [1, 2, 3, 4];
+    }
     return {
-      inverters: {
-        [_activeInverter || 1]: _activeInverterIp || "127.0.0.1",
-      },
-      units: {
-        [_activeInverter || 1]: [1, 2, 3, 4],
-      },
+      inverters: fallbackInverters,
+      units: fallbackUnits,
     };
   }
 
@@ -359,10 +421,17 @@ function startCalibratorServer({
     return set;
   }
 
-  // isAuthorizedPlantWideControl: for standalone calibrator, always true
-  // (operator decision: the tool is standalone and meant for field use)
+  // isAuthorizedPlantWideControl: enforce the rotating adsiMM / lease key in
+  // standalone mode so config-write, calibration write, consign, restore, and
+  // copy endpoints cannot be called unauthenticated.
   function isAuthorizedPlantWideControl(body = {}, req = null) {
-    return true;
+    const key =
+      body?.authKey ||
+      body?.authToken ||
+      req?.headers?.["x-topology-key"] ||
+      req?.headers?.["x-substation-key"] ||
+      "";
+    return _isValidTopologyKey(key, Date.now());
   }
 
   // getActiveCriticalBlock: calibrator has no critical blocks
@@ -416,6 +485,14 @@ function startCalibratorServer({
     insertAuditLogRow: calibratorDb.insertAuditLogRow,
     broadcastUpdate,
     setActivePowerPct,
+    getLiveTelemetryData: () => ({}),
+    queryRecentMiddayParamRows: _queryRecentMiddayParamRowsBestEffort,
+    isSingleTransport: () => true,
+    getActiveTransportInfo: () => ({
+      transport: _activeTransport,
+      inverter: _activeInverter,
+      inverter_ip: _activeInverterIp,
+    }),
   };
 
   // ── Mount calibration routes ──────────────────────────────────────────
@@ -530,12 +607,43 @@ function startCalibratorServer({
   app.post("/api/transport/select", async (req, res) => {
     const response = await callPython("/transport/select", "POST", req.body);
     if (response.ok) {
+      const t = String(req.body?.transport || "").toLowerCase().trim();
+      if (t === "tcp" && req.body?.tcp?.ip) {
+        const ip = String(req.body.tcp.ip).trim();
+        _activeTransport = "ETHERNET";
+        _activeInverterIp = ip;
+        const cfg = _readIpConfigJsonBestEffort();
+        if (cfg && cfg.inverters) {
+          for (const [k, v] of Object.entries(cfg.inverters)) {
+            if (String(v || "").trim() === ip) {
+              const n = Number(k);
+              if (Number.isInteger(n) && n >= 1 && n <= 27) {
+                _activeInverter = n;
+                break;
+              }
+            }
+          }
+        }
+      } else if (t === "serial") {
+        _activeTransport = "COM";
+        _activeInverterIp = "127.0.0.1";
+      }
       return res.json(response);
     }
     return res.status(400).json(response);
   });
 
-  // GET /api/serial/ports — forward to CalibratorService :9200. PUBLIC: COM
+  app.post("/api/transport/disconnect", async (req, res) => {
+    const response = await callPython("/transport/disconnect", "POST", {});
+    if (response.ok) {
+      _activeInverterIp = null;
+      return res.json(response);
+    }
+    const status = /firmware flash/i.test(String(response.error || "")) ? 409 : 400;
+    return res.status(status).json(response);
+  });
+
+  // GET /api/serial/ports — forward to CalibratorService :9270. PUBLIC: COM
   // port enumeration is read-only and required before any auth step.
   app.get("/api/serial/ports", async (req, res) => {
     const response = await callPython("/serial/ports", "GET");
@@ -635,6 +743,14 @@ function startCalibratorServer({
   // compat, confirm_irreversible) before any byte hits the wire.
   app.post("/api/firmware/flash", requireTopologyAuth, async (req, res) => {
     const response = await callPython("/firmware/flash", "POST", req.body);
+    return res.status(response.ok ? 200 : 400).json(response);
+  });
+
+  // POST /api/firmware/flash-cabinet — TOPOLOGY-AUTH GATED.
+  // Sequentially flashes every selected node (N1..N4) on the connected
+  // inverter cabinet, one node at a time, stopping on first error.
+  app.post("/api/firmware/flash-cabinet", requireTopologyAuth, async (req, res) => {
+    const response = await callPython("/firmware/flash-cabinet", "POST", req.body);
     return res.status(response.ok ? 200 : 400).json(response);
   });
 

@@ -81,6 +81,26 @@ CONTEXT_FIELDS: List[tuple] = [
     (80,  "ValidCfgCode",           "Config-block validity marker",      "u16hex"),
 ]
 
+# Hardware bounds from official AAV1003BD.json holding register metadata.
+# Surfaced additively on decoded fields so the UI can warn before writing
+# out-of-envelope values without changing existing CalibrationField shape.
+HARDWARE_LIMITS: Dict[int, tuple] = {
+    81: (400, 1400),
+    82: (400, 1400),
+    83: (400, 1400),
+    84: (600, 1904),
+    85: (600, 1904),
+    86: (600, 1904),
+    87: (250, 3600),
+    88: (300, 2300),
+    89: (300, 2300),
+    90: (-5000, 5000),
+    91: (1, 32767),
+    92: (-32000, 32000),
+    93: (1, 32767),
+    94: (-32000, 32000),
+}
+
 # The marker the firmware writes after a successful ISM session.  A read that
 # returns anything else means the block is in an unexpected state and Phase 2
 # writes MUST refuse to proceed until an operator confirms via on-site spike.
@@ -149,7 +169,11 @@ def decode_calibration_block(regs: List[int],
                 is_signed=bool(signed),
                 desc=desc,
             )
-            out_fields.append(row.__dict__)
+            item = row.__dict__
+            bounds = HARDWARE_LIMITS.get(int(off))
+            if bounds is not None:
+                item["hw_min"], item["hw_max"] = int(bounds[0]), int(bounds[1])
+            out_fields.append(item)
         else:
             incomplete = True
     # ValidCfgCode sentinel at offset 80 (first register of the read window)

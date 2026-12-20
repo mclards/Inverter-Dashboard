@@ -406,5 +406,94 @@ class TestReadLiveForCalibrationSync(unittest.TestCase):
         self.assertIsInstance(result["read_at_ms"], int)
         self.assertGreater(result["read_at_ms"], 1000000000000)  # > Jan 2001
 
+class TestNodeCheckAndHardwareLimits(unittest.TestCase):
+    """Tests for _read_node_check_sync and AAV1003BD hw_min/hw_max metadata."""
+
+    def test_decode_calibration_block_attaches_hw_bounds(self):
+        from services.calibration_decoder import decode_calibration_block
+        regs = [0x1F1F] + [1100] * 14
+        dec = decode_calibration_block(regs, base_offset=80)
+        by_off = {f["offset"]: f for f in dec["fields"]}
+        self.assertEqual((by_off[81]["hw_min"], by_off[81]["hw_max"]), (400, 1400))
+        self.assertEqual((by_off[90]["hw_min"], by_off[90]["hw_max"]), (-5000, 5000))
+        self.assertEqual((by_off[94]["hw_min"], by_off[94]["hw_max"]), (-32000, 32000))
+
+    def test_read_node_check_sync_decodes_diagnostics(self):
+        from services.calibration_core import _read_node_check_sync
+        client = FakeModbusClient()
+        lock = threading.Lock()
+        regs1 = [0] * 20
+        regs1[6], regs1[7] = 0x0000, 0x0020   # ALARMA_TEMPERATURA
+        regs1[8] = 615                         # Vdc
+        regs1[9] = 280                         # Idc
+        regs1[10], regs1[11], regs1[12] = 205, 206, 207
+        regs1[13], regs1[14], regs1[15] = 300, 310, 290
+        regs1[16] = 995                        # CosFi 0.995
+        regs1[18] = 17000                      # 170 kW
+        regs1[19] = 6002                       # 60.02 Hz
+
+        regs2 = [0] * 13
+        regs2[2], regs2[3] = 0x0000, 0x0800   # ALARMA_FRAMA
+        regs2[4] = 0xFFCE                      # -50 * 10 = -500 VAr
+        regs2[5], regs2[6] = 500, 480          # Zpos/Zneg
+        regs2[7] = 62                          # TempCI raw 62 -> 61 C (-1 ISM parity)
+        regs2[8] = 45                          # TempINT
+        regs2[9] = 0x0002                      # grid-connected
+        regs2[10], regs2[11] = 305, 310
+        regs2[12] = 22673                      # 226.73 kW nominal
+
+        regs3 = [0x0021, 12]                   # power_limitation + high_temp, 12%
+
+        client.read_input_registers_returns[(0, 20, 1)] = FakeModbusResponse(registers=regs1)
+        client.read_input_registers_returns[(64, 13, 1)] = FakeModbusResponse(registers=regs2)
+        client.read_input_registers_returns[(116, 2, 1)] = FakeModbusResponse(registers=regs3)
+
+        out = _read_node_check_sync(client, lock, slave=1)
+        self.assertIsNotNone(out["rtt_ms"])
+        self.assertEqual(out["fac_hz"], 60.02)
+        self.assertEqual(out["cosphi"], 0.995)
+        self.assertEqual(out["temp_ci_c"], 61)
+        self.assertEqual(out["temp_int_c"], 45)
+        self.assertEqual(out["qac_var"], -500)
+        self.assertEqual(out["vac_avg_v"], 206.0)
+        self.assertEqual(out["iac_avg_a"], 300.0)
+        self.assertAlmostEqual(out["iac_unbalance_pct"], 6.67, places=2)
+        self.assertIn("ALARMA_TEMPERATURA", out["alarm_latched_names"])
+        self.assertIn("ALARMA_FRAMA", out["alarm_maint_names"])
+        self.assertTrue(out["power_reduction_flags"]["high_temp"])
+        self.assertEqual(out["power_reduction_pct"], 12)
+
+    def test_read_node_check_sync_sentinels_and_type_hints(self):
+        """TempCI=-14 flags NTC fault, 0 temps map to None, bad RedPotencia ignored."""
+        from typing import get_type_hints
+        from services import calibration_core
+        hints = get_type_hints(calibration_core._decode_alarm_names)
+        self.assertIn("return", hints)
+
+        client = FakeModbusClient()
+        lock = threading.Lock()
+        regs1 = [0] * 20
+        regs2 = [0] * 13
+        regs2[7] = (-14) & 0xFFFF   # Open NTC sentinel
+        regs2[8] = 0                # Offline TempINT -> None
+        regs3 = [0x0000, 0xFFFF]    # Out-of-range RedPotencia (>100) -> None
+
+        client.read_input_registers_returns[(0, 20, 1)] = FakeModbusResponse(registers=regs1)
+        client.read_input_registers_returns[(64, 13, 1)] = FakeModbusResponse(registers=regs2)
+        client.read_input_registers_returns[(116, 2, 1)] = FakeModbusResponse(registers=regs3)
+
+        out = calibration_core._read_node_check_sync(client, lock, slave=1)
+        self.assertIsNone(out["temp_ci_c"])
+        self.assertTrue(out["temp_ci_fault"])
+        self.assertIsNone(out["temp_int_c"])
+        self.assertIsNone(out["power_reduction_pct"])
+
+        # TempCI raw 0 -> None and NOT a fault sentinel
+        regs2[7] = 0
+        client.read_input_registers_returns[(64, 13, 1)] = FakeModbusResponse(registers=list(regs2))
+        out2 = calibration_core._read_node_check_sync(client, lock, slave=1)
+        self.assertIsNone(out2["temp_ci_c"])
+        self.assertFalse(out2["temp_ci_fault"])
+
 if __name__ == "__main__":
     unittest.main()

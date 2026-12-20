@@ -197,6 +197,7 @@ const _RANGES = {
   nominalPower: [0, 50_000_000], // nominal power in watts
   timeConnect: [0, 3600],      // time-to-connect in seconds (max 1 hour)
   alarmsBits: [0, 0xFFFFFFFF], // 32-bit alarm bitmaps
+  powerReductionPct: [0, 100], // RedPotencia active power reduction (%)
   analogIn: [0, 4095],         // 12-bit ADC input (0-4095)
   pt100:    [0, 65535],        // PT100 raw ADC value
 };
@@ -256,6 +257,7 @@ function _newBucket(ip, slave, dateLocal, slotIndex, tsMs) {
     alarmsInst32Max: 0,   // bitwise-OR
     alarmsMaint32Max: 0,  // bitwise-OR
     powerReductionBitsLast: null,
+    powerReductionPctLast: null,
     sumAnalogIn1: 0, nAnalogIn1: 0,
     sumAnalogIn2: 0, nAnalogIn2: 0,
     sumAnalogIn3: 0, nAnalogIn3: 0,
@@ -365,6 +367,7 @@ function _accum(b, row) {
   const alarmsInst32 = _vRange(row, "alarms_inst_32", _RANGES.alarmsBits);
   const alarmsMaint32 = _vRange(row, "alarms_maint_32", _RANGES.alarmsBits);
   const powerReductionBits = _vRange(row, "power_reduction_bits", _RANGES.alarmsBits);
+  const powerReductionPct = _vRange(row, "power_reduction_pct", _RANGES.powerReductionPct);
   const analogIn1 = _vRange(row, "analog_in_1", _RANGES.analogIn);
   const analogIn2 = _vRange(row, "analog_in_2", _RANGES.analogIn);
   const analogIn3 = _vRange(row, "analog_in_3", _RANGES.analogIn);
@@ -421,6 +424,9 @@ function _accum(b, row) {
   }
   if (powerReductionBits != null) {
     b.powerReductionBitsLast = powerReductionBits; touched++;
+  }
+  if (powerReductionPct != null) {
+    b.powerReductionPctLast = powerReductionPct; touched++;
   }
   if (analogIn1 != null) { b.sumAnalogIn1 += analogIn1; b.nAnalogIn1++; touched++; }
   if (analogIn2 != null) { b.sumAnalogIn2 += analogIn2; b.nAnalogIn2++; touched++; }
@@ -521,6 +527,7 @@ function _flush(b) {
     alarms_inst_32_max:  Number(b.alarmsInst32Max) >>> 0,
     alarms_maint_32_max: Number(b.alarmsMaint32Max) >>> 0,
     power_reduction_bits_last: b.powerReductionBitsLast,
+    power_reduction_pct_last: b.powerReductionPctLast,
     analog_in_1_avg:     b.nAnalogIn1 ? _avg(b.sumAnalogIn1, b.nAnalogIn1, 0) : null,
     analog_in_2_avg:     b.nAnalogIn2 ? _avg(b.sumAnalogIn2, b.nAnalogIn2, 0) : null,
     analog_in_3_avg:     b.nAnalogIn3 ? _avg(b.sumAnalogIn3, b.nAnalogIn3, 0) : null,
@@ -549,7 +556,7 @@ function _flush(b) {
         vpv_p_v_min, vpv_p_v_max, vpv_p_v_avg,
         nominal_power_w_last, time_to_connect_s_min, time_to_connect_s_max, time_to_connect_s_avg,
         time_to_connect_total_s_min, time_to_connect_total_s_max, time_to_connect_total_s_avg,
-        alarms_inst_32_max, alarms_maint_32_max, power_reduction_bits_last,
+        alarms_inst_32_max, alarms_maint_32_max, power_reduction_bits_last, power_reduction_pct_last,
         analog_in_1_avg, analog_in_2_avg, analog_in_3_avg, analog_in_4_avg,
         pt100_1_last, pt100_2_last, inverter_state_raw_last,
         conex_lifetime_last, conex_resettable_last,
@@ -570,7 +577,7 @@ function _flush(b) {
         @vpv_p_v_min, @vpv_p_v_max, @vpv_p_v_avg,
         @nominal_power_w_last, @time_to_connect_s_min, @time_to_connect_s_max, @time_to_connect_s_avg,
         @time_to_connect_total_s_min, @time_to_connect_total_s_max, @time_to_connect_total_s_avg,
-        @alarms_inst_32_max, @alarms_maint_32_max, @power_reduction_bits_last,
+        @alarms_inst_32_max, @alarms_maint_32_max, @power_reduction_bits_last, @power_reduction_pct_last,
         @analog_in_1_avg, @analog_in_2_avg, @analog_in_3_avg, @analog_in_4_avg,
         @pt100_1_last, @pt100_2_last, @inverter_state_raw_last,
         @conex_lifetime_last, @conex_resettable_last,
@@ -755,6 +762,7 @@ function getCurrentBucket(ip, slave) {
     alarms_inst_32_max:  Number(b.alarmsInst32Max) >>> 0,
     alarms_maint_32_max: Number(b.alarmsMaint32Max) >>> 0,
     power_reduction_bits_last: b.powerReductionBitsLast,
+    power_reduction_pct_last: b.powerReductionPctLast,
     analog_in_1_avg:     b.nAnalogIn1 ? _avg(b.sumAnalogIn1, b.nAnalogIn1, 0) : null,
     analog_in_2_avg:     b.nAnalogIn2 ? _avg(b.sumAnalogIn2, b.nAnalogIn2, 0) : null,
     analog_in_3_avg:     b.nAnalogIn3 ? _avg(b.sumAnalogIn3, b.nAnalogIn3, 0) : null,

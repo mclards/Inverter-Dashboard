@@ -94,5 +94,12 @@ class FirmwareBusLockTest(unittest.TestCase):
         self.assertEqual(bl.filter_active({"claims": "x"}, now), [])
         self.assertEqual(bl.filter_active({}, now), [])
 
+    def test_marker_path_honors_inverter_storage_dir(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"INVERTER_STORAGE_DIR": td}, clear=False):
+                os.environ.pop("INVERTER_PORTABLE_DATA_DIR", None)
+                self.assertEqual(bl._marker_path(), os.path.join(td, "firmware-active.json"))
+
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,7 @@ Plan: plans/2026-05-12-inverter-calibration-tool.md
 from __future__ import annotations
 
 import time
+from typing import List
 try:
     from calibration_decoder import (
         CALIBRATION_BLOCK_BASE as _CALIB_READ_BASE,
@@ -61,6 +62,11 @@ def _read_calibration_block_sync(client, lock, slave: int,
             return {"ok": False, "error": f"short_frame: got {len(regs)}/{count}"}
         return {"ok": True, "regs": regs, "base": base, "count": count}
     except Exception as exc:
+        if isinstance(exc, OSError):
+            try:
+                client.close()
+            except Exception:
+                pass
         return {"ok": False, "error": f"exception: {exc}"}
 
 def _read_live_for_calibration_sync(client, lock, slave: int) -> dict:
@@ -149,5 +155,204 @@ def _read_live_for_calibration_sync(client, lock, slave: int) -> dict:
                 out["pct_of_pn"] = None
     except Exception as exc:
         # Best-effort: any value we already populated stays; rest stays None.
+        if isinstance(exc, OSError):
+            try:
+                client.close()
+            except Exception:
+                pass
         out["_warn"] = f"live_read_partial: {exc}"
+    return out
+
+# ─── Field Check / Commissioning Diagnostics (read-only) ──────────────────
+
+_ALARM_BITS: List[tuple] = [
+    (0x0001, "ALARMA_FRED"),
+    (0x0002, "ALARMA_VRED"),
+    (0x0004, "ALARMA_PI_ANA"),
+    (0x0008, "ALARMA_RESET_WD"),
+    (0x0010, "ALARMA_IRED_EFICAZ"),
+    (0x0020, "ALARMA_TEMPERATURA"),
+    (0x0040, "ALARMA_LEC_ADC"),
+    (0x0080, "ALARMA_IRED_INSTA"),
+    (0x0100, "ALARMA_PROT_AC"),
+    (0x0200, "ALARMA_PROT_DC"),
+    (0x0400, "ALARMA_PARO_AISL_DC"),
+    (0x0800, "ALARMA_FRAMA"),
+    (0x1000, "ALARMA_PARO_MANUAL"),
+    (0x2000, "ALARMA_CONFIG"),
+    (0x4000, "ALARMA_VIN"),
+    (0x8000, "ALARMA_VPV_MED_MIN"),
+]
+
+def _decode_alarm_names(mask: int) -> List[str]:
+    m = int(mask) & 0xFFFF
+    return [name for bit, name in _ALARM_BITS if m & bit]
+
+def _decode_power_reduction_flags(bits: int) -> dict:
+    b = int(bits) & 0xFFFF
+    return {
+        "power_limitation": bool(b & 0x0001),
+        "modbus_apc":       bool(b & 0x0002),
+        "max_freq":         bool(b & 0x0004),
+        "grid_fault":       bool(b & 0x0008),
+        "high_vdc":         bool(b & 0x0010),
+        "high_temp":        bool(b & 0x0020),
+        "fan_or_imax":      bool(b & 0x04C0),
+    }
+
+def _read_node_check_sync(client, lock, slave: int) -> dict:
+    """Expanded read-only FC04 snapshot for Field Check / commissioning."""
+    t0 = time.monotonic()
+    out = {
+        "rtt_ms": None,
+        "vac1_v": None, "vac2_v": None, "vac3_v": None, "vac_avg_v": None,
+        "iac1_a": None, "iac2_a": None, "iac3_a": None, "iac_avg_a": None,
+        "iac_unbalance_pct": None,
+        "fac_hz": None,
+        "cosphi": None,
+        "sig_sin_fi": None,
+        "vdc_v": None, "idc_a": None, "pac_w": None, "qac_var": None,
+        "vpv_p_v": None, "vpv_n_v": None,
+        "zpos_kohm": None, "zneg_kohm": None,
+        "temp_ci_c": None, "temp_ci_fault": False, "temp_int_c": None,
+        "state_raw": None, "state_phase": None,
+        "state_stop": None, "state_blocked": None, "state_grid_fault": None,
+        "nominal_power_w": None, "pct_of_pn": None,
+        "alarm_latched_raw": None, "alarm_latched_hex": None, "alarm_latched_names": [],
+        "alarm_inst_raw": None, "alarm_inst_hex": None, "alarm_inst_names": [],
+        "alarm_maint_raw": None, "alarm_maint_hex": None, "alarm_maint_names": [],
+        "power_reduction_bits": None, "power_reduction_pct": None,
+        "power_reduction_flags": None,
+        "read_at_ms": int(time.time() * 1000),
+    }
+
+    def _i16(u):
+        return u - 0x10000 if u & 0x8000 else u
+
+    try:
+        with lock:
+            r1 = _call_client(client.read_input_registers, address=0, count=20, slave=slave)
+            r2 = _call_client(client.read_input_registers, address=64, count=13, slave=slave)
+            try:
+                r3 = _call_client(client.read_input_registers, address=116, count=2, slave=slave)
+            except Exception:
+                r3 = None
+        out["rtt_ms"] = round((time.monotonic() - t0) * 1000.0, 1)
+
+        if r1 is not None and not r1.isError() and hasattr(r1, "registers"):
+            regs = list(r1.registers)
+            def g(i):
+                return int(regs[i]) & 0xFFFF if i < len(regs) else None
+            al_hi, al_lo = g(6), g(7)
+            if al_hi is not None and al_lo is not None:
+                al = ((al_hi << 16) | al_lo) & 0xFFFFFFFF
+                out["alarm_latched_raw"] = al
+                out["alarm_latched_hex"] = f"0x{al:08X}"
+                out["alarm_latched_names"] = _decode_alarm_names(al & 0xFFFF)
+            out["vdc_v"] = g(8)
+            idc_raw = g(9)
+            if idc_raw is not None:
+                out["idc_a"] = _i16(idc_raw)
+            out["vac1_v"] = g(10)
+            out["vac2_v"] = g(11)
+            out["vac3_v"] = g(12)
+            out["iac1_a"] = g(13)
+            out["iac2_a"] = g(14)
+            out["iac3_a"] = g(15)
+            cf_raw = g(16)
+            if cf_raw is not None:
+                out["cosphi"] = round(_i16(cf_raw) / 1000.0, 3)
+            out["sig_sin_fi"] = g(17)
+            pac_raw = g(18)
+            if pac_raw is not None:
+                out["pac_w"] = _i16(pac_raw) * 10
+            fac_raw = g(19)
+            if fac_raw is not None:
+                out["fac_hz"] = round(fac_raw / 100.0, 2)
+
+        if r2 is not None and not r2.isError() and hasattr(r2, "registers"):
+            regs2 = list(r2.registers)
+            def g2(i):
+                return int(regs2[i]) & 0xFFFF if i < len(regs2) else None
+            ai_hi, ai_lo = g2(0), g2(1)
+            if ai_hi is not None and ai_lo is not None:
+                ai = ((ai_hi << 16) | ai_lo) & 0xFFFFFFFF
+                out["alarm_inst_raw"] = ai
+                out["alarm_inst_hex"] = f"0x{ai:08X}"
+                out["alarm_inst_names"] = _decode_alarm_names(ai & 0xFFFF)
+            am_hi, am_lo = g2(2), g2(3)
+            if am_hi is not None and am_lo is not None:
+                am = ((am_hi << 16) | am_lo) & 0xFFFFFFFF
+                out["alarm_maint_raw"] = am
+                out["alarm_maint_hex"] = f"0x{am:08X}"
+                out["alarm_maint_names"] = _decode_alarm_names(am & 0xFFFF)
+            q_raw = g2(4)
+            if q_raw is not None:
+                out["qac_var"] = _i16(q_raw) * 10
+            out["zpos_kohm"] = g2(5)
+            out["zneg_kohm"] = g2(6)
+            tci_raw = g2(7)
+            if tci_raw is not None:
+                tci_s = _i16(tci_raw)
+                if tci_s == -14:
+                    out["temp_ci_c"] = None
+                    out["temp_ci_fault"] = True
+                elif tci_s == 0:
+                    out["temp_ci_c"] = None
+                else:
+                    out["temp_ci_c"] = tci_s - 1
+            tint_raw = g2(8)
+            if tint_raw is not None:
+                tint_s = _i16(tint_raw)
+                out["temp_int_c"] = None if tint_s == 0 else tint_s
+            estado_raw = g2(9)
+            if estado_raw is not None:
+                out["state_raw"]        = estado_raw
+                out["state_phase"]      = estado_raw & 0xFF
+                out["state_stop"]       = 1 if (estado_raw & 0x0100) else 0
+                out["state_blocked"]    = 1 if (estado_raw & 0x0200) else 0
+                out["state_grid_fault"] = 1 if (estado_raw & 0x0400) else 0
+            out["vpv_n_v"] = g2(10)
+            out["vpv_p_v"] = g2(11)
+            nom_raw = g2(12)
+            if nom_raw is not None:
+                out["nominal_power_w"] = int(nom_raw) * 10
+
+        if r3 is not None and not r3.isError() and hasattr(r3, "registers"):
+            regs3 = list(r3.registers)
+            if len(regs3) >= 1:
+                pr_bits = int(regs3[0]) & 0xFFFF
+                out["power_reduction_bits"] = pr_bits
+                out["power_reduction_flags"] = _decode_power_reduction_flags(pr_bits)
+            if len(regs3) >= 2:
+                raw_pct = int(regs3[1]) & 0xFFFF
+                if 0 <= raw_pct <= 100:
+                    out["power_reduction_pct"] = raw_pct
+
+        vacs = [v for v in (out["vac1_v"], out["vac2_v"], out["vac3_v"]) if v is not None]
+        if vacs:
+            out["vac_avg_v"] = round(sum(vacs) / float(len(vacs)), 1)
+        iacs = [v for v in (out["iac1_a"], out["iac2_a"], out["iac3_a"]) if v is not None]
+        if iacs:
+            iac_avg = sum(iacs) / float(len(iacs))
+            out["iac_avg_a"] = round(iac_avg, 1)
+            if iac_avg >= 5.0:
+                out["iac_unbalance_pct"] = round(
+                    (max(iacs) - min(iacs)) / iac_avg * 100.0, 2,
+                )
+        if out["pac_w"] is not None and out["nominal_power_w"]:
+            try:
+                out["pct_of_pn"] = round(
+                    100.0 * float(out["pac_w"]) / float(out["nominal_power_w"]), 1,
+                )
+            except (TypeError, ValueError, ZeroDivisionError):
+                out["pct_of_pn"] = None
+    except Exception as exc:
+        if isinstance(exc, OSError):
+            try:
+                client.close()
+            except Exception:
+                pass
+        out["rtt_ms"] = round((time.monotonic() - t0) * 1000.0, 1)
+        out["_warn"] = f"node_check_partial: {exc}"
     return out

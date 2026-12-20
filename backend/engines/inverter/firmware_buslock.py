@@ -35,9 +35,18 @@ MAX_MARKER_BYTES = 100_000  # ~1000 claims; oversized => fail-open (no DoS stall
 _LOCK = threading.Lock()  # serialise this process's own read-modify-write
 
 def _marker_path() -> str:
-    # Mirror calibrator_app._fw_audit_path() resolution exactly.
-    base = os.getenv("PROGRAMDATA") or os.path.dirname(__file__)
-    d = os.path.join(base, "Inverter-Dashboard")
+    # Honor explicit Linux/portable storage overrides (matching
+    # server/storagePaths.js) before falling back to Windows PROGRAMDATA.
+    custom = (
+        os.getenv("INVERTER_PORTABLE_DATA_DIR")
+        or os.getenv("INVERTER_STORAGE_DIR")
+    )
+    if custom:
+        d = custom
+    elif os.getenv("PROGRAMDATA"):
+        d = os.path.join(os.getenv("PROGRAMDATA"), "Inverter-Dashboard")
+    else:
+        d = os.path.dirname(__file__)
     try:
         os.makedirs(d, exist_ok=True)
     except OSError:

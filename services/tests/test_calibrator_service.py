@@ -416,5 +416,124 @@ class TestTransportSelectInputValidation(unittest.TestCase):
         self.assertFalse(_validate_baud_and_params(9600, "N", 1, 5))  # too low
         self.assertFalse(_validate_baud_and_params(9600, "N", 1, 9))  # too high
 
+class TestCalibrationWriteForwarding(unittest.TestCase):
+    """Regression tests for Force bypass (max_delta_pct=None), verify_delay_s,
+    missing value rejection, and default port 9270 in calibrator_app."""
+
+    def test_default_port_avoids_forecast_worker_9200(self):
+        import os, pathlib
+        from services import calibrator_app
+        src = pathlib.Path(calibrator_app.__file__).read_text(encoding="utf-8")
+        self.assertIn('os.getenv("CALIBRATOR_PORT", "9270")', src)
+
+    def test_write_forwards_max_delta_pct_none_and_verify_delay(self):
+        import asyncio
+        from fastapi import HTTPException
+        from services import calibrator_app
+
+        class _FakeReq:
+            def __init__(self, body):
+                self._body = body
+            async def json(self):
+                return self._body
+
+        captured = {}
+        def _fake_write_one(client, lock, slave, offset, value, *, max_delta_pct=50.0, verify_delay_s=1.0):
+            captured.update(slave=slave, offset=offset, value=value,
+                            max_delta_pct=max_delta_pct, verify_delay_s=verify_delay_s)
+            return {"ok": True, "status": "success", "verify_ok": True}
+
+        with patch.object(calibrator_app._registry, "get_client", return_value=FakeModbusClient()), \
+             patch.object(calibrator_app, "_fw_flash_in_progress", return_value=False), \
+             patch.object(calibrator_app._calib_io, "write_one_with_lock", side_effect=_fake_write_one):
+            res = asyncio.run(calibrator_app.api_calibration_write(
+                _FakeReq({"slave": 1, "offset": 81, "value": 1200, "max_delta_pct": None, "verify_delay_s": 0.2})
+            ))
+            self.assertTrue(res["ok"])
+            self.assertIsNone(captured["max_delta_pct"])
+            self.assertEqual(captured["verify_delay_s"], 0.2)
+
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(calibrator_app.api_calibration_write(
+                    _FakeReq({"slave": 1, "offset": 81})
+                ))
+            self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_write_bulk_forwards_max_delta_pct_none_and_verify_delay(self):
+        import asyncio
+        from services import calibrator_app
+
+        class _FakeReq:
+            def __init__(self, body):
+                self._body = body
+            async def json(self):
+                return self._body
+
+        captured = {}
+        def _fake_write_bulk(client, lock, slave, pairs, *, max_delta_pct=50.0, verify_delay_s=1.0):
+            captured.update(slave=slave, pairs=pairs,
+                            max_delta_pct=max_delta_pct, verify_delay_s=verify_delay_s)
+            return {"ok": True, "status": "success", "writes": []}
+
+        with patch.object(calibrator_app._registry, "get_client", return_value=FakeModbusClient()), \
+             patch.object(calibrator_app, "_fw_flash_in_progress", return_value=False), \
+             patch.object(calibrator_app._calib_io, "write_bulk_with_lock", side_effect=_fake_write_bulk):
+            res = asyncio.run(calibrator_app.api_calibration_write_bulk(
+                _FakeReq({
+                    "slave": 2,
+                    "writes": [{"offset": 81, "value": 1100}, {"offset": 82, "value": 1105}],
+                    "max_delta_pct": None,
+                    "verify_delay_s": 0.3,
+                })
+            ))
+            self.assertTrue(res["ok"])
+            self.assertIsNone(captured["max_delta_pct"])
+            self.assertEqual(captured["verify_delay_s"], 0.3)
+
+class TestFieldHardeningEndpoints(unittest.TestCase):
+    def test_serial_connect_fails_truthfully_when_port_does_not_open(self):
+        from services.calibrator_app import TransportRegistry
+        reg = TransportRegistry()
+        fake = FakeModbusClient()
+        fake.connect = lambda: False
+        fake.is_socket_open = lambda: False
+        with patch("services.calibrator_app.modbus_rtu.create_serial_client", return_value=fake):
+            with self.assertRaises(RuntimeError) as ctx:
+                reg.set_serial_client("COM9")
+        self.assertIn("cannot open serial port", str(ctx.exception))
+        self.assertIsNone(reg.get_client())
+
+    def test_registry_disconnect_clears_state(self):
+        from services.calibrator_app import TransportRegistry
+        reg = TransportRegistry()
+        fake = FakeModbusClient()
+        with patch("services.calibrator_app.modbus_tcp.create_client", return_value=fake):
+            reg.set_tcp_client("192.168.1.101")
+        reg.disconnect()
+        self.assertIsNone(reg.get_client())
+        self.assertIsNone(reg.get_transport_type())
+        self.assertFalse(fake.connected)
+
+    def test_flash_cabinet_rejects_broadcast_and_empty_nodes(self):
+        import asyncio
+        from fastapi import HTTPException
+        from services import calibrator_app
+
+        class _FakeReq:
+            def __init__(self, body):
+                self._body = body
+            async def json(self):
+                return self._body
+
+        for bad_nodes in ([], [0], [1, 248]):
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(calibrator_app.api_firmware_flash_cabinet(_FakeReq({
+                    "path": "D:\\Inverter-Dashboard\\firmware\\AAV1003BD.s",
+                    "nodes": bad_nodes,
+                    "confirm_irreversible": True,
+                    "expected_sha256": "deadbeef",
+                })))
+            self.assertEqual(ctx.exception.status_code, 400)
+
 if __name__ == "__main__":
     unittest.main()

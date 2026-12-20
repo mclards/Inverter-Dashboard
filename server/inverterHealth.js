@@ -262,12 +262,15 @@ const AMBIENT_DERATE_TEMP_C     = 78;     // Ingeteam DIGOS Ambient Temperature 
 const MAX_TRIP_TEMP_C           = 80;     // Ingeteam DIGOS Max Temperature Tripping (80 °C)
 
 // Power-reduction status bits (Modbus input register 30117 / addr 116)
-const PWR_RED_BIT_LIMITED    = 0x01; // bit 0: active power limited / Pmax clipping
-const PWR_RED_BIT_MODBUS_APC = 0x02; // bit 1: Modbus/APC commanded curtailment
-const PWR_RED_BIT_FREQ       = 0x04; // bit 2: over-frequency reduction
-const PWR_RED_BIT_GRID_FAULT = 0x08; // bit 3: grid-fault reduction
-const PWR_RED_BIT_HIGH_VDC   = 0x10; // bit 4: high-Vdc power reduction
-const PWR_RED_BIT_HIGH_TEMP  = 0x20; // bit 5: high-temperature thermal derating
+const PWR_RED_BIT_LIMITED         = 0x01; // bit 0: active power limited / Pmax clipping
+const PWR_RED_BIT_MODBUS_APC      = 0x02; // bit 1: Modbus/APC commanded curtailment
+const PWR_RED_BIT_FREQ            = 0x04; // bit 2: over-frequency reduction
+const PWR_RED_BIT_GRID_FAULT      = 0x08; // bit 3: grid-fault reduction
+const PWR_RED_BIT_HIGH_VDC        = 0x10; // bit 4: high-Vdc power reduction
+const PWR_RED_BIT_HIGH_TEMP       = 0x20; // bit 5: high-temperature heatsink thermal derating
+const PWR_RED_BIT_PVSV            = 0x40; // bit 6: P-vs-V reduction
+const PWR_RED_BIT_HIGH_TEMP_BOARD = 0x80; // bit 7: high-temp electronic/control board derating
+const PWR_RED_BIT_FANS            = 0x0400; // bit 10: cooling-fan power limitation
 
 // Whole-inverter composite weights across the 4 pure Inverter Hardware pillars (sum = 1.00).
 // DC Field & Insulation and Control/Commboard are 0% weight (diagnostic info only in Passport).
@@ -853,6 +856,8 @@ function computeFleetPeerMetrics(paramRows, opts = {}) {
     // Per Ingeteam DIGOS spec (Nominal = 226,730 W, Max/Clipping = 249,410 W, Ambient Temp Reduction = 78 °C, Trip = 80 °C):
     // When bit 5 fires while output is STILL at/above Nominal Power (>= 96% of 226.73 kW) and heatsink < 78 °C,
     // the node is merely clipping near Pmax (expected on <4-node inverters) — NOT suffering harmful derating!
+    const hasBoardOrFanDerate = (pwrBits & (PWR_RED_BIT_HIGH_TEMP_BOARD | PWR_RED_BIT_FANS)) !== 0;
+    let countedThermalSlot = false;
     if ((pwrBits & PWR_RED_BIT_HIGH_TEMP) !== 0) {
       const tcCheck = r.temp_c != null ? Number(r.temp_c) : NaN;
       const isClippingAboveNominal =
@@ -863,7 +868,11 @@ function computeFleetPeerMetrics(paramRows, opts = {}) {
         a.clippingThermalSlots++;
       } else {
         a.thermalDerateSlots++;
+        countedThermalSlot = true;
       }
+    }
+    if (hasBoardOrFanDerate && !countedThermalSlot) {
+      a.thermalDerateSlots++;
     }
     if ((pwrBits & PWR_RED_BIT_HIGH_VDC) !== 0) a.highVdcDerateSlots++;
     if ((pwrBits & PWR_RED_BIT_GRID_FAULT) !== 0) a.gridFaultDerateSlots++;
@@ -2151,6 +2160,9 @@ module.exports = {
   PWR_RED_BIT_HIGH_TEMP,
   PWR_RED_BIT_HIGH_VDC,
   PWR_RED_BIT_MODBUS_APC,
+  PWR_RED_BIT_PVSV,
+  PWR_RED_BIT_HIGH_TEMP_BOARD,
+  PWR_RED_BIT_FANS,
   SOLAR_WINDOW_START_MIN,
   SOLAR_WINDOW_END_MIN,
   // Pure functions

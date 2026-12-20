@@ -1443,15 +1443,15 @@ async def read_fast_async(client, unit, ip):
 
 async def read_slow_async(client, unit, ip):
     """
-    Read 53 diagnostic input registers (addr 64–116).
+    Read 54 diagnostic input registers (addr 64–117), with 53-register fallback.
     Runs on a slow cadence (default 30 s per SLOW_POLL_INTERVAL_S setting).
 
     Returns a dict keyed to slow-field names, or None on failure.
     Safe defaults (0 or None) for missing regs preserve backward-compat if
     the device doesn't support the full range.
 
-    Wire format: read_input_registers(address=64, count=53, slave=unit)
-      Modbus addresses 30065–30117 (PDF §2 p6–9)
+    Wire format: read_input_registers(address=64, count=54, slave=unit)
+      Modbus addresses 30065–30118 (PDF §2 p6–9 + AAV1003BD.json)
 
     Field decode (per PDF + plan §2 register map):
       addr 64-65  30065-30066  Instantaneous alarms        UInt32 hi-lo
@@ -1469,18 +1469,22 @@ async def read_slow_async(client, unit, ip):
       addr 109    30110        Time-to-connect total        UInt16 seconds
       addr 110-115 30111-30115 (skip: MS mirrors, dynamic on this site)
       addr 116    30117        Power-reduction status bits   UInt16 bitfield
+      addr 117    30118        RedPotencia reduction %       UInt16 0..100 %
 
     Notes:
       - TempINT (addr 72) threshold 80 °C; newly captured, not yet surfaced in UI
       - Estado (addr 73) decoded by Slice γ; Slice β just captures raw bitfield
       - Nominal power (addr 76) cross-checks operator-configured ratedKw
       - Power-reduction bits (addr 116) bit 0 = limited, bit 1 = Modbus reduction (critical for Slice δ)
+      - RedPotencia (addr 117) reports % of active power reduction when active
     """
     if is_write_pending(ip):
         await asyncio.sleep(min(READ_SPACING, 0.01))
         return None
 
-    regs = await safe_read(_threaded_read_input, client, 64, 53, unit, ip)
+    regs = await safe_read(_threaded_read_input, client, 64, 54, unit, ip)
+    if not regs:
+        regs = await safe_read(_threaded_read_input, client, 64, 53, unit, ip)
     if not regs:
         return None
 
@@ -1539,6 +1543,13 @@ async def read_slow_async(client, unit, ip):
     # Power-reduction status bits (addr 116, reg index 52 in this read)
     power_reduction_bits = int(reg(52) or 0)
 
+    # RedPotencia — active power reduction percentage (addr 117 / 30118, reg index 53)
+    power_reduction_pct = None
+    if len(regs) > 53:
+        raw_pct = int(regs[53] or 0)
+        if 0 <= raw_pct <= 100:
+            power_reduction_pct = raw_pct
+
     return {
         "ts":                   int(time.time() * 1000),
         # ─── Alarm windows ───
@@ -1558,6 +1569,7 @@ async def read_slow_async(client, unit, ip):
         "time_to_connect_s":           time_to_connect_s,
         "time_to_connect_total_s":     time_to_connect_total_s,
         "power_reduction_bits":        power_reduction_bits,  # Bit 1 = Modbus reduction active (Slice δ)
+        "power_reduction_pct":         power_reduction_pct,   # Reg 30118 RedPotencia (%)
         "unit":                 unit,  # Pass along for frame merge
     }
 
@@ -4300,6 +4312,7 @@ try:
     from calibration_core import (
         _read_calibration_block_sync,
         _read_live_for_calibration_sync,
+        _read_node_check_sync,
         _CALIB_READ_BASE,
         _CALIB_READ_COUNT,
     )
@@ -4309,6 +4322,7 @@ except ImportError:
         from services.calibration_core import (
             _read_calibration_block_sync,
             _read_live_for_calibration_sync,
+            _read_node_check_sync,
             _CALIB_READ_BASE,
             _CALIB_READ_COUNT,
         )
@@ -4317,6 +4331,7 @@ except ImportError:
         from .calibration_core import (
             _read_calibration_block_sync,
             _read_live_for_calibration_sync,
+            _read_node_check_sync,
             _CALIB_READ_BASE,
             _CALIB_READ_COUNT,
         )
@@ -4379,6 +4394,76 @@ async def api_calibration_state(ip: str, slave: int):
         "calibration":  decoded,
         "live":         live,
         "read_at_ms":   int(time.time() * 1000),
+    }
+
+@app.get("/calibration/node-check/{ip}/{slave}")
+async def api_calibration_node_check(ip: str, slave: int):
+    """Expanded read-only commissioning check for a single inverter/slave.
+
+    Combines calibration block (80..94), expanded FC04 diagnostics (alarms,
+    Fac, CosPhi, Zpos/Zneg, TempCI/TempINT, RedPotencia, RTT), and
+    best-effort FC11 identity. Never writes.
+    """
+    client = clients.get(ip)
+    if not client:
+        return {"ok": False, "error": "no_client", "ip": ip, "slave": int(slave)}
+    lock = thread_locks.get(ip)
+    if lock is None:
+        return {"ok": False, "error": "no_lock", "ip": ip, "slave": int(slave)}
+    if firmware_flash_active(ip):
+        return {"ok": False, "error": "firmware_flash_in_progress", "ip": ip, "slave": int(slave)}
+
+    raw = await read_calibration_block(ip, int(slave))
+    if not raw.get("ok"):
+        return {
+            "ok": False,
+            "ip": ip,
+            "slave": int(slave),
+            "error": raw.get("error") or "calibration block read failed",
+        }
+    decoded = _calib_dec.decode_calibration_block(raw["regs"], base_offset=_CALIB_READ_BASE)
+    loop = asyncio.get_running_loop()
+    live = await loop.run_in_executor(
+        executor,
+        _read_node_check_sync,
+        client, lock, int(slave),
+    )
+
+    identity = None
+    try:
+        try:
+            import vendor_pdu as _vpdu
+        except ImportError:
+            try:
+                from services import vendor_pdu as _vpdu
+            except ImportError:
+                from . import vendor_pdu as _vpdu
+
+        def _read_id(c, lk, s):
+            with lk:
+                return _vpdu.read_slave_id(c, int(s), timeout_s=2.0)
+
+        sid = await loop.run_in_executor(executor, _read_id, client, lock, int(slave))
+        if sid is not None:
+            identity = {
+                "serial": sid.serial,
+                "serial_format": sid.serial_format,
+                "model_code": sid.model_code,
+                "firmware_main": sid.firmware_main,
+                "firmware_aux": sid.firmware_aux,
+            }
+    except Exception as id_exc:
+        identity = {"error": str(id_exc)}
+
+    return {
+        "ok": True,
+        "ip": ip,
+        "slave": int(slave),
+        "rtt_ms": live.get("rtt_ms"),
+        "identity": identity,
+        "calibration": decoded,
+        "live": live,
+        "read_at_ms": int(time.time() * 1000),
     }
 
 @app.post("/calibration/write")
@@ -4704,7 +4789,22 @@ async def api_calibration_full_config(ip: str, slave: int):
                 offset = 0
                 while offset < total:
                     need = min(CHUNK, total - offset)
-                    r = c.read_holding_registers(
+                    try:
+                        from calibration_io import _call_client as _cc
+                    except ImportError:
+                        try:
+                            from services.calibration_io import _call_client as _cc
+                        except ImportError:
+                            def _cc(fn, *a, **kw):
+                                s_id = kw.pop("slave", kw.pop("unit", None))
+                                for k in ("slave", "device_id", "unit"):
+                                    try:
+                                        return fn(*a, **{k: s_id}, **kw) if s_id is not None else fn(*a, **kw)
+                                    except TypeError:
+                                        continue
+                                return fn(*a, **kw)
+                    r = _cc(
+                        c.read_holding_registers,
                         address=base + offset,
                         count=need,
                         slave=s,

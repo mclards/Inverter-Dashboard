@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // server/calibratorMain.js — standalone Field Calibration server entrypoint
 //
-// Usage: node server/calibratorMain.js [--port 3600] [--python-base http://127.0.0.1:9200]
+// Usage: node server/calibratorMain.js [--port 3600] [--python-base http://127.0.0.1:9270]
 //
 // Starts the calibrator server on the specified port, logs the listen URL,
 // and handles graceful shutdown on SIGTERM.
@@ -26,7 +26,7 @@ for (let i = 0; i < args.length; i++) {
 
 // Set defaults from environment or use hardcoded
 opts.port = opts.port || Number(process.env.CALIBRATOR_PORT) || 3600;
-opts.calibratorPythonBase = opts.calibratorPythonBase || process.env.CALIBRATOR_PYTHON_BASE || "http://127.0.0.1:9200";
+opts.calibratorPythonBase = opts.calibratorPythonBase || process.env.CALIBRATOR_PYTHON_BASE || "http://127.0.0.1:9270";
 opts.dbPath = opts.dbPath || process.env.CALIBRATOR_DB_PATH || null;
 
 console.log(`[calibrator] starting with config:`, {

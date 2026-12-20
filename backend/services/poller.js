@@ -890,6 +890,7 @@ function parseRow(row, identity = null) {
     time_to_connect_s:    Number.isFinite(Number(row.time_to_connect_s)) ? Number(row.time_to_connect_s) : null,
     time_to_connect_total_s: Number.isFinite(Number(row.time_to_connect_total_s)) ? Number(row.time_to_connect_total_s) : null,
     power_reduction_bits: Number.isFinite(Number(row.power_reduction_bits)) ? Number(row.power_reduction_bits) : null,
+    power_reduction_pct:  Number.isFinite(Number(row.power_reduction_pct)) ? Number(row.power_reduction_pct) : null,
     // v2.10.x Slice β — AAP0016 analog inputs (additive).
     // Fast-poll widened to capture these; available every 1-2s, not just slow-poll.
     // Default 0 is correct because the inverter reports 0 when no probe is wired.

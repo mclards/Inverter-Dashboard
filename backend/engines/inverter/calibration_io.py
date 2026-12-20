@@ -107,15 +107,20 @@ def _signed16(u: int) -> int:
     return u - 0x10000 if u >= 0x8000 else u
 
 def _call_client(fn, *args, **kwargs):
-    slave = kwargs.pop("slave", None)
-    if slave is not None:
+    """Invoke a pymodbus method across 2.x (`unit=`), 3.x (`slave=`/`device_id=`),
+    and test mocks (`unit=` first so FakeModbusClient stays 100% compatible)."""
+    target = kwargs.pop("unit", kwargs.pop("slave", kwargs.pop("device_id", None)))
+    if target is not None:
         try:
-            return fn(*args, slave=slave, **kwargs)
+            return fn(*args, unit=target, **kwargs)
         except TypeError:
             try:
-                return fn(*args, device_id=slave, **kwargs)
+                return fn(*args, slave=target, **kwargs)
             except TypeError:
-                return fn(*args, **kwargs)
+                try:
+                    return fn(*args, device_id=target, **kwargs)
+                except TypeError:
+                    return fn(*args, **kwargs)
     return fn(*args, **kwargs)
 
 # ─── Modbus operations (sync — caller MUST hold lock) ──────────────────────

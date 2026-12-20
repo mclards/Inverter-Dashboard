@@ -6078,6 +6078,8 @@ const PROXY_TIMEOUT_RULES = [
   // observe-mode poller stays alive while the scan runs.
   ["/api/calibration/fleet-progress", 15000],  // 15 s — fast progress poll
   ["/api/calibration/fleet-summary",  180000], // 3 min — full-fleet scan
+  ["/api/calibration/drift-triage",   20000],  // 20 s — telemetry drift triage
+  ["/api/calibration/cabinet-check",  30000],  // 30 s — sequential N1-N4 commissioning check
   // Same page, read-only: the "Full Config Dump" button does a chunked
   // FC03 read of the full 177-register config block. Fast locally but
   // can stretch past 5 s on a CPU-loaded gateway over a Tailscale link.
@@ -18225,6 +18227,32 @@ async function _calibConsign(ip, slave, percent) {
   return _callPythonGridControl("/calibration/consign", "POST",
     { ip, slave, percent });
 }
+function _queryRecentMiddayParamRows() {
+  try {
+    return db.prepare(`
+      SELECT inverter_ip, slave, date_local, slot_index, ts_ms,
+             vdc_v, idc_a, pdc_w,
+             vac1_v, vac2_v, vac3_v,
+             iac1_a, iac2_a, iac3_a,
+             temp_c, tempint_c_avg, pac_w, cosphi, qac_var_avg,
+             power_reduction_bits_last, power_reduction_pct_last
+      FROM (
+        SELECT *,
+               ROW_NUMBER() OVER (
+                 PARTITION BY inverter_ip, slave
+                 ORDER BY (CASE WHEN pac_w >= 20000 THEN 1 ELSE 0 END) DESC, ts_ms DESC
+               ) AS rn
+        FROM inverter_5min_param
+        WHERE ts_ms >= COALESCE((SELECT MAX(ts_ms) FROM inverter_5min_param), 0) - (30 * 86400000)
+          AND in_solar_window = 1
+          AND (pac_w >= 20000 OR vac1_v > 100)
+      )
+      WHERE rn = 1
+    `).all();
+  } catch (_) {
+    return [];
+  }
+}
 registerCalibrationRoutes(app, {
   isRemoteMode,
   proxyToRemote,
@@ -18250,6 +18278,8 @@ registerCalibrationRoutes(app, {
   insertAuditLogRow,
   broadcastUpdate,
   setActivePowerPct: _calibConsign,
+  getLiveTelemetryData: () => (isRemoteMode() ? remoteBridgeState.liveData || {} : poller.getLiveData()),
+  queryRecentMiddayParamRows: _queryRecentMiddayParamRows,
 });
 
 // ─── v2.11.x Phase 1 — Grid-Code Visibility endpoint ────────────────────────
@@ -18450,7 +18480,7 @@ function _paramRowSelect(ip, slave, dateLocal) {
            nominal_power_w_last,
            time_to_connect_s_min, time_to_connect_s_max, time_to_connect_s_avg,
            time_to_connect_total_s_min, time_to_connect_total_s_max, time_to_connect_total_s_avg,
-           alarms_inst_32_max, alarms_maint_32_max, power_reduction_bits_last,
+           alarms_inst_32_max, alarms_maint_32_max, power_reduction_bits_last, power_reduction_pct_last,
            analog_in_1_avg, analog_in_2_avg, analog_in_3_avg, analog_in_4_avg,
            pt100_1_last, pt100_2_last, inverter_state_raw_last,
            sample_count, is_complete, in_solar_window

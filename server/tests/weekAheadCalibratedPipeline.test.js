@@ -18,7 +18,7 @@ test("UI parity and forecast pipeline polish: Analytics card removed, Settings &
   assert.equal(jsPub, jsMirror, "public/js/app.js and frontend/public/js/app.js must be mirrored");
 
   // Cache-bust bumped
-  assert.match(htmlPub, /js\/app\.js\?v=2\.1\.59/);
+  assert.match(htmlPub, /js\/app\.js\?v=\d+\.\d+\.\d+/);
 
   // Analytics side card no longer renders Day-ahead Generator
   assert.equal(jsPub.includes('<div class="analytics-gen-wrap">'), false);

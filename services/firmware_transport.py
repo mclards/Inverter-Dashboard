@@ -36,13 +36,15 @@ from services.firmware_loader import (FirmwareError, FirmwareImage,
 
 # Re-exported for callers/tests.
 __all__ = [
-    "FlashGateError", "ModbusVendorTcpTransport", "ModbusVendorRtuTransport",
+    "FlashGateError", "ModbusVendorTcpTransport",
+    "ModbusVendorRtuOverTcpTransport", "ModbusVendorRtuTransport",
     "verify_firmware_file", "verify_inverter_compatible",
     "flash_inverter_node",
 ]
 
 _MBAP_PROTO = 0x0000
 _MODBUS_TCP_PORT = 502
+_COMMBOARD_RTU_TCP_PORT = 7128
 # Ingeteam firmware identifiers use an uppercase three-letter product prefix
 # (for example AAV1003...). Accepting lowercase also admitted Windows temp
 # names such as ``tmp1234.S`` through this irreversible-operation gate.
@@ -163,6 +165,129 @@ class ModbusVendorTcpTransport:
         # Re-prepend the unit so flash_node's [0]=node/[1]=func/[2]=status
         # indexing matches the RTU view (vendor_pdu.py contract).
         return bytes([r_unit]) + body
+
+# ─── Live transport — Raw RTU-over-TCP (CommBoard port 7128) ───────────────
+
+class ModbusVendorRtuOverTcpTransport:
+    """Raw Modbus-RTU-over-TCP transport for Ingeteam CommBoard Ethernet-Serial
+    Gateway mode (default TCP port 7128, no MBAP header).
+
+    Verified against docs/commboard-manual.pdf (p. 27, 37) and
+    docs/capture-ism.pcapng: ISM sends raw `[node] + pdu + CRC16(le)` over
+    TCP:7128 for firmware updates (1032-byte 0x91 frames exceed Modbus-TCP
+    port 502's 253-byte PDU limit).
+    """
+
+    def __init__(self, host: str, *, port: int = _COMMBOARD_RTU_TCP_PORT,
+                 connect_timeout_s: float = 5.0):
+        if not isinstance(host, str) or not host.strip():
+            raise FlashGateError("RTU-over-TCP transport requires a TCP host string")
+        self._host = host.strip()
+        self._port = int(port)
+        self._connect_timeout = float(connect_timeout_s)
+        self._sock = None
+        self._socket_factory = None  # test seam; None => real socket
+
+    def connect(self) -> None:
+        if self._sock is not None:
+            return
+        if self._socket_factory is not None:
+            self._sock = self._socket_factory(self._host, self._port,
+                                              self._connect_timeout)
+            return
+        import socket as _socket
+        try:
+            self._sock = _socket.create_connection(
+                (self._host, self._port), timeout=self._connect_timeout)
+        except OSError as e:
+            raise TransportError(f"connect {self._host}:{self._port}: {e}") from e
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+
+    def __enter__(self):
+        self.connect()
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+    def _recv_exact(self, n: int, timeout_s: float) -> bytes:
+        buf = b""
+        deadline = time.monotonic() + float(timeout_s)
+        while len(buf) < n:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TransportError(
+                    f"recv timeout: got {len(buf)}/{n} bytes")
+            self._sock.settimeout(remaining)
+            try:
+                chunk = self._sock.recv(n - len(buf))
+            except OSError as e:
+                raise TransportError(f"recv: {e}") from e
+            if not chunk:
+                raise TransportError("peer closed during RTU-over-TCP exchange")
+            buf += chunk
+        return buf
+
+    def query(self, frame: bytes, timeout_s: float) -> bytes:
+        """Send `[node, func, ...payload..., xor]` as raw RTU+CRC16 over TCP,
+        verify the 5-byte reply CRC16, and return `[node, func, status]`."""
+        if self._sock is None:
+            self.connect()
+        if len(frame) < 2:
+            raise TransportError("frame too short to transmit")
+        node = frame[0] & 0xFF
+        adu = bytes([node]) + bytes(frame[1:])
+        adu += struct.pack("<H", _modbus_crc16(adu))
+        try:
+            self._sock.settimeout(timeout_s)
+            self._sock.sendall(adu)
+        except OSError as e:
+            raise TransportError(f"send: {e}") from e
+        resp = self._recv_exact(5, timeout_s)
+        if _modbus_crc16(resp[:-2]) != struct.unpack("<H", resp[-2:])[0]:
+            raise TransportError("RTU-over-TCP CRC mismatch")
+        return resp[:-2]
+
+    def report_slave_id(self, node: int, timeout_s: float = 3.0):
+        """Issue FC11 (0x11) as raw RTU+CRC16 over TCP:7128 and parse the
+        INGECON slave-ID payload."""
+        from services import vendor_pdu as _vpdu
+        if self._sock is None:
+            self.connect()
+        adu = bytes([node & 0xFF, 0x11])
+        adu += struct.pack("<H", _modbus_crc16(adu))
+        try:
+            self._sock.settimeout(timeout_s)
+            self._sock.sendall(adu)
+        except OSError as e:
+            raise TransportError(f"send (FC11): {e}") from e
+        hdr = self._recv_exact(3, timeout_s)
+        if hdr[1] & 0x80:
+            # Drain 1-byte exception CRC tail cleanly (best-effort)
+            try:
+                self._recv_exact(2, 0.5)
+            except TransportError:
+                pass
+            raise TransportError(
+                f"FC11 exception over TCP:7128: code=0x{hdr[2]:02X}")
+        if hdr[1] != 0x11:
+            raise TransportError(
+                f"unexpected FC in FC11 reply: 0x{hdr[1]:02X}")
+        byte_count = hdr[2]
+        rest = self._recv_exact(byte_count + 2, timeout_s)
+        full = hdr + rest
+        end = 3 + byte_count
+        if _modbus_crc16(full[:end]) != struct.unpack("<H", full[end:end + 2])[0]:
+            raise TransportError("FC11 RTU-over-TCP CRC mismatch")
+        return _vpdu.parse_fc11_slave_id(full[3:end])
 
 # ─── Live transport — RS485 / Modbus-RTU (the most-direct path) ────────────
 

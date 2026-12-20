@@ -15,7 +15,7 @@ Isolation: Transport-agnostic calibration logic is in:
   - calibration_io.py (write functions, unlock, verify pipeline)
 
 Environment variables:
-  - CALIBRATOR_PORT: service port (default 9200)
+  - CALIBRATOR_PORT: service port (default 9270)
   - CALIBRATOR_HOST: bind address (default 127.0.0.1)
 
 Transport registry:
@@ -65,7 +65,7 @@ from services import firmware_buslock as _fw_lock
 
 # ─── Configuration ────────────────────────────────────────────────────────
 
-CALIBRATOR_PORT = int(os.getenv("CALIBRATOR_PY_PORT") or os.getenv("CALIBRATOR_PORT", "9200"))
+CALIBRATOR_PORT = int(os.getenv("CALIBRATOR_PY_PORT") or os.getenv("CALIBRATOR_PORT", "9270"))
 CALIBRATOR_HOST = os.getenv("CALIBRATOR_HOST", "127.0.0.1")
 
 # ─── FastAPI app ────────────────────────────────────────────────────────
@@ -174,8 +174,23 @@ class TransportRegistry:
                 port=port, baudrate=baudrate, parity=parity,
                 stopbits=stopbits, bytesize=bytesize, timeout=3.0
             )
-            # pymodbus serial client needs explicit connect
-            client.connect()
+            # pymodbus serial client needs explicit connect; verify it opened
+            # so Connect is truthful if the adapter is unplugged or held by ISM.
+            try:
+                opened = bool(client.connect())
+            except Exception:
+                opened = False
+            if not opened and hasattr(client, "is_socket_open"):
+                opened = bool(client.is_socket_open())
+            if not opened:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+                raise RuntimeError(
+                    f"cannot open serial port {port} — check the RS485-USB "
+                    f"cable/driver and make sure ISM or another app is not holding it"
+                )
             self._client = client
             self._transport_type = "serial"
             self._tcp_ip = None
@@ -189,6 +204,10 @@ class TransportRegistry:
         except Exception as exc:
             print(f"[CalibratorService] Serial client creation failed: {exc}")
             raise
+
+    def disconnect(self) -> None:
+        """Close the active transport cleanly and reset registry state."""
+        self._close_current()
 
     def _close_current(self) -> None:
         """Close the active client cleanly."""
@@ -369,15 +388,126 @@ async def transport_select(req: Request):
         "message": f"Active transport: {transport}",
     }
 
+@app.post("/transport/disconnect")
+async def transport_disconnect():
+    """Close the active transport (Ethernet TCP or RS485-USB COM)."""
+    if _fw_flash_in_progress():
+        raise HTTPException(409, "cannot disconnect while a firmware flash is running")
+    _registry.disconnect()
+    return {"ok": True, "connected": False, "message": "Transport disconnected"}
+
 @app.get("/serial/ports")
 async def serial_ports():
     """List available serial ports (for UI port selector)."""
     try:
         import serial.tools.list_ports
-        ports = [p.device for p in serial.tools.list_ports.comports()]
-        return {"ok": True, "ports": ports}
+        raw_ports = list(serial.tools.list_ports.comports())
+        ports = [p.device for p in raw_ports]
+        port_details = [
+            {
+                "device": p.device,
+                "description": getattr(p, "description", "") or "",
+                "hwid": getattr(p, "hwid", "") or "",
+            }
+            for p in raw_ports
+        ]
+        return {"ok": True, "ports": ports, "port_details": port_details}
     except Exception as exc:
-        return {"ok": False, "error": str(exc), "ports": []}
+        return {"ok": False, "error": str(exc), "ports": [], "port_details": []}
+
+@app.get("/calibration/node-check/{slave}")
+async def api_calibration_node_check(slave: int):
+    """Expanded read-only commissioning check for a single slave node.
+
+    Combines calibration block (80..94), expanded FC04 diagnostics (alarms,
+    Fac, CosPhi, Zpos/Zneg, TempCI/TempINT, RedPotencia, RTT), and
+    best-effort FC11 identity. Never writes.
+    """
+    client = _registry.get_client()
+    if not client:
+        return {"ok": False, "error": "no_client", "slave": int(slave)}
+
+    if _fw_flash_in_progress():
+        return {"ok": False, "error": "firmware_flash_in_progress"}
+    lock = _registry.get_lock()
+    loop = asyncio.get_running_loop()
+    ttype = _registry.get_transport_type()
+
+    try:
+        raw = await loop.run_in_executor(
+            None,
+            _calib_core._read_calibration_block_sync,
+            client, lock, int(slave),
+        )
+        if not raw.get("ok"):
+            return {
+                "ok": False,
+                "slave": int(slave),
+                "error": raw.get("error") or "calibration block read failed",
+            }
+        decoded = _calib_dec.decode_calibration_block(
+            raw["regs"], base_offset=_calib_core._CALIB_READ_BASE,
+        )
+        live = await loop.run_in_executor(
+            None,
+            _calib_core._read_node_check_sync,
+            client, lock, int(slave),
+        )
+        identity = None
+        try:
+            if ttype == "tcp":
+                def _read_id_tcp(c, lk, s):
+                    with lk:
+                        return _vendor_pdu.read_slave_id(c, int(s), timeout_s=2.0)
+                sid = await loop.run_in_executor(None, _read_id_tcp, client, lock, int(slave))
+            elif ttype == "serial":
+                cfg = _registry.get_serial_config()
+                if cfg:
+                    def _read_id_ser(lk):
+                        with lk:
+                            _registry.release_serial_port()
+                            rtu = _fw_tx.ModbusVendorRtuTransport(
+                                cfg["port"], baudrate=cfg["baudrate"],
+                                parity=cfg["parity"], stopbits=cfg["stopbits"],
+                                bytesize=cfg["bytesize"], read_timeout_s=2.0)
+                            try:
+                                rtu.connect()
+                                return rtu.report_slave_id(int(slave), timeout_s=2.0)
+                            finally:
+                                rtu.close()
+                                try:
+                                    _registry.set_serial_client(
+                                        cfg["port"], cfg["baudrate"], cfg["parity"],
+                                        cfg["stopbits"], cfg["bytesize"])
+                                except Exception:
+                                    pass
+                    sid = await loop.run_in_executor(None, _read_id_ser, lock)
+                else:
+                    sid = None
+            else:
+                sid = None
+            if sid is not None:
+                identity = {
+                    "serial": sid.serial,
+                    "serial_format": sid.serial_format,
+                    "model_code": sid.model_code,
+                    "firmware_main": sid.firmware_main,
+                    "firmware_aux": sid.firmware_aux,
+                }
+        except Exception as id_exc:
+            identity = {"error": str(id_exc)}
+
+        return {
+            "ok": True,
+            "slave": int(slave),
+            "rtt_ms": live.get("rtt_ms"),
+            "identity": identity,
+            "calibration": decoded,
+            "live": live,
+            "read_at_ms": int(time.time() * 1000),
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "slave": int(slave)}
 
 @app.get("/calibration/state/{slave}")
 async def api_calibration_state(slave: int):
@@ -465,12 +595,25 @@ async def api_calibration_write(req: Request):
 
     slave = int(body.get("slave") or 0)
     offset = int(body.get("offset") or 0)
-    value = int(body.get("value") or 0)
+    if "value" not in body or body["value"] is None:
+        raise HTTPException(400, "value required")
+    try:
+        value = int(body["value"])
+    except (ValueError, TypeError):
+        raise HTTPException(400, "value must be an integer")
 
     if slave <= 0:
         raise HTTPException(400, "slave required")
     if offset <= 0:
         raise HTTPException(400, "offset required")
+
+    if "max_delta_pct" in body and body["max_delta_pct"] is None:
+        max_delta_pct = None
+    elif body.get("max_delta_pct") is not None:
+        max_delta_pct = float(body["max_delta_pct"])
+    else:
+        max_delta_pct = 50.0
+    verify_delay_s = float(body.get("verify_delay_s", 1.0))
 
     client = _registry.get_client()
     if not client:
@@ -484,8 +627,11 @@ async def api_calibration_write(req: Request):
     try:
         result = await loop.run_in_executor(
             None,
-            _calib_io.write_one_with_lock,
-            client, lock, int(slave), int(offset), int(value),
+            lambda: _calib_io.write_one_with_lock(
+                client, lock, int(slave), int(offset), int(value),
+                max_delta_pct=max_delta_pct,
+                verify_delay_s=verify_delay_s,
+            ),
         )
         result["slave"] = int(slave)
         result["read_at_ms"] = int(time.time() * 1000)
@@ -526,6 +672,14 @@ async def api_calibration_write_bulk(req: Request):
         except (KeyError, ValueError, TypeError) as exc:
             raise HTTPException(400, f"invalid writes entry: {exc}")
 
+    if "max_delta_pct" in body and body["max_delta_pct"] is None:
+        max_delta_pct = None
+    elif body.get("max_delta_pct") is not None:
+        max_delta_pct = float(body["max_delta_pct"])
+    else:
+        max_delta_pct = 50.0
+    verify_delay_s = float(body.get("verify_delay_s", 1.0))
+
     client = _registry.get_client()
     if not client:
         raise HTTPException(503, "no_client")
@@ -538,8 +692,11 @@ async def api_calibration_write_bulk(req: Request):
     try:
         result = await loop.run_in_executor(
             None,
-            _calib_io.write_bulk_with_lock,
-            client, lock, int(slave), pairs,
+            lambda: _calib_io.write_bulk_with_lock(
+                client, lock, int(slave), pairs,
+                max_delta_pct=max_delta_pct,
+                verify_delay_s=verify_delay_s,
+            ),
         )
         result["slave"] = int(slave)
         result["read_at_ms"] = int(time.time() * 1000)
@@ -719,7 +876,8 @@ async def api_calibration_full_config(slave: int):
                 offset = 0
                 while offset < total:
                     need = min(CHUNK, total - offset)
-                    r = c.read_holding_registers(
+                    r = _calib_io._call_client(
+                        c.read_holding_registers,
                         address=base + offset,
                         count=need,
                         unit=s,
@@ -805,7 +963,8 @@ async def api_calibration_scan(ip: str, slave: int):
             offset = 0
             while offset < total:
                 need = min(CHUNK, total - offset)
-                r = client.read_holding_registers(
+                r = _calib_io._call_client(
+                    client.read_holding_registers,
                     address=base + offset, count=need, unit=int(s))
                 if r is None or r.isError():
                     return {"ok": False, "error": f"modbus_error@{offset}"}
@@ -1118,6 +1277,9 @@ async def api_firmware_dryrun(req: Request):
     arg_dsp = int(body.get("arg_dsp") or 1)
     frame_len = int(body.get("frame_len") or 512)
     legacy50 = bool(body.get("legacy50") or False)
+    tcp_protocol = str(body.get("tcp_protocol") or "auto").strip().lower()
+    if tcp_protocol not in ("auto", "rtu7128", "mbap502"):
+        raise HTTPException(400, "tcp_protocol must be 'auto', 'rtu7128', or 'mbap502'")
     if node <= 0:
         raise HTTPException(400, "node required")
 
@@ -1247,7 +1409,7 @@ def _fw_live_worker(job_id: str, path: str, node: int, slave: int,
             if job["abort"]:
                 break
             try:
-                if link_serial:
+                if link_serial or isinstance(transport_obj, _fw_tx.ModbusVendorRtuOverTcpTransport):
                     sid = transport_obj.report_slave_id(int(slave),
                                                         timeout_s=3.0)
                 else:
@@ -1360,6 +1522,9 @@ async def api_firmware_flash(req: Request):
     frame_len = int(body.get("frame_len") or 512)
     legacy50 = bool(body.get("legacy50") or False)
     allow_downgrade = bool(body.get("allow_downgrade") or False)
+    tcp_protocol = str(body.get("tcp_protocol") or "auto").strip().lower()
+    if tcp_protocol not in ("auto", "rtu7128", "mbap502"):
+        raise HTTPException(400, "tcp_protocol must be 'auto', 'rtu7128', or 'mbap502'")
     expected_sha256 = str(body.get("expected_sha256") or "").strip().lower()
 
     if body.get("confirm_irreversible") is not True:
@@ -1382,6 +1547,7 @@ async def api_firmware_flash(req: Request):
     link_host = None
     link_serial = None
     transport_obj = None
+    chosen_proto = None
 
     if ttype == "tcp":
         link_host = _registry.get_tcp_ip()
@@ -1391,18 +1557,53 @@ async def api_firmware_flash(req: Request):
         if not client:
             raise HTTPException(503, "no_client")
 
-        def _read_id_tcp(c, lk, s):
-            with lk:
-                return _vendor_pdu.read_slave_id(c, int(s), timeout_s=3.0)
+        chosen_proto = None
+        if tcp_protocol in ("auto", "rtu7128"):
+            rtu_tcp = _fw_tx.ModbusVendorRtuOverTcpTransport(
+                link_host, port=7128,
+                connect_timeout_s=(1.5 if tcp_protocol == "auto" else 5.0),
+            )
 
-        try:
-            slave_id = await loop.run_in_executor(
-                None, _read_id_tcp, client, bus_lock, int(slave))
-        except Exception as exc:
-            raise HTTPException(502, "could not read inverter identity "
-                                f"(FC11) before flashing: {exc}")
-        # TCP transport is built lazily (worker connects on first frame).
-        transport_obj = _fw_tx.ModbusVendorTcpTransport(link_host)
+            def _arm_rtu7128(s):
+                rtu_tcp.connect()
+                return rtu_tcp.report_slave_id(
+                    int(s), timeout_s=(2.0 if tcp_protocol == "auto" else 3.0))
+
+            try:
+                slave_id = await loop.run_in_executor(None, _arm_rtu7128, int(slave))
+                transport_obj = rtu_tcp
+                chosen_proto = "rtu7128"
+            except Exception as exc:
+                try:
+                    rtu_tcp.close()
+                except Exception:
+                    pass
+                if tcp_protocol == "rtu7128":
+                    raise HTTPException(
+                        502,
+                        "could not read inverter identity (FC11) over CommBoard "
+                        f"port 7128 (raw RTU): {exc}",
+                    )
+                print(
+                    f"[CalibratorService-fw] port 7128 unavailable on {link_host} "
+                    f"({exc}); falling back to Modbus-TCP MBAP port 502",
+                    flush=True,
+                )
+
+        if transport_obj is None:
+            def _read_id_tcp(c, lk, s):
+                with lk:
+                    return _vendor_pdu.read_slave_id(c, int(s), timeout_s=3.0)
+
+            try:
+                slave_id = await loop.run_in_executor(
+                    None, _read_id_tcp, client, bus_lock, int(slave))
+            except Exception as exc:
+                raise HTTPException(502, "could not read inverter identity "
+                                    f"(FC11) before flashing: {exc}")
+            # TCP MBAP port 502 transport (built lazily on first frame).
+            transport_obj = _fw_tx.ModbusVendorTcpTransport(link_host)
+            chosen_proto = "mbap502"
 
     elif ttype == "serial":
         cfg = _registry.get_serial_config()
@@ -1468,7 +1669,10 @@ async def api_firmware_flash(req: Request):
         raise HTTPException(400, "connect a transport first (Ethernet or "
                             "RS485-USB) before arming a firmware flash")
 
-    link_label = link_host or f"serial:{link_serial}"
+    link_label = (
+        f"{link_host}:{7128 if chosen_proto == 'rtu7128' else 502}"
+        if link_host else f"serial:{link_serial}"
+    )
     _fw_prune_jobs()  # bound retained job memory before adding another
     job_id = "fw-" + os.urandom(6).hex()
     with _fw_jobs_lock:
@@ -1476,6 +1680,7 @@ async def api_firmware_flash(req: Request):
             "id": job_id, "done": False, "ok": None, "error": None,
             "abort": False, "progress": [], "events": [], "result": None,
             "verify": None,
+            "protocol": chosen_proto or "rtu_serial",
             "node": node, "slave": slave, "host": link_label,
             "file": os.path.basename(path), "started_ms": int(time.time() * 1000),
         }
@@ -1501,7 +1706,315 @@ async def api_firmware_flash(req: Request):
     )
     t.start()
     return {"ok": True, "job_id": job_id, "node": node, "slave": slave,
-            "host": link_label, "file": os.path.basename(path)}
+            "host": link_label, "protocol": chosen_proto or "rtu_serial",
+            "file": os.path.basename(path)}
+
+def _fw_cabinet_worker(job_id: str, path: str, nodes: list[int],
+                       arg_dsp: int, frame_len: int, legacy50: bool,
+                       tcp_protocol: str, expected_sha256: str,
+                       allow_downgrade: bool, link_host, link_serial,
+                       serial_cfg, bus_lock, allowed_dir):
+    """Sequential per-node DSP flash across one entire inverter cabinet.
+
+    Never flashes in parallel and never broadcasts. Stops on the first error
+    or cooperative abort so remaining nodes stay untouched.
+    """
+    job = _fw_jobs[job_id]
+    audit = _fw_make_audit(job["events"])
+    total_nodes = len(nodes)
+
+    def _prog(msg: str, pct: int = 0):
+        job["progress"].append({"msg": msg, "pct": int(max(0, min(100, pct)))})
+
+    def _fw_lock_heartbeat():
+        while not job["done"]:
+            try:
+                if link_host:
+                    _fw_lock.heartbeat(link_host, nodes[0], nodes[0], job_id)
+            except Exception:
+                pass
+            for _ in range(40):
+                if job["done"]:
+                    return
+                time.sleep(1)
+
+    if link_host:
+        threading.Thread(target=_fw_lock_heartbeat,
+                          name=f"fw-lock-{job_id}", daemon=True).start()
+        _prog("Settling the Modbus bus before cabinet load-start…", 0)
+        for _ in range(7):
+            if job["abort"]:
+                break
+            time.sleep(0.5)
+
+    all_ok = True
+    aborted = False
+    try:
+        for idx, node in enumerate(nodes):
+            if job["abort"]:
+                aborted = True
+                all_ok = False
+                for rem in nodes[idx:]:
+                    job["node_results"][str(rem)] = {"status": "aborted", "ok": False}
+                job["error"] = "cabinet flash aborted by operator"
+                break
+
+            base_pct = int((idx / float(total_nodes)) * 100)
+            span_pct = max(1.0, 100.0 / float(total_nodes))
+            tag = f"[N{node} · {idx + 1}/{total_nodes}]"
+            job["node_results"][str(node)] = {"status": "running", "ok": None}
+            _prog(f"{tag} Reading identity (FC11)…", base_pct)
+
+            transport_obj = None
+            chosen_proto = None
+            slave_id = None
+            try:
+                if link_host:
+                    if tcp_protocol in ("auto", "rtu7128"):
+                        rtu_tcp = _fw_tx.ModbusVendorRtuOverTcpTransport(
+                            link_host, port=7128,
+                            connect_timeout_s=(1.5 if tcp_protocol == "auto" else 5.0),
+                        )
+                        try:
+                            rtu_tcp.connect()
+                            slave_id = rtu_tcp.report_slave_id(
+                                int(node), timeout_s=(2.0 if tcp_protocol == "auto" else 3.0))
+                            transport_obj = rtu_tcp
+                            chosen_proto = "rtu7128"
+                        except Exception as exc:
+                            try:
+                                rtu_tcp.close()
+                            except Exception:
+                                pass
+                            if tcp_protocol == "rtu7128":
+                                raise RuntimeError(f"TCP:7128 FC11 failed: {exc}")
+                    if transport_obj is None:
+                        client = _registry.get_client()
+                        if not client:
+                            raise RuntimeError("no active TCP client")
+                        with bus_lock:
+                            slave_id = _vendor_pdu.read_slave_id(
+                                client, int(node), timeout_s=3.0)
+                        transport_obj = _fw_tx.ModbusVendorTcpTransport(link_host)
+                        chosen_proto = "mbap502"
+                else:
+                    if not serial_cfg:
+                        raise RuntimeError("no serial config")
+                    with bus_lock:
+                        _registry.release_serial_port()
+                    rtu = _fw_tx.ModbusVendorRtuTransport(
+                        serial_cfg["port"], baudrate=serial_cfg["baudrate"],
+                        parity=serial_cfg["parity"], stopbits=serial_cfg["stopbits"],
+                        bytesize=serial_cfg["bytesize"], read_timeout_s=3.0)
+                    rtu.connect()
+                    slave_id = rtu.report_slave_id(int(node), timeout_s=3.0)
+                    transport_obj = rtu
+                    chosen_proto = "rtu_serial"
+
+                job["protocol"] = chosen_proto
+
+                class _AbortableNodeTx:
+                    def __init__(self, inner):
+                        self._t = inner
+                    def connect(self):
+                        self._t.connect()
+                    def close(self):
+                        self._t.close()
+                    def query(self, frame, timeout_s):
+                        if job["abort"]:
+                            raise _fw_loader.FirmwareError(
+                                "flash aborted by operator before frame send")
+                        return self._t.query(frame, timeout_s)
+
+                abortable = _AbortableNodeTx(transport_obj)
+                with _fw_dryruns_lock:
+                    dry = _fw_dryruns.get(
+                        (expected_sha256, int(node), arg_dsp, frame_len, bool(legacy50)))
+                def _node_prog(msg: str, pct: int = 0, _b=base_pct, _s=span_pct, _t=tag):
+                    _prog(f"{_t} {msg}", int(_b + (_s * max(0, min(100, pct)) / 100.0)))
+
+                res = _fw_tx.flash_inverter_node(
+                    firmware_path=path, node=int(node), arg_dsp=arg_dsp,
+                    frame_len=frame_len, legacy50=legacy50, mode="live",
+                    host=link_host, serial_port=link_serial,
+                    confirm_irreversible=True, dry_run_result=dry,
+                    bus_lock=bus_lock, audit=audit, slave_id=slave_id,
+                    allowed_dir=allowed_dir, expected_sha256=expected_sha256,
+                    allow_downgrade=allow_downgrade,
+                    transport=abortable, on_progress=_node_prog,
+                )
+
+                old_model = (getattr(slave_id, "model_code", "") or "")
+                new_model = None
+                if res.ok:
+                    for _attempt in range(3):
+                        if job["abort"]:
+                            break
+                        try:
+                            if link_serial or isinstance(transport_obj, _fw_tx.ModbusVendorRtuOverTcpTransport):
+                                sid2 = transport_obj.report_slave_id(int(node), timeout_s=3.0)
+                            else:
+                                client = _registry.get_client()
+                                if not client:
+                                    break
+                                with bus_lock:
+                                    sid2 = _vendor_pdu.read_slave_id(client, int(node), timeout_s=3.0)
+                            new_model = (getattr(sid2, "model_code", "") or "")
+                            break
+                        except Exception:
+                            time.sleep(3.0)
+
+                job["node_results"][str(node)] = {
+                    "status": "ok" if res.ok else "failed",
+                    "ok": bool(res.ok),
+                    "protocol": chosen_proto,
+                    "old_model_code": old_model,
+                    "new_model_code": new_model,
+                    "diag": res.diag(),
+                }
+                if not res.ok:
+                    all_ok = False
+                    job["error"] = f"node {node} failed: {res.message}"
+                    for rem in nodes[idx + 1:]:
+                        job["node_results"][str(rem)] = {"status": "skipped_after_error", "ok": False}
+                    break
+            except Exception as exc:
+                all_ok = False
+                job["node_results"][str(node)] = {
+                    "status": "aborted" if job["abort"] else "failed",
+                    "ok": False,
+                    "error": str(exc),
+                }
+                job["error"] = f"node {node}: {exc}"
+                for rem in nodes[idx + 1:]:
+                    job["node_results"][str(rem)] = {
+                        "status": "aborted" if job["abort"] else "skipped_after_error",
+                        "ok": False,
+                    }
+                break
+            finally:
+                if transport_obj is not None:
+                    try:
+                        transport_obj.close()
+                    except Exception:
+                        pass
+
+        job["ok"] = bool(all_ok and not aborted)
+        if job["ok"]:
+            _prog(f"Cabinet flash completed for {total_nodes} node(s).", 100)
+    finally:
+        job["done"] = True
+        try:
+            _fw_lock.release(job_id)
+        except Exception:
+            pass
+
+@app.post("/firmware/flash-cabinet")
+async def api_firmware_flash_cabinet(req: Request):
+    """Sequentially flash multiple nodes on the connected inverter cabinet.
+
+    Strictly single-node-at-a-time under one bus lock. Stops on first error.
+    """
+    try:
+        body = await req.json()
+    except Exception:
+        raise HTTPException(400, "invalid JSON")
+
+    path, allowed_dir = _fw_resolve(body)
+    nodes_raw = body.get("nodes")
+    if not isinstance(nodes_raw, list) or not nodes_raw:
+        raise HTTPException(400, "nodes (non-empty list of 1..247) required")
+    target_nodes = []
+    for n in nodes_raw:
+        try:
+            ni = int(n)
+        except (ValueError, TypeError):
+            raise HTTPException(400, f"invalid node id: {n!r}")
+        if not (1 <= ni <= 247):
+            raise HTTPException(400, f"node {ni} out of range 1..247 (broadcast forbidden)")
+        if ni not in target_nodes:
+            target_nodes.append(ni)
+    target_nodes.sort()
+
+    arg_dsp = int(body.get("arg_dsp") or 1)
+    frame_len = int(body.get("frame_len") or 512)
+    legacy50 = bool(body.get("legacy50") or False)
+    allow_downgrade = bool(body.get("allow_downgrade") or False)
+    tcp_protocol = str(body.get("tcp_protocol") or "auto").strip().lower()
+    if tcp_protocol not in ("auto", "rtu7128", "mbap502"):
+        raise HTTPException(400, "tcp_protocol must be 'auto', 'rtu7128', or 'mbap502'")
+    expected_sha256 = str(body.get("expected_sha256") or "").strip().lower()
+
+    if body.get("confirm_irreversible") is not True:
+        raise HTTPException(400, "confirm_irreversible must be boolean true")
+    if not expected_sha256:
+        raise HTTPException(400, "expected_sha256 required")
+    if _fw_flash_in_progress():
+        raise HTTPException(409, "another firmware flash is already running")
+
+    ttype = _registry.get_transport_type()
+    link_host = None
+    link_serial = None
+    serial_cfg = None
+    if ttype == "tcp":
+        link_host = _registry.get_tcp_ip()
+        if not link_host:
+            raise HTTPException(400, "no active TCP inverter selected")
+    elif ttype == "serial":
+        serial_cfg = _registry.get_serial_config()
+        if not serial_cfg:
+            raise HTTPException(400, "no active serial transport")
+        link_serial = serial_cfg["port"]
+    else:
+        raise HTTPException(400, "connect a transport first (Ethernet or RS485-USB)")
+
+    # Verify every target node has a matching dry-run blessing upfront
+    with _fw_dryruns_lock:
+        missing = [
+            n for n in target_nodes
+            if (expected_sha256, int(n), arg_dsp, frame_len, bool(legacy50)) not in _fw_dryruns
+        ]
+    if missing:
+        raise HTTPException(
+            400,
+            f"dry-run required for every target node before cabinet flash (missing: {missing})",
+        )
+
+    link_label = f"{link_host} (cabinet)" if link_host else f"serial:{link_serial} (cabinet)"
+    _fw_prune_jobs()
+    job_id = "fw-" + os.urandom(6).hex()
+    with _fw_jobs_lock:
+        _fw_jobs[job_id] = {
+            "id": job_id, "done": False, "ok": None, "error": None,
+            "abort": False, "progress": [], "events": [], "result": None,
+            "verify": None, "batch": True, "nodes": list(target_nodes),
+            "node_results": {str(n): {"status": "queued", "ok": None} for n in target_nodes},
+            "protocol": tcp_protocol if link_host else "rtu_serial",
+            "node": target_nodes[0], "slave": target_nodes[0],
+            "host": link_label, "file": os.path.basename(path),
+            "started_ms": int(time.time() * 1000),
+        }
+
+    if link_host:
+        try:
+            _fw_lock.claim(link_host, target_nodes[0], target_nodes[0], job_id)
+        except Exception:
+            pass
+
+    cab_lock = _registry.get_lock()
+    t = threading.Thread(
+        target=_fw_cabinet_worker, name=f"fw-cab-{job_id}",
+        args=(job_id, path, target_nodes, arg_dsp, frame_len, legacy50,
+              tcp_protocol, expected_sha256, allow_downgrade,
+              link_host, link_serial, serial_cfg, cab_lock, allowed_dir),
+        daemon=True,
+    )
+    t.start()
+    return {
+        "ok": True, "job_id": job_id, "batch": True,
+        "nodes": list(target_nodes), "host": link_label,
+        "file": os.path.basename(path),
+    }
 
 @app.get("/firmware/job/{job_id}")
 async def api_firmware_job(job_id: str):
@@ -1514,6 +2027,10 @@ async def api_firmware_job(job_id: str):
         "flash_ok": job["ok"], "error": job["error"],
         "aborting": job["abort"], "node": job["node"],
         "slave": job["slave"], "host": job["host"], "file": job["file"],
+        "protocol": job.get("protocol"),
+        "batch": bool(job.get("batch", False)),
+        "nodes": job.get("nodes"),
+        "node_results": job.get("node_results"),
         "progress": job["progress"], "events": job["events"],
         "result": job["result"], "verify": job.get("verify"),
     }

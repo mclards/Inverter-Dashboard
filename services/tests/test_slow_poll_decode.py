@@ -6,8 +6,10 @@ booting the full FastAPI / pymodbus suite.
 
 Related plan: plans/slice-beta-implementation.md §6.1
 """
+import asyncio
 import importlib.util
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -39,6 +41,32 @@ def _load_slow_poll_helpers():
 
     exec(extract("_u32_hi_lo"), ns)
     exec(extract("_signed_int16"), ns)
+    return ns
+
+def _load_read_slow_async():
+    """Extract async read_slow_async from services/inverter_engine.py with stubbed I/O."""
+    src = MODULE_PATH.read_text(encoding="utf-8")
+    marker = "async def read_slow_async("
+    i = src.find(marker)
+    assert i >= 0, "could not find async def read_slow_async"
+    lines = src[i:].splitlines(keepends=True)
+    buf = []
+    for idx, line in enumerate(lines):
+        if idx == 0:
+            buf.append(line)
+            continue
+        if line and not line.startswith((" ", "\t", "\n", "#")):
+            break
+        buf.append(line)
+    ns = {
+        "time": time,
+        "asyncio": asyncio,
+        "READ_SPACING": 0.0,
+        "is_write_pending": lambda ip: False,
+        "_threaded_read_input": object(),
+        "_u32_hi_lo": _load_slow_poll_helpers()["_u32_hi_lo"],
+    }
+    exec("".join(buf), ns)
     return ns
 
 class SlowPollDecodeTests(unittest.TestCase):
@@ -346,6 +374,50 @@ class SlowPollDecodeTests(unittest.TestCase):
         self.assertEqual(regs[6], 0)
         # Power reduction
         self.assertEqual(regs[52], 0)
+
+    def test_read_slow_async_redpotencia_and_53_fallback(self):
+        """read_slow_async parses RedPotencia (addr 117) and falls back cleanly to 53 regs."""
+        ns = _load_read_slow_async()
+        calls = []
+
+        async def mock_safe_read_54(fn, client, addr, count, unit, ip):
+            calls.append((addr, count))
+            regs = [0] * 54
+            regs[52] = 0x00A1
+            regs[53] = 14
+            return regs
+
+        ns["safe_read"] = mock_safe_read_54
+        res = asyncio.run(ns["read_slow_async"](None, 1, "192.168.1.101"))
+        self.assertIsNotNone(res)
+        self.assertEqual(calls, [(64, 54)])
+        self.assertEqual(res["power_reduction_bits"], 0x00A1)
+        self.assertEqual(res["power_reduction_pct"], 14)
+
+        async def mock_safe_read_oob(fn, client, addr, count, unit, ip):
+            regs = [0] * 54
+            regs[53] = 65535
+            return regs
+
+        ns["safe_read"] = mock_safe_read_oob
+        res_oob = asyncio.run(ns["read_slow_async"](None, 1, "192.168.1.101"))
+        self.assertIsNone(res_oob["power_reduction_pct"])
+
+        fallback_calls = []
+
+        async def mock_safe_read_fallback(fn, client, addr, count, unit, ip):
+            fallback_calls.append((addr, count))
+            if count == 54:
+                return None
+            regs = [0] * 53
+            regs[52] = 0x0021
+            return regs
+
+        ns["safe_read"] = mock_safe_read_fallback
+        res_fb = asyncio.run(ns["read_slow_async"](None, 2, "192.168.1.102"))
+        self.assertEqual(fallback_calls, [(64, 54), (64, 53)])
+        self.assertEqual(res_fb["power_reduction_bits"], 0x0021)
+        self.assertIsNone(res_fb["power_reduction_pct"])
 
 if __name__ == "__main__":
     unittest.main()

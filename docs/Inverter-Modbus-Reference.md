@@ -32,7 +32,7 @@
 | 30009 | 8 | `Vdc` | UInt16 | V | DC bus voltage (1000 Vdc nominal — built-in) |
 | 30010 | 9 | `Idc` | **Int16 signed** | A | Sign cast applied since Slice α |
 | 30011-30013 | 10-12 | `Vac1/2/3` | UInt16 | V | Per-phase RMS grid voltage |
-| 30014-30016 | 13-15 | `Iac1/2/3` | UInt16 | 0.1 A/LSB | Per-phase RMS grid current |
+| 30014-30016 | 13-15 | `Iac1/2/3` | UInt16 | 1 A/LSB | Per-phase RMS grid current (verified vs `AAV1003BD.json` `sc=1` & live telemetry) |
 | 30017 | 16 | `CosFi` | UInt16 | thousandths | Cos(φ) × 1000 |
 | 30018 | 17 | `SigSinFi` | UInt16 | flag | 0 = positive sin(φ), 1 = negative |
 | 30019 | 18 | `PAC` | **Int16 signed** | tens of W | Sign cast applied since Slice α. Negative = importing (theoretical only at this site). |

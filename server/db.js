@@ -2128,6 +2128,7 @@ ensureColumn("inverter_5min_param", "time_to_connect_total_s_avg",  "time_to_con
 ensureColumn("inverter_5min_param", "alarms_inst_32_max",           "alarms_inst_32_max INTEGER");
 ensureColumn("inverter_5min_param", "alarms_maint_32_max",          "alarms_maint_32_max INTEGER");
 ensureColumn("inverter_5min_param", "power_reduction_bits_last",    "power_reduction_bits_last INTEGER");
+ensureColumn("inverter_5min_param", "power_reduction_pct_last",     "power_reduction_pct_last INTEGER");
 ensureColumn("inverter_5min_param", "analog_in_1_avg",              "analog_in_1_avg REAL");
 ensureColumn("inverter_5min_param", "analog_in_2_avg",              "analog_in_2_avg REAL");
 ensureColumn("inverter_5min_param", "analog_in_3_avg",              "analog_in_3_avg REAL");

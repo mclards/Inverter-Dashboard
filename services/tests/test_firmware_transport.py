@@ -429,5 +429,86 @@ class TestRtuTransport(unittest.TestCase):
         self.assertEqual(sid.serial, "400152A17R52")
         tr.close()
 
+class _FakeRtuOverTcpSocket:
+    """Emulates Ingeteam CommBoard Ethernet-Serial Gateway (TCP:7128 raw RTU)."""
+    def __init__(self, dsp=None, *, fc11_payload=None, corrupt=False):
+        self._dsp = dsp
+        self._fc11_payload = fc11_payload
+        self._corrupt = corrupt
+        self._out = b""
+
+    def settimeout(self, _t):
+        pass
+
+    def sendall(self, adu):
+        assert ft._modbus_crc16(adu[:-2]) == struct.unpack("<H", adu[-2:])[0]
+        if self._fc11_payload is not None and adu[1] == 0x11:
+            body = bytes([adu[0], 0x11, len(self._fc11_payload)]) + self._fc11_payload
+            crc = ft._modbus_crc16(body)
+            if self._corrupt:
+                crc ^= 0x00FF
+            self._out += body + struct.pack("<H", crc)
+            return
+        resp = self._dsp.query(adu[:-2], 1.0)
+        body = bytes(resp[:3])
+        crc = ft._modbus_crc16(body)
+        if self._corrupt:
+            crc ^= 0x00FF
+        self._out += body + struct.pack("<H", crc)
+
+    def recv(self, n):
+        if not self._out:
+            raise OSError("no data")
+        chunk, self._out = self._out[:n], self._out[n:]
+        return chunk
+
+    def close(self):
+        pass
+
+class TestRtuOverTcpTransport(unittest.TestCase):
+    def test_host_required(self):
+        with self.assertRaises(ft.FlashGateError):
+            ft.ModbusVendorRtuOverTcpTransport("")
+
+    def test_default_port_is_7128(self):
+        tr = ft.ModbusVendorRtuOverTcpTransport("192.168.1.101")
+        self.assertEqual(tr._port, 7128)
+
+    def test_rtu_over_tcp_roundtrip_and_full_flash(self):
+        img = fw.load_srec(_FW, 1, 512)
+        dsp = fw.MockDSP(img, node=4)
+        tr = ft.ModbusVendorRtuOverTcpTransport("192.168.1.101")
+        tr._socket_factory = lambda h, p, to: _FakeRtuOverTcpSocket(dsp)
+        tr.connect()
+        frames = fw.build_all_frames(img, 4, False)
+        res = fw.flash_node(frames, tr, node=4, sleep=lambda _s: None)
+        self.assertTrue(res.ok)
+        self.assertTrue(dsp.global_checksum_ok)
+        tr.close()
+
+    def test_rtu_over_tcp_crc_mismatch_raises(self):
+        img = fw.load_srec(_FW, 1, 512)
+        tr = ft.ModbusVendorRtuOverTcpTransport("192.168.1.101")
+        tr._socket_factory = lambda h, p, to: _FakeRtuOverTcpSocket(
+            fw.MockDSP(img, 4), corrupt=True)
+        tr.connect()
+        with self.assertRaises(ft.TransportError):
+            tr.query(fw.crear_trama_0x90(4, False), 1.0)
+        tr.close()
+
+    def test_rtu_over_tcp_report_slave_id_parses(self):
+        payload = bytearray(102)
+        payload[0:2] = b"\x7d\xff"
+        payload[2:14] = b"400152914R81"
+        payload[34:44] = b"AAV1003BC "
+        tr = ft.ModbusVendorRtuOverTcpTransport("192.168.1.101")
+        tr._socket_factory = lambda h, p, to: _FakeRtuOverTcpSocket(
+            fc11_payload=bytes(payload))
+        tr.connect()
+        sid = tr.report_slave_id(1, timeout_s=1.0)
+        self.assertEqual(sid.model_code, "AAV1003BC")
+        self.assertEqual(sid.serial, "400152914R81")
+        tr.close()
+
 if __name__ == "__main__":
     unittest.main()

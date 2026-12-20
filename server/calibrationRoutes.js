@@ -22,6 +22,8 @@
 
 const calibrationSession = require("./calibrationSession");
 const calibrationSafety = require("./calibrationSafety");
+const firmwareMap = require("./firmwareMap");
+const { analyzeCalibrationDrift } = require("./calibrationDriftTriage");
 
 // TrinPM20 writable offsets — used to pre-compute writability map.
 const WRITABLE_OFFSETS = [81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94];
@@ -72,6 +74,10 @@ function registerCalibrationRoutes(app, deps) {
     insertAuditLogRow,
     broadcastUpdate,                // WS push for session banner
     setActivePowerPct,               // existing cmd-3 wrapper (Python POST /write)
+    getLiveTelemetryData,           // optional: poller.getLiveData() for drift triage
+    queryRecentMiddayParamRows,     // optional: latest high-load 5-min rows for drift triage
+    isSingleTransport,              // optional: true in standalone single-transport calibrator
+    getActiveTransportInfo,         // optional: () => { transport, inverter, inverter_ip }
   } = deps;
 
   // ── Helpers ──────────────────────────────────────────────────────────
@@ -253,8 +259,47 @@ function registerCalibrationRoutes(app, deps) {
     broadcastSessionState(ev.kind);
     if (ev.kind === "begin") {
       _pushLockdown(true, ev.session);
-    } else if (ev.kind === "end" || ev.kind === "abort" || ev.kind === "auto_end") {
+    } else if (ev.kind === "end") {
       _pushLockdown(false, null);
+    } else if (ev.kind === "abort" || ev.kind === "auto_end") {
+      _pushLockdown(false, null);
+      const s = ev.session || null;
+      // Fail-safe: release any active consign curtailment back to 100 % when
+      // a session times out, hits the hard ceiling, or aborts on page leave.
+      if (s && Number(s.consign_writes) > 0 && typeof setActivePowerPct === "function") {
+        const ip = resolveIp(s.inverter);
+        if (ip) {
+          Promise.resolve(setActivePowerPct(ip, s.slave, 100))
+            .then((r) => {
+              try {
+                insertAuditLogRow?.({
+                  ts: Date.now(),
+                  operator: s.operator || "system",
+                  inverter: s.inverter,
+                  node: s.slave,
+                  action: "calibration.consign.auto_release",
+                  scope: "calibration",
+                  result: r?.ok ? "ok" : "error",
+                  ip,
+                  reason: `event=${ev.kind} reason=${ev.reason || ev.kind} session=${s.session_id}`,
+                });
+              } catch (_) {}
+            })
+            .catch((err) => {
+              console.warn(`[calibration] auto-release consign on ${ev.kind} failed: ${err?.message || err}`);
+            });
+        }
+      }
+      // Close the persisted session row so aborted / timed-out sessions do
+      // not stay open indefinitely in the audit DB.
+      if (s && s.session_id && typeof updateCalibrationSessionEnd === "function") {
+        try {
+          updateCalibrationSessionEnd(s.session_id, ev.reason || ev.kind, {
+            write_count: s.write_count || 0,
+            consign_writes: s.consign_writes || 0,
+          });
+        } catch (_) {}
+      }
     }
   });
 
@@ -316,6 +361,169 @@ function registerCalibrationRoutes(app, deps) {
     } catch (err) {
       return res.status(502).json({ ok: false, error: err?.message || String(err) });
     }
+  });
+
+  // GET /api/calibration/cabinet-check — PUBLIC, strictly read-only.
+  // Sequentially checks every node N1..N4 on one inverter over LAN
+  // (EKI-1222 / CommBoard) or RS-485 COM: calibration block (80..94),
+  // ValidCfgCode, expanded FC04 diagnostics (alarms, Fac, CosPhi, Zpos/Zneg,
+  // TempCI/TempINT, RedPotencia, RTT), and FC11 firmware homogeneity.
+  // Unified across both standalone Utility Tool and main dashboard.
+  app.get("/api/calibration/cabinet-check", async (req, res) => {
+    if (isRemoteMode()) return proxyToRemote(req, res);
+    const single = typeof isSingleTransport === "function" && isSingleTransport();
+    const q = String(req.query.slaves || "").trim();
+    let slaves = null;
+    if (q) {
+      const parsed = q.split(",").map((x) => Number(x.trim()))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 247);
+      if (parsed.length) slaves = [...new Set(parsed)].sort((a, b) => a - b);
+    }
+
+    let transport = null;
+    let inv = null;
+    let ip = null;
+    if (single) {
+      const info = (typeof getActiveTransportInfo === "function" ? getActiveTransportInfo() : null) || {};
+      transport = info.transport || null;
+      inv = info.inverter || Number(req.query.inverter) || 1;
+      ip = info.inverter_ip || resolveIp(inv) || "127.0.0.1";
+      if (!slaves) slaves = [1, 2, 3, 4];
+    } else {
+      inv = Number(req.query.inverter);
+      if (!Number.isInteger(inv) || inv < 1 || inv > KNOWN_INVERTERS_MAX) {
+        return res.status(400).json({ ok: false, error: `inverter must be 1..${KNOWN_INVERTERS_MAX}` });
+      }
+      ip = resolveIp(inv);
+      if (!ip) {
+        return res.status(404).json({ ok: false, error: `no IP configured for inverter ${inv}` });
+      }
+      transport = "ETHERNET";
+      if (!slaves) {
+        const cfg = typeof loadIpConfigFromDb === "function" ? loadIpConfigFromDb() : null;
+        const unitsRaw = cfg?.units?.[inv] ?? cfg?.units?.[String(inv)];
+        if (Array.isArray(unitsRaw)) {
+          slaves = [...new Set(unitsRaw.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 247))]
+            .sort((a, b) => a - b);
+          if (slaves.length === 0) {
+            return res.json({
+              ok: true,
+              transport,
+              inverter: inv,
+              inverter_ip: ip,
+              checked_at_ms: Date.now(),
+              summary: {
+                queried_count: 0,
+                online_count: 0,
+                sentinel_ok_count: 0,
+                alarmed_count: 0,
+                derating_count: 0,
+                vac_busbar_spread_v: null,
+                max_iac_unbalance_pct: null,
+              },
+              firmware: { verdict: "none", canonical: null },
+              nodes: [],
+            });
+          }
+        } else {
+          slaves = [1, 2, 3, 4];
+        }
+      }
+    }
+
+    const nodes = [];
+    const fwRows = [];
+    const vacAvgs = [];
+    let onlineCount = 0;
+    let sentinelOkCount = 0;
+    let alarmedCount = 0;
+    let deratingCount = 0;
+    let maxIacUnbal = null;
+
+    for (const slave of slaves) {
+      let r;
+      try {
+        r = await callPython(`/calibration/node-check/${encodeURIComponent(ip)}/${slave}`, "GET");
+      } catch (err) {
+        r = { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+      const ok = Boolean(r && r.ok);
+      const idObj = (r && r.identity && !r.identity.error) ? r.identity : null;
+      const live = (r && r.live) || {};
+      const cal = (r && r.calibration) || {};
+      if (ok) {
+        onlineCount += 1;
+        if (cal.valid_cfg_code_ok) sentinelOkCount += 1;
+        if (Number(live.vac_avg_v) > 50) vacAvgs.push(Number(live.vac_avg_v));
+        if (live.iac_unbalance_pct != null && Number.isFinite(Number(live.iac_unbalance_pct))) {
+          const u = Number(live.iac_unbalance_pct);
+          if (maxIacUnbal == null || u > maxIacUnbal) maxIacUnbal = u;
+        }
+        const hasAlarm =
+          Boolean(live.temp_ci_fault) ||
+          (Array.isArray(live.alarm_maint_names) && live.alarm_maint_names.length > 0) ||
+          (Array.isArray(live.alarm_inst_names) && live.alarm_inst_names.length > 0) ||
+          Number(live.state_phase) === 3 ||
+          Number(live.state_blocked) === 1 ||
+          Number(live.state_grid_fault) === 1;
+        if (hasAlarm) alarmedCount += 1;
+        const pr = live.power_reduction_flags || {};
+        if (pr.power_limitation || pr.high_temp || pr.fan_or_imax || Number(live.power_reduction_pct) > 0) {
+          deratingCount += 1;
+        }
+      }
+      fwRows.push({
+        inverter_id: inv || 0,
+        inverter_ip: ip || "calibrator",
+        inverter_name: inv ? `Inverter ${inv}` : "Connected inverter",
+        slave,
+        ok: Boolean(ok && idObj && idObj.model_code),
+        serial: idObj ? idObj.serial : null,
+        model_code: idObj ? idObj.model_code : null,
+        firmware_main: idObj ? idObj.firmware_main : null,
+        firmware_aux: idObj ? idObj.firmware_aux : null,
+        error: ok ? (idObj ? null : ((r && r.identity && r.identity.error) || "no_fc11")) : (r && r.error) || "read_failed",
+      });
+      nodes.push({
+        slave,
+        ok,
+        error: ok ? null : ((r && r.error) || "read_failed"),
+        rtt_ms: ok ? (r.rtt_ms ?? live.rtt_ms ?? null) : null,
+        identity: idObj,
+        identity_error: (r && r.identity && r.identity.error) ? r.identity.error : null,
+        calibration: ok ? cal : null,
+        live: ok ? live : null,
+        read_at_ms: ok ? (r.read_at_ms || Date.now()) : Date.now(),
+      });
+    }
+
+    const classified = firmwareMap.classifyFleet(fwRows);
+    const invFw = classified.perInverter[0] || { verdict: "none", drifted: false };
+    const vacSpread = vacAvgs.length >= 2
+      ? Number((Math.max(...vacAvgs) - Math.min(...vacAvgs)).toFixed(1))
+      : null;
+
+    return res.json({
+      ok: true,
+      transport,
+      inverter: inv,
+      inverter_ip: ip,
+      checked_at_ms: Date.now(),
+      summary: {
+        queried_count: slaves.length,
+        online_count: onlineCount,
+        sentinel_ok_count: sentinelOkCount,
+        alarmed_count: alarmedCount,
+        derating_count: deratingCount,
+        vac_busbar_spread_v: vacSpread,
+        max_iac_unbalance_pct: maxIacUnbal,
+      },
+      firmware: {
+        verdict: invFw.verdict,
+        canonical: classified.canonical,
+      },
+      nodes,
+    });
   });
 
   // v2.11.x — fleet-scan hardening (operator-visible polling + graceful
@@ -566,6 +774,34 @@ function registerCalibrationRoutes(app, deps) {
     res.json({ ok: true, busy: _fleetScanInFlight, progress: { ..._fleetScanProgress } });
   });
 
+  // Read-only telemetry-based drift triage across all configured nodes.
+  // Ranks nodes by intra-cabinet Vac delta, 3-phase Iac spread / early 400 A
+  // clipping, reactive Q-V drift, DC->AC efficiency, and thermal derating.
+  app.get("/api/calibration/drift-triage", (req, res) => {
+    if (isRemoteMode()) return proxyToRemote(req, res);
+    if (typeof getLiveTelemetryData !== "function" && typeof queryRecentMiddayParamRows !== "function") {
+      return res.json({
+        ok: true,
+        available: false,
+        reason: "Fleet telemetry is not available in standalone calibrator mode. Open Field Calibration from the main dashboard connected to the gateway.",
+      });
+    }
+    try {
+      const ipConfig = loadIpConfigFromDb();
+      const liveData = typeof getLiveTelemetryData === "function" ? (getLiveTelemetryData() || {}) : {};
+      const recent5MinRows = typeof queryRecentMiddayParamRows === "function" ? (queryRecentMiddayParamRows() || []) : [];
+      const result = analyzeCalibrationDrift({
+        ipConfig,
+        liveData,
+        recent5MinRows,
+        nowMs: Date.now(),
+      });
+      return res.json(result);
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err?.message || String(err) });
+    }
+  });
+
   // Utility Tool fleet scan route removed 2026-05-20 — broken (duplicate
   // button id with Parameters Fleet Anomalies; the Utility Tool button
   // could never receive clicks). The Parameters page Fleet Anomalies scan
@@ -657,11 +893,10 @@ function registerCalibrationRoutes(app, deps) {
       const raw = Number(tokens[i]);
       if (!Number.isFinite(raw)) continue;
       const u16 = raw & 0xFFFF;
-      // Re-decode signed offsets (92, 94) so the Python write path
-      // sign-encodes them correctly. Mirrors calibration_decoder.SIGNED.
-      const signed = (off === 92 || off === 94)
-        ? (u16 >= 0x8000 ? u16 - 0x10000 : u16) : u16;
-      writes.push({ offset: off, value: signed });
+      // All 14 calibration fields (offsets 81..94) are stored and validated
+      // as unsigned UInt16 on the wire, matching calibration_decoder.py
+      // (ISM HR_UInt16Attribute — fixes real-site 0xFF42 restore failure).
+      writes.push({ offset: off, value: u16 });
     }
     return writes;
   }
@@ -1555,6 +1790,12 @@ function registerCalibrationRoutes(app, deps) {
       }
       if (srcInv === dstInv && srcSlave === dstSlave) {
         return res.status(400).json({ ok: false, error: "source and destination are identical" });
+      }
+      if (typeof isSingleTransport === "function" && isSingleTransport() && srcInv !== dstInv) {
+        return res.status(400).json({
+          ok: false,
+          error: "Cross-inverter copy is not supported in single-transport Utility Tool mode. Copy between nodes N1–N4 on the same connected inverter, or use the main dashboard.",
+        });
       }
       const dstIp = resolveIp(dstInv);
       const srcIp = resolveIp(srcInv);

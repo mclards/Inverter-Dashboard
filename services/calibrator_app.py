@@ -1059,16 +1059,26 @@ def _resolve_default_fw_dir(base_dir: Optional[str] = None) -> str:
     env_dir = os.getenv("ADSI_FIRMWARE_DIR", "").strip()
     if env_dir:
         return os.path.realpath(env_dir)
-    root = base_dir or os.path.join(os.path.dirname(__file__), "..")
-    fw_dir = os.path.join(root, "firmware")
-    if os.path.isdir(fw_dir):
-        try:
-            if any(fn.lower().endswith(".s") for fn in os.listdir(fw_dir)
-                   if os.path.isfile(os.path.join(fw_dir, fn))):
-                return os.path.realpath(fw_dir)
-        except OSError:
-            pass
-    return os.path.realpath(os.path.join(root, "docs"))
+    if base_dir:
+        candidates = [base_dir]
+    else:
+        candidates = []
+        if getattr(sys, "frozen", False):
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            candidates.append(os.path.dirname(exe_dir))
+            candidates.append(exe_dir)
+        candidates.append(os.path.join(os.path.dirname(__file__), ".."))
+    for root in candidates:
+        fw_dir = os.path.join(root, "firmware")
+        if os.path.isdir(fw_dir):
+            try:
+                if any(fn.lower().endswith(".s") for fn in os.listdir(fw_dir)
+                       if os.path.isfile(os.path.join(fw_dir, fn))):
+                    return os.path.realpath(fw_dir)
+            except OSError:
+                pass
+    fallback_root = candidates[-1]
+    return os.path.realpath(os.path.join(fallback_root, "docs"))
 
 _FW_DIR = _resolve_default_fw_dir()
 

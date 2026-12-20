@@ -758,5 +758,23 @@ class TestRtuOverTcpTransport(unittest.TestCase):
                     fh.write("S000\n")
                 self.assertEqual(capp._resolve_default_fw_dir(tmp), os.path.realpath(fw_dir))
 
+    def test_resolve_default_fw_dir_frozen_resources(self):
+        import sys
+        import tempfile
+        from unittest import mock
+        from services import calibrator_app as capp
+        with tempfile.TemporaryDirectory() as tmp:
+            backend_dir = os.path.join(tmp, "backend")
+            fw_dir = os.path.join(tmp, "firmware")
+            os.makedirs(backend_dir)
+            os.makedirs(fw_dir)
+            with open(os.path.join(fw_dir, "AAV1003BD.s"), "w", encoding="utf-8") as fh:
+                fh.write("S000\n")
+            fake_exe = os.path.join(backend_dir, "CalibratorService.exe")
+            with mock.patch.dict(os.environ, {"ADSI_FIRMWARE_DIR": ""}, clear=False), \
+                 mock.patch.object(sys, "frozen", True, create=True), \
+                 mock.patch.object(sys, "executable", fake_exe):
+                self.assertEqual(capp._resolve_default_fw_dir(), os.path.realpath(fw_dir))
+
 if __name__ == "__main__":
     unittest.main()

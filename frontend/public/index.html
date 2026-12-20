@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="ADSI Dashboard" />
     <link rel="apple-touch-icon" href="/assets/icon-256.png" />
-    <link rel="stylesheet" href="css/style.css?v=2.2.28" />
+    <link rel="stylesheet" href="css/style.css?v=2.2.29" />
     <script>
       // Pre-paint calibrator-mode gate. Runs during <head> parsing — before
       // <body> exists — so the fleet dashboard chrome is hidden on the very
@@ -1932,10 +1932,9 @@
                     <span class="fcal-fw-step-status" data-stepstatus="1"></span>
                   </header>
                   <div class="fcal-fw-step-body">
-                    <div class="fcal-fw-row">
-                      <input id="fwFilePath" class="inp invclock-input" type="text"
+                    <div class="fcal-fw-file-row">
+                      <input id="fwFilePath" class="inp fcal-fw-ctrl" type="text"
                              autocomplete="off" spellcheck="false"
-                             style="flex: 1 1 260px; min-width: 0;"
                              placeholder="Click Browse… to pick a .S image"
                              title="Absolute path to the Motorola S-record (.S) firmware image. Use Browse… to select it; you may also paste a full path. Filename must follow the ISM LLLnnnn… rule." />
                       <button id="btnFwBrowse" class="btn btn-outline" type="button"
@@ -1946,39 +1945,49 @@
                     </div>
                     <div class="fcal-fw-quickfiles" id="fwQuickFiles" hidden></div>
                     <details class="fcal-fw-adv">
-                      <summary title="Advanced frame parameters — defaults match the decoded ISM Cargador for DSP807-class INGECON PowerMax units.">Advanced parameters</summary>
-                      <div class="fcal-fw-row">
-                        <label class="invclock-label" for="fwArgDsp">DSP map</label>
-                        <select id="fwArgDsp" class="inp invclock-input" style="max-width: 130px;"
-                                title="ISM arg_dsp: 1/6 → DSP807 flash map (default), other → DSP803.">
-                          <option value="1" selected>DSP807 (1)</option>
-                          <option value="6">DSP807 (6)</option>
-                          <option value="0">DSP803 (0)</option>
-                        </select>
-                        <label class="invclock-label" for="fwFrameLen">Frame</label>
-                        <select id="fwFrameLen" class="inp invclock-input" style="max-width: 136px;"
-                                title="Data words per 0x91 frame. ISM default is 512 (1032 B PDU, proven on CommBoard TCP:7128 &amp; RS-485). Smaller values (64/128) send shorter chunks if needed.">
-                          <option value="64">64 (136 B &mdash; compact)</option>
-                          <option value="128">128 (264 B)</option>
-                          <option value="512" selected>512 (ISM default)</option>
-                          <option value="1024">1024</option>
-                        </select>
-                        <label class="invclock-label" for="fwTcpProto">Ethernet</label>
-                        <select id="fwTcpProto" class="inp invclock-input" style="max-width: 185px;"
-                                title="Ethernet DSP flash transport: CommBoard raw RTU on TCP port 7128 (EKI-1222 / port 502 cannot pass XOR bootloader frames — use COM Port RS-485 USB on site). Ignored when connected via COM Port.">
-                          <option value="auto" selected>Auto (CommBoard 7128)</option>
-                          <option value="rtu7128">CommBoard 7128 (raw RTU)</option>
-                        </select>
-                        <label class="fcal-force-toggle" for="fwLegacy50"
-                               title="Use the pre-2009 legacy opcodes 0x50/0x51/0x52 instead of 0x90/0x91/0x92. Only for very old units.">
-                          <input type="checkbox" id="fwLegacy50" />
-                          <span class="fcal-force-toggle-label">Legacy 0x50</span>
-                        </label>
-                        <label class="fcal-force-toggle" for="fwAllowDowngrade"
-                               title="Permit flashing an image that appears OLDER than what the unit reports. On by default for operator convenience; uncheck to make the server block apparent downgrades.">
-                          <input type="checkbox" id="fwAllowDowngrade" checked />
-                          <span class="fcal-force-toggle-label">Allow downgrade</span>
-                        </label>
+                      <summary class="fcal-fw-adv-summary" title="Advanced frame parameters — defaults match the decoded ISM Cargador for DSP807-class INGECON PowerMax units.">Advanced parameters</summary>
+                      <div class="fcal-fw-adv-body">
+                        <div class="fcal-fw-adv-grid">
+                          <div class="fcal-fw-field">
+                            <label class="fcal-fw-field-lbl" for="fwArgDsp">DSP map</label>
+                            <select id="fwArgDsp" class="inp fcal-fw-ctrl"
+                                    title="ISM arg_dsp: 1/6 → DSP807 flash map (default), other → DSP803.">
+                              <option value="1" selected>DSP807 (1)</option>
+                              <option value="6">DSP807 (6)</option>
+                              <option value="0">DSP803 (0)</option>
+                            </select>
+                          </div>
+                          <div class="fcal-fw-field">
+                            <label class="fcal-fw-field-lbl" for="fwFrameLen">Frame size</label>
+                            <select id="fwFrameLen" class="inp fcal-fw-ctrl"
+                                    title="Data words per 0x91 frame. ISM default is 512 (1032 B PDU, proven on CommBoard TCP:7128 &amp; RS-485). Smaller values (64/128) send shorter chunks if needed.">
+                              <option value="64">64 (136 B &mdash; compact)</option>
+                              <option value="128">128 (264 B)</option>
+                              <option value="512" selected>512 (ISM default)</option>
+                              <option value="1024">1024</option>
+                            </select>
+                          </div>
+                          <div class="fcal-fw-field">
+                            <label class="fcal-fw-field-lbl" for="fwTcpProto">Ethernet</label>
+                            <select id="fwTcpProto" class="inp fcal-fw-ctrl"
+                                    title="Ethernet DSP flash transport: CommBoard raw RTU on TCP port 7128 (EKI-1222 / port 502 cannot pass XOR bootloader frames — use COM Port RS-485 USB on site). Ignored when connected via COM Port.">
+                              <option value="auto" selected>Auto (CommBoard 7128)</option>
+                              <option value="rtu7128">CommBoard 7128 (raw RTU)</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div class="fcal-fw-adv-toggles">
+                          <label class="fcal-fw-check" for="fwLegacy50"
+                                 title="Use the pre-2009 legacy opcodes 0x50/0x51/0x52 instead of 0x90/0x91/0x92. Only for very old units.">
+                            <input type="checkbox" id="fwLegacy50" />
+                            <span>Legacy 0x50</span>
+                          </label>
+                          <label class="fcal-fw-check" for="fwAllowDowngrade"
+                                 title="Permit flashing an image that appears OLDER than what the unit reports. On by default for operator convenience; uncheck to make the server block apparent downgrades.">
+                            <input type="checkbox" id="fwAllowDowngrade" checked />
+                            <span>Allow downgrade</span>
+                          </label>
+                        </div>
                       </div>
                     </details>
                   </div>
@@ -1992,24 +2001,28 @@
                     <span class="fcal-fw-step-status" data-stepstatus="2"></span>
                   </header>
                   <div class="fcal-fw-step-body">
-                    <div class="fcal-fw-row">
-                      <label class="invclock-label" for="fwScope">Target</label>
-                      <select id="fwScope" class="inp invclock-input" style="max-width: 245px;"
-                              title="Single node flashes one module address. Entire inverter discovers online N1–N4 modules via FC11 and flashes them strictly sequentially (one at a time, stops on first error).">
-                        <option value="single" selected>Single node</option>
-                        <option value="cabinet">Entire inverter (all detected N1&ndash;N4)</option>
-                      </select>
-                      <label class="invclock-label" for="fwNode">Node</label>
-                      <input id="fwNode" class="inp invclock-input" type="number"
-                             min="1" max="247" step="1" style="max-width: 90px;"
-                             title="Modbus node address of the single unit to flash (1–247). Broadcast/0 is forbidden by the server." />
-                      <button id="btnFwIdentity" class="btn btn-outline" type="button"
+                    <div class="fcal-fw-target-grid">
+                      <div class="fcal-fw-field">
+                        <label class="fcal-fw-field-lbl" for="fwScope">Target</label>
+                        <select id="fwScope" class="inp fcal-fw-ctrl"
+                                title="Single node flashes one module address. Entire inverter discovers online N1–N4 modules via FC11 and flashes them strictly sequentially (one at a time, stops on first error).">
+                          <option value="single" selected>Single node</option>
+                          <option value="cabinet">Entire inverter (all detected N1&ndash;N4)</option>
+                        </select>
+                      </div>
+                      <div class="fcal-fw-field">
+                        <label class="fcal-fw-field-lbl" for="fwNode">Node</label>
+                        <input id="fwNode" class="inp fcal-fw-ctrl" type="number"
+                               min="1" max="247" step="1"
+                               title="Modbus node address of the single unit to flash (1–247). Broadcast/0 is forbidden by the server." />
+                      </div>
+                      <button id="btnFwIdentity" class="btn btn-outline fcal-fw-action-btn" type="button"
                               title="Read FC11 Report-Slave-ID so you can confirm exactly which physical unit this would flash. Read-only.">
                         <span class="mdi mdi-card-account-details-outline icon-inline" aria-hidden="true"></span>
                         <span>Read Identity</span>
                       </button>
-                      <span class="smsg" id="fwIdentityMsg" role="status" aria-live="polite" aria-atomic="true"></span>
                     </div>
+                    <div class="smsg fcal-fw-status-msg" id="fwIdentityMsg" role="status" aria-live="polite" aria-atomic="true"></div>
                     <div id="fwIdentityBox" class="fcal-fw-box" hidden></div>
                   </div>
                 </section>
@@ -2051,29 +2064,29 @@
                       <div class="fcal-fw-sha">
                         SHA-256:&nbsp;<span class="mono" id="fwShaText">—</span>
                       </div>
-                      <label class="invclock-check fcal-fw-ack"
+                      <label class="fcal-fw-check fcal-fw-ack"
                              title="You acknowledge this writes the inverter DSP and cannot be undone.">
                         <input type="checkbox" id="fwAck" />
-                        <span class="invclock-check-label">I understand this is irreversible and can brick the inverter.</span>
+                        <span>I understand this is irreversible and can brick the inverter.</span>
                       </label>
-                      <div class="fcal-fw-row">
-                        <label class="invclock-label" for="fwAuthKey">Authorization</label>
-                        <input id="fwAuthKey" class="inp invclock-input" type="password"
-                               autocomplete="off" spellcheck="false" style="min-width: 140px;"
+                      <div class="fcal-fw-arm-row">
+                        <label class="fcal-fw-inline-lbl" for="fwAuthKey">Authorization</label>
+                        <input id="fwAuthKey" class="inp fcal-fw-ctrl" type="password"
+                               autocomplete="off" spellcheck="false"
                                placeholder="authorization key"
                                title="Authorization key — required only for the live flash." />
-                        <button id="btnFwFlash" class="btn btn-danger" type="button" disabled
+                        <button id="btnFwFlash" class="btn btn-danger fcal-fw-action-btn" type="button" disabled
                                 title="Start the IRREVERSIBLE live flash. Stays disabled until the dry-run passed, the box is ticked, and an auth key is present.">
                           <span class="mdi mdi-flash icon-inline" aria-hidden="true"></span>
                           <span>FLASH (live)</span>
                         </button>
-                        <button id="btnFwAbort" class="btn btn-outline" type="button" hidden
+                        <button id="btnFwAbort" class="btn btn-outline fcal-fw-action-btn" type="button" hidden
                                 title="Cooperatively abort the running flash at the next frame boundary.">
                           <span class="mdi mdi-stop-circle-outline icon-inline" aria-hidden="true"></span>
                           <span>Abort</span>
                         </button>
-                        <span class="smsg" id="fwFlashMsg" role="status" aria-live="polite" aria-atomic="true"></span>
                       </div>
+                      <div class="smsg fcal-fw-status-msg" id="fwFlashMsg" role="status" aria-live="polite" aria-atomic="true"></div>
                     </div>
 
                     <div id="fwProgressWrap" class="fcal-fw-progress-wrap" hidden>

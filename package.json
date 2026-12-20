@@ -119,6 +119,14 @@
         "to": "backend/CalibratorService.exe"
       },
       {
+        "from": "firmware",
+        "to": "firmware",
+        "filter": [
+          "*.s",
+          "*.S"
+        ]
+      },
+      {
         "from": "assets/calib.ico",
         "to": "calib.ico"
       },

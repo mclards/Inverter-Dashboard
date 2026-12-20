@@ -616,6 +616,8 @@ FUNC_START_MODERN, FUNC_START_LEGACY = 0x90, 0x50   # CrearTrama0x90
 FUNC_DATA_MODERN, FUNC_DATA_LEGACY = 0x91, 0x51     # CrearTrama0x91
 FUNC_END_MODERN, FUNC_END_LEGACY = 0x92, 0x52       # CrearTrama0x92
 FUNC_SPEED = 0x96                                   # CrearTrama0x96
+FUNC_WRITE_SINGLE_REG = 0x06                        # FC06 FW_UPDATE_PETITION
+REG_FW_UPDATE_PETITION = 0xC3B4                     # 50100 (DSP56F807 9600 baud)
 
 # AvanzaFlash hard-coded bank-base offsets, keyed by arg_dsp (ISM uses the
 # literal constants; they equal bank.flash_start — asserted in tests).
@@ -708,6 +710,22 @@ def crear_trama_0x96(node: int) -> bytes:
     f[0] = node & 0xFF
     f[1] = FUNC_SPEED
     return bytes(f)
+
+def crear_trama_fw_petition(node: int) -> bytes:
+    """FC06 Write Single Register 0xC3B4 (50100) = 0x0001 (6-byte PDU w/ node).
+
+    Official 9600-baud bootloader entry frame from AAV1003BD.DSP807.afd
+    frame[1] (`01 06 c3 b4 00 01`), handled in DSP56F807 AAV1003BC/BD at
+    $9536 -> $A168 -> $99E3 -> $9A69 -> JSR $F80C.
+    """
+    return bytes([
+        node & 0xFF,
+        FUNC_WRITE_SINGLE_REG,
+        (REG_FW_UPDATE_PETITION >> 8) & 0xFF,
+        REG_FW_UPDATE_PETITION & 0xFF,
+        0x00,
+        0x01,
+    ])
 
 def _emit_words(out: list, data: List[int], lo_idx: int, hi_idx: int) -> None:
     """Append data[lo_idx..hi_idx] inclusive, each 16-bit word big-endian
@@ -912,7 +930,7 @@ FINALIZE_WAIT_S = 3.0       # after "Firmware loaded correctly"
 NACK_WAIT_S = 0.6           # status 1 backoff
 ERR2_WAIT_S = 0.4           # status 2 backoff
 NOREPLY_WAIT_S = 1.0        # timeout backoff
-DEFAULT_QUERY_TIMEOUT_S = 4.0
+DEFAULT_QUERY_TIMEOUT_S = 8.0
 
 def _resp_status(resp: Optional[bytes]):
     """Return (node, func, status) or None if the reply is missing/short."""
@@ -950,8 +968,11 @@ def flash_node(frames: List[bytes], transport: Transport, *, node: int,
         raise FirmwareError("frame plan too short (need 0x90 + data + 0x92)")
     total = len(frames)
 
-    # ── 1) START (0x90) ───────────────────────────────────────────────────
+    # ── 1) START (0x90, or FC06 0xC3B4=1 petition on DSP56F807 AAV1003) ──
+    allow_petition = (not legacy) and bool(
+        getattr(transport, "supports_fw_petition", False))
     accepted = False
+    petition_fell_back = False
     for attempt in range(num_intentos):
         prog("Starting load. Retrying " if attempt else "Starting load", 0)
         try:
@@ -990,6 +1011,57 @@ def flash_node(frames: List[bytes], transport: Transport, *, node: int,
             sleep(nack_wait_s)
             continue
         if status == 2:
+            if allow_petition and not petition_fell_back:
+                prog("DSP rejected 0x90 (status 2); sending FC06 0xC3B4=1 "
+                     "firmware update petition...", 0)
+                petition = crear_trama_fw_petition(node)
+                for _p_attempt in range(num_intentos):
+                    try:
+                        presp = transport.query(petition, query_timeout_s)
+                    except (TransportError, OSError):
+                        no_replies += 1
+                        sleep(noreply_wait_s)
+                        continue
+                    if (presp is not None and len(presp) >= 6
+                            and bytes(presp[:6]) == petition):
+                        prog("Firmware update petition (0xC3B4=1) echoed; "
+                             "waiting for bootloader mass-erase ACK...", 0)
+                        if hasattr(transport, "await_bootloader_ack"):
+                            back = transport.await_bootloader_ack(
+                                node, max(query_timeout_s, 15.0))
+                            if back is not None and len(back) >= 3:
+                                if (back[0] == (node & 0xFF)
+                                        and back[1] == f_start
+                                        and back[2] == 0):
+                                    prog("Bootloader mass-erase complete "
+                                         "(0x90 ACK received)", 0)
+                                    accepted = True
+                                    break
+                                if back[2] != 0:
+                                    raise FirmwareError(
+                                        "Bootloader flash erase failed after "
+                                        f"0xC3B4 petition (0x90 status={back[2]})")
+                            prog("Petition echoed (no unsolicited 0x90 ACK "
+                                 "observed); waiting erase delay...", 0)
+                        accepted = True
+                        break
+                    if (presp is not None and len(presp) >= 3
+                            and presp[1] == (FUNC_WRITE_SINGLE_REG | 0x80)):
+                        exc_code = presp[2]
+                        if exc_code == 0x06:
+                            sleep(err2_wait_s)
+                            continue
+                        petition_fell_back = True
+                        break
+                    rx_errors += 1
+                    sleep(err2_wait_s)
+                if accepted:
+                    break
+                if not petition_fell_back:
+                    raise FirmwareError(
+                        "Firmware load start (FC06 0xC3B4=1) failed — "
+                        "inverter busy or did not accept firmware update "
+                        "petition")
             if attempt == num_intentos - 1:
                 # status==2 is the DSP's own 'busy / will not enter load' byte
                 # (ISM Cargador bTramaRx[2]==2), NOT a transport/socket error.

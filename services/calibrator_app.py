@@ -1109,8 +1109,19 @@ def _fw_audit_path() -> str:
     writes), so the irreversible-operation trail is a flat append-only file
     next to the hot DB; the Node proxy also persists key events to audit_log.
     """
-    base = os.getenv("PROGRAMDATA") or os.path.dirname(__file__)
-    d = os.path.join(base, "Inverter-Dashboard")
+    storage_dir = os.getenv("INVERTER_STORAGE_DIR", "").strip()
+    if storage_dir:
+        d = storage_dir
+    else:
+        data_dir = os.getenv("INVERTER_DATA_DIR", "").strip()
+        if data_dir:
+            norm = os.path.normpath(data_dir)
+            d = (os.path.dirname(norm)
+                 if os.path.basename(norm).lower() == "db" else norm)
+        elif os.getenv("PROGRAMDATA"):
+            d = os.path.join(os.getenv("PROGRAMDATA"), "Inverter-Dashboard")
+        else:
+            d = os.path.dirname(__file__)
     try:
         os.makedirs(d, exist_ok=True)
     except OSError:
@@ -1341,6 +1352,15 @@ def _fw_live_worker(job_id: str, path: str, node: int, slave: int,
         makes flash_node propagate immediately rather than retry."""
         def __init__(self, inner):
             self._t = inner
+
+        @property
+        def supports_fw_petition(self):
+            return bool(getattr(self._t, "supports_fw_petition", False))
+
+        def await_bootloader_ack(self, node, timeout_s=15.0):
+            if hasattr(self._t, "await_bootloader_ack"):
+                return self._t.await_bootloader_ack(node, timeout_s)
+            return None
 
         def connect(self):
             self._t.connect()
@@ -1591,19 +1611,17 @@ async def api_firmware_flash(req: Request):
                 )
 
         if transport_obj is None:
-            def _read_id_tcp(c, lk, s):
-                with lk:
-                    return _vendor_pdu.read_slave_id(c, int(s), timeout_s=3.0)
-
-            try:
-                slave_id = await loop.run_in_executor(
-                    None, _read_id_tcp, client, bus_lock, int(slave))
-            except Exception as exc:
-                raise HTTPException(502, "could not read inverter identity "
-                                    f"(FC11) before flashing: {exc}")
-            # TCP MBAP port 502 transport (built lazily on first frame).
-            transport_obj = _fw_tx.ModbusVendorTcpTransport(link_host)
-            chosen_proto = "mbap502"
+            raise HTTPException(
+                422,
+                "Live DSP firmware flashing requires a raw RTU bridge "
+                "(Ingeteam CommBoard TCP port 7128 or direct RS-485 USB COM "
+                "port). Standard Modbus-TCP gateway port 502 (e.g. Advantech "
+                "EKI-1222-BE) enforces Modbus CRC16 on every serial frame and "
+                "cannot pass DSP56F807 XOR-checksummed bootloader frames "
+                "(0x91/0x92); entering bootloader over port 502 would risk "
+                "stranding the inverter in bootloader mode. Use RS-485 USB "
+                "(COM port) on site for EKI-1222 cabinets.",
+            )
 
     elif ttype == "serial":
         cfg = _registry.get_serial_config()
@@ -1789,14 +1807,18 @@ def _fw_cabinet_worker(job_id: str, path: str, nodes: list[int],
                             if tcp_protocol == "rtu7128":
                                 raise RuntimeError(f"TCP:7128 FC11 failed: {exc}")
                     if transport_obj is None:
-                        client = _registry.get_client()
-                        if not client:
-                            raise RuntimeError("no active TCP client")
-                        with bus_lock:
-                            slave_id = _vendor_pdu.read_slave_id(
-                                client, int(node), timeout_s=3.0)
-                        transport_obj = _fw_tx.ModbusVendorTcpTransport(link_host)
-                        chosen_proto = "mbap502"
+                        raise RuntimeError(
+                            "Live DSP firmware flashing requires a raw RTU "
+                            "bridge (Ingeteam CommBoard TCP port 7128 or "
+                            "direct RS-485 USB COM port). Standard Modbus-TCP "
+                            "gateway port 502 (e.g. Advantech EKI-1222-BE) "
+                            "enforces Modbus CRC16 on every serial frame and "
+                            "cannot pass DSP56F807 XOR-checksummed bootloader "
+                            "frames (0x91/0x92); entering bootloader over port "
+                            "502 would risk stranding the inverter in "
+                            "bootloader mode. Use RS-485 USB (COM port) on "
+                            "site for EKI-1222 cabinets."
+                        )
                 else:
                     if not serial_cfg:
                         raise RuntimeError("no serial config")
@@ -1816,6 +1838,13 @@ def _fw_cabinet_worker(job_id: str, path: str, nodes: list[int],
                 class _AbortableNodeTx:
                     def __init__(self, inner):
                         self._t = inner
+                    @property
+                    def supports_fw_petition(self):
+                        return bool(getattr(self._t, "supports_fw_petition", False))
+                    def await_bootloader_ack(self, node, timeout_s=15.0):
+                        if hasattr(self._t, "await_bootloader_ack"):
+                            return self._t.await_bootloader_ack(node, timeout_s)
+                        return None
                     def connect(self):
                         self._t.connect()
                     def close(self):

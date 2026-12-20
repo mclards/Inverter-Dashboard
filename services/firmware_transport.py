@@ -77,6 +77,8 @@ class ModbusVendorTcpTransport:
     security review's "no 0x96 baud-switch race" requirement.
     """
 
+    supports_fw_petition = False
+
     def __init__(self, host: str, *, port: int = _MODBUS_TCP_PORT,
                  connect_timeout_s: float = 5.0):
         if not isinstance(host, str) or not host.strip():
@@ -178,6 +180,8 @@ class ModbusVendorRtuOverTcpTransport:
     port 502's 253-byte PDU limit).
     """
 
+    supports_fw_petition = True
+
     def __init__(self, host: str, *, port: int = _COMMBOARD_RTU_TCP_PORT,
                  connect_timeout_s: float = 5.0):
         if not isinstance(host, str) or not host.strip():
@@ -236,17 +240,48 @@ class ModbusVendorRtuOverTcpTransport:
             buf += chunk
         return buf
 
+    def _recv_first_nonzero(self, timeout_s: float) -> bytes:
+        """Read 1 byte at a time, skipping leading 0x00 CommBoard keepalives
+        (observed in docs/capture-ism.pcapng), until a non-zero byte arrives."""
+        deadline = time.monotonic() + float(timeout_s)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TransportError("recv timeout: no non-zero byte received")
+            b = self._recv_exact(1, remaining)
+            if b[0] != 0x00:
+                return b
+
+    def await_bootloader_ack(self, node: int,
+                             timeout_s: float = 15.0) -> Optional[bytes]:
+        """Wait for the unsolicited 4-byte XOR `[node, 0x90, status, XOR]`
+        reply emitted by DSP56F807 bootloader `$F80C -> $FA71 -> $FD34` after
+        `FC06 0xC3B4=1` mass-erase completes. Returns `[node, 0x90, status]`
+        or None on timeout/link failure."""
+        if self._sock is None:
+            return None
+        try:
+            b0 = self._recv_first_nonzero(timeout_s)
+            rest = self._recv_exact(3, timeout_s)
+        except (TransportError, OSError):
+            return None
+        resp4 = b0 + rest
+        if _xor8(resp4[:3]) == resp4[3]:
+            return resp4[:3]
+        return None
+
     def query(self, frame: bytes, timeout_s: float) -> bytes:
         """Send one firmware frame over raw RTU-over-TCP (CommBoard port 7128).
 
         Matches ISM `FV.IngeModbusDAL` (`modCRC.Add_CRC` + `ProcesaTramaRecibida`
         + `ProcesaTramaFWSoloParaEstado` + `modCRC.CheckCRCXor`):
           * TX: `0x91`/`0x92`/`0x51`/`0x52` carry a trailing 1-byte XOR checksum
-            and MUST NOT get a 2-byte CRC16 appended; `0x90`/`0x50`/`0x96`/etc.
-            carry CRC16(le).
+            and MUST NOT get a 2-byte CRC16 appended; `0x90`/`0x50`/`0x96`/`0x06`/
+            etc. carry CRC16(le).
           * RX: bootloader replies for `0x90`/`0x91`/`0x92`/`0x50`/`0x51`/`0x52`/
             `0x96` are 4 bytes `[node, func, status, XOR]`. Running-app rejections
             may reply with a 5-byte CRC16 frame `[node, func, status, CRC_lo, CRC_hi]`.
+            `0x06` replies are 8-byte CRC16 echo or 5-byte CRC16 exception.
         """
         if self._sock is None:
             self.connect()
@@ -264,8 +299,19 @@ class ModbusVendorRtuOverTcpTransport:
             self._sock.sendall(adu)
         except OSError as e:
             raise TransportError(f"send: {e}") from e
+        if func == fw.FUNC_WRITE_SINGLE_REG:
+            b0 = self._recv_first_nonzero(timeout_s)
+            b1 = self._recv_exact(1, timeout_s)
+            if b1[0] & 0x80:
+                resp = b0 + b1 + self._recv_exact(3, timeout_s)
+            else:
+                resp = b0 + b1 + self._recv_exact(6, timeout_s)
+            if _modbus_crc16(resp[:-2]) != struct.unpack("<H", resp[-2:])[0]:
+                raise TransportError("RTU-over-TCP FC06 CRC mismatch")
+            return resp[:-2]
         if func in _FW_XOR_RX_FUNCS:
-            resp4 = self._recv_exact(4, timeout_s)
+            b0 = self._recv_first_nonzero(timeout_s)
+            resp4 = b0 + self._recv_exact(3, timeout_s)
             if _xor8(resp4[:3]) == resp4[3]:
                 return resp4[:3]
             try:
@@ -277,7 +323,7 @@ class ModbusVendorRtuOverTcpTransport:
             if _modbus_crc16(resp4[:3]) == crc_rx:
                 return resp4[:3]
             raise TransportError("RTU-over-TCP firmware checksum mismatch")
-        resp = self._recv_exact(5, timeout_s)
+        resp = self._recv_first_nonzero(timeout_s) + self._recv_exact(4, timeout_s)
         if _modbus_crc16(resp[:-2]) != struct.unpack("<H", resp[-2:])[0]:
             raise TransportError("RTU-over-TCP CRC mismatch")
         return resp[:-2]
@@ -295,7 +341,7 @@ class ModbusVendorRtuOverTcpTransport:
             self._sock.sendall(adu)
         except OSError as e:
             raise TransportError(f"send (FC11): {e}") from e
-        hdr = self._recv_exact(3, timeout_s)
+        hdr = self._recv_first_nonzero(timeout_s) + self._recv_exact(2, timeout_s)
         if hdr[1] & 0x80:
             # Drain 1-byte exception CRC tail cleanly (best-effort)
             try:
@@ -362,6 +408,8 @@ class ModbusVendorRtuTransport:
     `_serial_factory` is a test seam (None ⇒ real pyserial). pyserial is
     imported lazily so the unit tests never need the hardware dependency.
     """
+
+    supports_fw_petition = True
 
     def __init__(self, port: str, *, baudrate: int = 9600, parity: str = "N",
                  stopbits: int = 1, bytesize: int = 8,
@@ -437,6 +485,22 @@ class ModbusVendorRtuTransport:
         except Exception as e:
             raise TransportError(f"serial read: {e}") from e
 
+    def await_bootloader_ack(self, node: int,
+                             timeout_s: float = 15.0) -> Optional[bytes]:
+        """Wait for the unsolicited 4-byte XOR `[node, 0x90, status, XOR]`
+        reply emitted by DSP56F807 bootloader `$F80C -> $FA71 -> $FD34` after
+        `FC06 0xC3B4=1` mass-erase completes. Returns `[node, 0x90, status]`
+        or None on timeout/link failure."""
+        if self._ser is None:
+            return None
+        try:
+            resp4 = self._read_adu(4, timeout_s)
+        except Exception:
+            return None
+        if len(resp4) == 4 and _xor8(resp4[:3]) == resp4[3]:
+            return resp4[:3]
+        return None
+
     # -- Transport protocol ----------------------------------------------
     def query(self, frame: bytes, timeout_s: float) -> bytes:
         """Send one firmware frame as an RTU ADU, return `[node,func,
@@ -465,6 +529,19 @@ class ModbusVendorRtuTransport:
                 pass
         except Exception as e:
             raise TransportError(f"serial write: {e}") from e
+        if func == fw.FUNC_WRITE_SINGLE_REG:
+            hdr = self._read_adu(2, timeout_s)
+            if len(hdr) < 2:
+                raise TransportError(f"short/no RTU FC06 reply ({len(hdr)}B)")
+            want = 3 if (hdr[1] & 0x80) else 6
+            tail = self._read_adu(want, timeout_s)
+            if len(tail) < want:
+                raise TransportError(
+                    f"truncated RTU FC06 reply ({len(hdr) + len(tail)}B)")
+            resp = hdr + tail
+            if _modbus_crc16(resp[:-2]) != struct.unpack("<H", resp[-2:])[0]:
+                raise TransportError("RTU FC06 CRC mismatch")
+            return resp[:-2]
         # ISM `FV.IngeModbusDAL` contract: bootloader replies for
         # 0x90/0x91/0x92/0x50/0x51/0x52/0x96 are 4 bytes [node,func,status,XOR];
         # running-app rejections may return 5 bytes with CRC16.

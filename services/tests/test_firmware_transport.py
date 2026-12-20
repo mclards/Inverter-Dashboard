@@ -559,5 +559,187 @@ class TestRtuOverTcpTransport(unittest.TestCase):
         self.assertEqual(sid.serial, "400152914R81")
         tr.close()
 
+    def test_rtu_over_tcp_fc06_petition_full_flash_with_keepalive(self):
+        img = fw.load_srec(_FW, 1, 512)
+        dsp = fw.MockDSP(img, node=1)
+
+        class _Aav1003bcRtuOverTcpSocket:
+            def __init__(self):
+                self._out = b""
+                self.in_boot = False
+                self.saw_petition = False
+
+            def settimeout(self, _t):
+                pass
+
+            def sendall(self, adu):
+                func = adu[1]
+                if not self.in_boot and func == 0x90:
+                    assert ft._modbus_crc16(adu[:-2]) == struct.unpack("<H", adu[-2:])[0]
+                    # Running AAV1003BC rejects 0x90 with 5B CRC16 status=2
+                    body = bytes([adu[0], 0x90, 2])
+                    # Prepend CommBoard 6-byte zero keepalive before reply
+                    self._out += b"\x00" * 6 + body + struct.pack("<H", ft._modbus_crc16(body))
+                elif not self.in_boot and func == 0x06:
+                    assert ft._modbus_crc16(adu[:-2]) == struct.unpack("<H", adu[-2:])[0]
+                    assert adu[:6] == bytes([1, 0x06, 0xC3, 0xB4, 0x00, 0x01])
+                    self.saw_petition = True
+                    self.in_boot = True
+                    # 8B CRC16 echo followed by unsolicited 4B XOR bootloader ACK
+                    echo = bytes(adu)
+                    ack = bytes([1, 0x90, 0x00])
+                    ack_wire = ack + bytes([ft._xor8(ack)])
+                    self._out += b"\x00" * 6 + echo + b"\x00" * 6 + ack_wire
+                elif func in ft._FW_XOR_TX_FUNCS:
+                    assert self.in_boot
+                    assert ft._xor8(adu[:-1]) == adu[-1]
+                    resp = dsp.query(bytes(adu), 1.0)[:3]
+                    self._out += resp + bytes([ft._xor8(resp)])
+                else:
+                    raise AssertionError(f"unexpected frame func=0x{func:02X}")
+
+            def recv(self, n):
+                if not self._out:
+                    raise OSError("no data")
+                chunk, self._out = self._out[:n], self._out[n:]
+                return chunk
+
+            def close(self):
+                pass
+
+        sock = _Aav1003bcRtuOverTcpSocket()
+        tr = ft.ModbusVendorRtuOverTcpTransport("192.168.1.138")
+        tr._socket_factory = lambda h, p, to: sock
+        tr.connect()
+        frames = fw.build_all_frames(img, 1, False)
+        res = fw.flash_node(frames, tr, node=1, sleep=lambda _s: None,
+                            erase_wait_s=0, first_frame_wait_s=0,
+                            finalize_wait_s=0, nack_wait_s=0,
+                            err2_wait_s=0, noreply_wait_s=0)
+        self.assertTrue(sock.saw_petition)
+        self.assertTrue(res.ok)
+        self.assertTrue(dsp.global_checksum_ok)
+        tr.close()
+
+    def test_rtu_serial_fc06_petition_full_flash_and_busy_retry(self):
+        img = fw.load_srec(_FW, 1, 512)
+        dsp = fw.MockDSP(img, node=1)
+
+        class _Aav1003bcSerial:
+            def __init__(self):
+                self._buf = b""
+                self.timeout = 1.0
+                self.in_boot = False
+                self.petitions = 0
+
+            def reset_input_buffer(self):
+                self._buf = b""
+
+            def flush(self):
+                pass
+
+            def write(self, adu):
+                func = adu[1]
+                if not self.in_boot and func == 0x90:
+                    assert ft._modbus_crc16(adu[:-2]) == struct.unpack("<H", adu[-2:])[0]
+                    body = bytes([adu[0], 0x90, 2])
+                    self._buf += body + struct.pack("<H", ft._modbus_crc16(body))
+                elif not self.in_boot and func == 0x06:
+                    assert ft._modbus_crc16(adu[:-2]) == struct.unpack("<H", adu[-2:])[0]
+                    self.petitions += 1
+                    if self.petitions == 1:
+                        # First attempt: Slave Device Busy (0x86 0x06)
+                        body = bytes([adu[0], 0x86, 0x06])
+                        self._buf += body + struct.pack("<H", ft._modbus_crc16(body))
+                    else:
+                        self.in_boot = True
+                        ack = bytes([adu[0], 0x90, 0x00])
+                        self._buf += bytes(adu) + ack + bytes([ft._xor8(ack)])
+                elif func in ft._FW_XOR_TX_FUNCS:
+                    assert self.in_boot
+                    assert ft._xor8(adu[:-1]) == adu[-1]
+                    resp = dsp.query(bytes(adu), 1.0)[:3]
+                    self._buf += resp + bytes([ft._xor8(resp)])
+                else:
+                    raise AssertionError(f"unexpected func=0x{func:02X}")
+                return len(adu)
+
+            def read(self, n):
+                chunk, self._buf = self._buf[:n], self._buf[n:]
+                return chunk
+
+            def close(self):
+                pass
+
+        ser = _Aav1003bcSerial()
+        tr = ft.ModbusVendorRtuTransport("COM9")
+        tr._serial_factory = lambda *a: ser
+        tr.connect()
+        frames = fw.build_all_frames(img, 1, False)
+        res = fw.flash_node(frames, tr, node=1, sleep=lambda _s: None,
+                            erase_wait_s=0, first_frame_wait_s=0,
+                            finalize_wait_s=0, nack_wait_s=0,
+                            err2_wait_s=0, noreply_wait_s=0)
+        self.assertEqual(ser.petitions, 2)
+        self.assertTrue(res.ok)
+        self.assertTrue(dsp.global_checksum_ok)
+        tr.close()
+
+    def test_mbap502_never_sends_fw_petition(self):
+        self.assertFalse(ft.ModbusVendorTcpTransport.supports_fw_petition)
+        seen_funcs = []
+
+        class _Reject90Socket:
+            def __init__(self):
+                self._out = b""
+
+            def settimeout(self, _t):
+                pass
+
+            def sendall(self, wire):
+                txn, proto, length, unit = struct.unpack(">HHHB", wire[:7])
+                pdu = wire[7:7 + length - 1]
+                seen_funcs.append(pdu[0])
+                body = bytes([pdu[0], 2])
+                self._out += struct.pack(">HHHB", txn, proto, len(body) + 1, unit) + body
+
+            def recv(self, n):
+                chunk, self._out = self._out[:n], self._out[n:]
+                return chunk
+
+            def close(self):
+                pass
+
+        img = fw.load_srec(_FW, 1, 512)
+        tr = ft.ModbusVendorTcpTransport("192.168.1.105")
+        tr._socket_factory = lambda h, p, to: _Reject90Socket()
+        tr.connect()
+        frames = fw.build_all_frames(img, 1, False)
+        with self.assertRaises(fw.FirmwareError) as e:
+            fw.flash_node(frames, tr, node=1, num_intentos=2,
+                          sleep=lambda _s: None, err2_wait_s=0)
+        self.assertIn("error code 2", str(e.exception))
+        self.assertEqual(seen_funcs, [0x90, 0x90])
+        tr.close()
+
+    def test_fw_audit_path_honors_storage_and_data_dir(self):
+        import tempfile
+        from unittest import mock
+        from services import calibrator_app as capp
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = os.path.join(tmp, "storage_root")
+            ddir = os.path.join(tmp, "data_root", "db")
+            with mock.patch.dict(os.environ, {"INVERTER_STORAGE_DIR": sdir,
+                                              "INVERTER_DATA_DIR": ddir},
+                                 clear=False):
+                p = capp._fw_audit_path()
+                self.assertEqual(p, os.path.join(sdir, "firmware-audit.jsonl"))
+            with mock.patch.dict(os.environ, {"INVERTER_STORAGE_DIR": "",
+                                              "INVERTER_DATA_DIR": ddir},
+                                 clear=False):
+                p2 = capp._fw_audit_path()
+                self.assertEqual(
+                    p2, os.path.join(os.path.dirname(ddir), "firmware-audit.jsonl"))
+
 if __name__ == "__main__":
     unittest.main()

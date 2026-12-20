@@ -271,6 +271,8 @@ class TestPhase1bFrameBuilders(unittest.TestCase):
         # XOR%256 of [0x04,0x91,0x00,0x04,0x02,0x00] = 0x97
         self.assertEqual(fw.xor_checksum([0x04, 0x91, 0x00, 0x04, 0x02, 0x00]),
                          0x04 ^ 0x91 ^ 0x00 ^ 0x04 ^ 0x02 ^ 0x00)
+        self.assertEqual(fw.crear_trama_fw_petition(1),
+                         bytes([0x01, 0x06, 0xC3, 0xB4, 0x00, 0x01]))
 
     def test_legacy_pre2009_opcodes(self):
         fr = fw.build_all_frames(self.img, node=4, legacy50=True)

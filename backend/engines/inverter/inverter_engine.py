@@ -4782,6 +4782,10 @@ async def api_calibration_full_config(ip: str, slave: int):
         # per-IP lock acquisition so no other Modbus traffic interleaves.
         CHUNK = 48
         try:
+            try:
+                from calibration_io import _call_client as _cc
+            except ImportError:
+                from services.calibration_io import _call_client as _cc
             base  = _calib_dec.CONFIG_BLOCK_BASE
             total = _calib_dec.CONFIG_BLOCK_LENGTH
             out: list[int] = []
@@ -4789,20 +4793,6 @@ async def api_calibration_full_config(ip: str, slave: int):
                 offset = 0
                 while offset < total:
                     need = min(CHUNK, total - offset)
-                    try:
-                        from calibration_io import _call_client as _cc
-                    except ImportError:
-                        try:
-                            from services.calibration_io import _call_client as _cc
-                        except ImportError:
-                            def _cc(fn, *a, **kw):
-                                s_id = kw.pop("slave", kw.pop("unit", None))
-                                for k in ("slave", "device_id", "unit"):
-                                    try:
-                                        return fn(*a, **{k: s_id}, **kw) if s_id is not None else fn(*a, **kw)
-                                    except TypeError:
-                                        continue
-                                return fn(*a, **kw)
                     r = _cc(
                         c.read_holding_registers,
                         address=base + offset,
@@ -4880,13 +4870,18 @@ async def api_calibration_scan(ip: str, slave: int):
                 opened = bool(client.is_socket_open())
             if not opened:
                 return {"ok": False, "error": f"unreachable:{addr}"}
+            try:
+                from calibration_io import _call_client as _cc
+            except ImportError:
+                from services.calibration_io import _call_client as _cc
             base = _calib_dec.CONFIG_BLOCK_BASE
             total = _calib_dec.CONFIG_BLOCK_LENGTH
             out: list[int] = []
             offset = 0
             while offset < total:
                 need = min(CHUNK, total - offset)
-                r = client.read_holding_registers(
+                r = _cc(
+                    client.read_holding_registers,
                     address=base + offset, count=need, slave=int(s))
                 if r is None or r.isError():
                     return {"ok": False, "error": f"modbus_error@{offset}"}

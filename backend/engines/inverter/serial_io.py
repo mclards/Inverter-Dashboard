@@ -16,6 +16,7 @@ uniqueness scan is orchestrated by Node (which already knows the topology
 """
 from __future__ import annotations
 
+import inspect as _inspect
 import struct
 import threading
 import time
@@ -97,16 +98,32 @@ def serial_to_registers(new_serial: str, fmt: str) -> list:
 # ─── Modbus operations (sync — caller MUST hold thread_locks[ip]) ──────────
 
 def _call_client(fn, *args, **kwargs):
-    slave = kwargs.pop("slave", None)
-    if slave is not None:
+    """Invoke a pymodbus method safely across pymodbus 2.5.3 (`unit=` via **kwargs),
+    3.0-3.9 (`slave=` explicit + **kwargs), 3.10+ (`device_id=` explicit), and mocks.
+
+    Inspects the callable's signature first so `**kwargs` never silently swallows
+    an unsupported keyword and defaults to slave/unit 0 (broadcast).
+    """
+    target = kwargs.pop("unit", kwargs.pop("slave", kwargs.pop("device_id", None)))
+    if target is None:
+        return fn(*args, **kwargs)
+    try:
+        params = _inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    for kw in ("slave", "device_id", "unit"):
+        if kw in params:
+            return fn(*args, **{kw: target}, **kwargs)
+    try:
+        return fn(*args, unit=target, **kwargs)
+    except TypeError:
         try:
-            return fn(*args, slave=slave, **kwargs)
+            return fn(*args, slave=target, **kwargs)
         except TypeError:
             try:
-                return fn(*args, device_id=slave, **kwargs)
+                return fn(*args, device_id=target, **kwargs)
             except TypeError:
                 return fn(*args, **kwargs)
-    return fn(*args, **kwargs)
 
 def _do_unlock(client, slave: int) -> None:
     """Send the FC16 unlock frame.  Raises SerialIoError on failure."""

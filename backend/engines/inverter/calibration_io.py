@@ -24,6 +24,7 @@ Safety preflight (always-on):
 """
 from __future__ import annotations
 
+import inspect as _inspect
 import threading
 import time
 from dataclasses import dataclass
@@ -107,21 +108,32 @@ def _signed16(u: int) -> int:
     return u - 0x10000 if u >= 0x8000 else u
 
 def _call_client(fn, *args, **kwargs):
-    """Invoke a pymodbus method across 2.x (`unit=`), 3.x (`slave=`/`device_id=`),
-    and test mocks (`unit=` first so FakeModbusClient stays 100% compatible)."""
+    """Invoke a pymodbus method safely across pymodbus 2.5.3 (`unit=` via **kwargs),
+    3.0-3.9 (`slave=` explicit + **kwargs), 3.10+ (`device_id=` explicit), and mocks.
+
+    Inspects the callable's signature first so `**kwargs` never silently swallows
+    an unsupported keyword and defaults to slave/unit 0 (broadcast).
+    """
     target = kwargs.pop("unit", kwargs.pop("slave", kwargs.pop("device_id", None)))
-    if target is not None:
+    if target is None:
+        return fn(*args, **kwargs)
+    try:
+        params = _inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    for kw in ("slave", "device_id", "unit"):
+        if kw in params:
+            return fn(*args, **{kw: target}, **kwargs)
+    try:
+        return fn(*args, unit=target, **kwargs)
+    except TypeError:
         try:
-            return fn(*args, unit=target, **kwargs)
+            return fn(*args, slave=target, **kwargs)
         except TypeError:
             try:
-                return fn(*args, slave=target, **kwargs)
+                return fn(*args, device_id=target, **kwargs)
             except TypeError:
-                try:
-                    return fn(*args, device_id=target, **kwargs)
-                except TypeError:
-                    return fn(*args, **kwargs)
-    return fn(*args, **kwargs)
+                return fn(*args, **kwargs)
 
 # ─── Modbus operations (sync — caller MUST hold lock) ──────────────────────
 

@@ -30,6 +30,7 @@ try:
     from pymodbus.client import ModbusTcpClient
 except ImportError:
     from pymodbus.client.sync import ModbusTcpClient
+import inspect as _inspect
 import time
 
 # T3.7 + T3.10 fix (Phase 6, 2026-04-14):
@@ -93,19 +94,32 @@ def create_client(ip, port=502, timeout=1.0):
     return client
 
 def _call_modbus(fn, *args, **kwargs):
-    slave = kwargs.pop("slave", kwargs.pop("unit", kwargs.pop("device_id", None)))
-    if slave is not None:
+    """Invoke a pymodbus method safely across pymodbus 2.5.3 (`unit=` via **kwargs),
+    3.0-3.9 (`slave=` explicit + **kwargs), 3.10+ (`device_id=` explicit), and mocks.
+
+    Inspects the callable's signature first so `**kwargs` never silently swallows
+    an unsupported keyword and defaults to slave/unit 0 (broadcast).
+    """
+    target = kwargs.pop("unit", kwargs.pop("slave", kwargs.pop("device_id", None)))
+    if target is None:
+        return fn(*args, **kwargs)
+    try:
+        params = _inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    for kw in ("slave", "device_id", "unit"):
+        if kw in params:
+            return fn(*args, **{kw: target}, **kwargs)
+    try:
+        return fn(*args, unit=target, **kwargs)
+    except TypeError:
         try:
-            return fn(*args, slave=slave, **kwargs)
+            return fn(*args, slave=target, **kwargs)
         except TypeError:
             try:
-                return fn(*args, device_id=slave, **kwargs)
+                return fn(*args, device_id=target, **kwargs)
             except TypeError:
-                try:
-                    return fn(*args, unit=slave, **kwargs)
-                except TypeError:
-                    return fn(*args, **kwargs)
-    return fn(*args, **kwargs)
+                return fn(*args, **kwargs)
 
 def read_input(client, address, count, unit):
     _refresh_timeout(client)

@@ -495,5 +495,60 @@ class TestNodeCheckAndHardwareLimits(unittest.TestCase):
         self.assertIsNone(out2["temp_ci_c"])
         self.assertFalse(out2["temp_ci_fault"])
 
+class TestPymodbusSignatureCompat(unittest.TestCase):
+    """Ensure all _call_client / _call_modbus wrappers never fall back to slave=0
+    when pymodbus 2.5.3 / 3.6.8 / 3.10+ accept **kwargs."""
+
+    def test_all_wrappers_dispatch_correct_slave_kwarg(self):
+        from services import calibration_core as sc_core
+        from services import calibration_io as sc_io
+        from services import serial_io as s_ser
+        from backend.engines.inverter import calibration_core as be_core
+        from backend.engines.inverter import calibration_io as be_io
+        from backend.engines.inverter import serial_io as be_ser
+        from drivers import modbus_tcp as d_tcp
+        try:
+            from backend.engines.inverter.drivers import modbus_tcp as be_tcp
+        except ImportError:
+            import importlib
+            import sys
+            import types
+            from unittest.mock import patch
+            fake_client_mod = types.ModuleType("pymodbus.client")
+            fake_client_mod.ModbusTcpClient = object
+            with patch.dict(sys.modules, {"pymodbus.client": fake_client_mod}):
+                be_tcp = importlib.import_module("backend.engines.inverter.drivers.modbus_tcp")
+
+        def pymodbus36(address, count=1, slave=0, **kwargs):
+            return ("3.6", slave)
+
+        def pymodbus310(address, count=1, device_id=1, **kwargs):
+            return ("3.10", device_id)
+
+        def pymodbus25(address, count=1, **kwargs):
+            return ("2.5", kwargs.get("unit", 0))
+
+        def strict_mock(address, count, unit):
+            return ("mock", unit)
+
+        wrappers = [
+            ("services.calibration_core._call_client", sc_core._call_client),
+            ("services.calibration_io._call_client", sc_io._call_client),
+            ("services.serial_io._call_client", s_ser._call_client),
+            ("backend.engines.inverter.calibration_core._call_client", be_core._call_client),
+            ("backend.engines.inverter.calibration_io._call_client", be_io._call_client),
+            ("backend.engines.inverter.serial_io._call_client", be_ser._call_client),
+            ("drivers.modbus_tcp._call_modbus", d_tcp._call_modbus),
+            ("backend.engines.inverter.drivers.modbus_tcp._call_modbus", be_tcp._call_modbus),
+        ]
+
+        for name, wrap in wrappers:
+            for pass_kw in ("unit", "slave", "device_id"):
+                kw = {pass_kw: 3}
+                self.assertEqual(wrap(pymodbus36, address=0, count=15, **kw), ("3.6", 3), f"{name}({pass_kw}) -> pymodbus36")
+                self.assertEqual(wrap(pymodbus310, address=0, count=15, **kw), ("3.10", 3), f"{name}({pass_kw}) -> pymodbus310")
+                self.assertEqual(wrap(pymodbus25, address=0, count=15, **kw), ("2.5", 3), f"{name}({pass_kw}) -> pymodbus25")
+                self.assertEqual(wrap(strict_mock, address=0, count=15, **kw), ("mock", 3), f"{name}({pass_kw}) -> strict_mock")
+
 if __name__ == "__main__":
     unittest.main()

@@ -588,6 +588,9 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
     ? DEFAULT_ALARM_FLAP_SPACING_MS
     : Math.max(0, Number(opts.flapSpacingMs) || 0);
   const cutoffMs = Number(opts.cutoffMs) || 0;
+  const hasExplicitNow = opts.now != null && Number.isFinite(Number(opts.now));
+  const nowMs = hasExplicitNow ? Number(opts.now) : null;
+  const activeCutoff15d = hasExplicitNow ? (nowMs - FAULT_RECENCY_ACTIVE_DAYS * 86_400_000) : null;
 
   const byBit = {};
   for (const spec of SCORED_ALARM_SPECS) {
@@ -598,6 +601,8 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
       severity: spec.severity,
       pillars: spec.pillars,
       episodes: 0,
+      episodes_15d: hasExplicitNow ? 0 : null,
+      episodes_wear: hasExplicitNow ? 0 : null,
       raw_rows: 0,
       live_active: false,
       last_ts: null,
@@ -662,6 +667,13 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
         if (prevTs == null || flapSpacingMs === 0 || (ts - prevTs) >= flapSpacingMs) {
           entry._accepted_ts.push(ts);
           entry.episodes++;
+          if (hasExplicitNow) {
+            if (isLive || ts >= activeCutoff15d) {
+              entry.episodes_15d++;
+            } else {
+              entry.episodes_wear += computeFaultRecencyFactor(ts, nowMs).factor;
+            }
+          }
           if (episodeLog) {
             episodeLog.push({
               ts,
@@ -678,6 +690,7 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
   }
 
   let totalEpisodes = 0;
+  let totalEpisodes15d = hasExplicitNow ? 0 : null;
   let criticalSeverityEpisodes = 0;
   let faultSeverityEpisodes = 0;
   let liveMask = 0;
@@ -687,6 +700,10 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
   for (const spec of SCORED_ALARM_SPECS) {
     const e = byBit[spec.bit];
     delete e._accepted_ts;
+    if (hasExplicitNow) {
+      e.episodes_wear = Math.round((e.episodes_wear || 0) * 1000) / 1000;
+      totalEpisodes15d += e.episodes_15d;
+    }
     totalEpisodes += e.episodes;
     if (spec.severity === "critical") criticalSeverityEpisodes += e.episodes;
     else faultSeverityEpisodes += e.episodes;
@@ -707,6 +724,7 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
 
   return {
     total_episodes: totalEpisodes,
+    total_episodes_15d: totalEpisodes15d,
     critical_severity_episodes: criticalSeverityEpisodes,
     fault_severity_episodes: faultSeverityEpisodes,
     live_critical_mask: liveMask,
@@ -1061,13 +1079,16 @@ function _finding(severity, pillar, node, text, action, spare = null, meta = nul
 /**
  * computeFaultRecencyFactor(lastEventTsMs, nowMs) → { factor, band, ageDays, label }
  *
- * Discrete historical faults (alarms, stop reasons, K1 chatter) decay in active
- * urgency the longer an inverter runs cleanly without recurrence:
- *   •  0–15 days clean  → factor 1.00 ("active")      — active / recent fault
- *   • 16–30 days clean  → factor 0.60 ("monitoring")  — cooling off; monitor to confirm resolution
- *   • 31–60 days clean  → factor 0.35 ("stabilizing") — >1 month clean; likely resolved
- *   •  >60 days clean   → factor 0.18 ("historical")  — resolved historical wear memory only
+ * Time-weighted fault scoring with unreplaced-hardware wear memory:
+ *   •  t <= 15 days (or live) → w(t) = 1.00 ("active") — scored at 100% weight + safety floors
+ *   •  t > 15 days            → w(t) = 0.04 + 0.31 · exp(-(t - 15) / 30)
+ *        (smooth exponential decay toward a 0.04 asymptotic wear floor; no harsh stale floors)
+ *        - 16–30 days clean  ("monitoring"):  w(16)=0.340, w(22)=0.285, w(30)=0.228
+ *        - 31–60 days clean  ("stabilizing"): w(36)=0.194, w(45)=0.154, w(60)=0.109
+ *        -  >60 days clean   ("historical"):  w(90)=0.065, w(120)=0.049, w(365+)=0.040
  *
+ * Unreplaced IGBTs, AC Contactors (K1), and Cooling hardware retain gentle capped wear
+ * memory (≤12 pts IGBT/K1, ≤5 pts Cooling) until reset via CMS replacement (`reset_baseline=1`).
  * Structural/live metrics (missing Power Blocks, 7d Iac/Vac imbalance, 14d thermal
  * derating/peer ΔT, open NTC, live alarms) NEVER decay because they reflect right now.
  * Returns factor 1.0 ("active") when no timestamp is supplied (unit-test compatibility).
@@ -1091,9 +1112,11 @@ function computeFaultRecencyFactor(lastEventTsMs, nowMs = Date.now()) {
       label: ageDays <= 1 ? "last 24h" : `last ${ageDays}d ago`,
     };
   }
+  const decay = 0.04 + 0.31 * Math.exp(-(ageDays - FAULT_RECENCY_ACTIVE_DAYS) / 30);
+  const factor = Math.round(decay * 1000) / 1000;
   if (ageDays <= FAULT_RECENCY_MONITOR_DAYS) {
     return {
-      factor: 0.60,
+      factor,
       band: "monitoring",
       ageDays,
       label: `last ${ageDays}d ago · monitoring`,
@@ -1101,14 +1124,14 @@ function computeFaultRecencyFactor(lastEventTsMs, nowMs = Date.now()) {
   }
   if (ageDays <= FAULT_RECENCY_STABILIZE_DAYS) {
     return {
-      factor: 0.35,
+      factor,
       band: "stabilizing",
       ageDays,
       label: `${ageDays}d fault-free — stabilizing`,
     };
   }
   return {
-    factor: 0.18,
+    factor,
     band: "historical",
     ageDays,
     label: `${ageDays}d fault-free — resolved`,
@@ -1126,14 +1149,6 @@ function _maxTs(...vals) {
 
 function _decaySeverity(baseSev, band) {
   if (band === "active") return baseSev;
-  if (band === "monitoring") {
-    if (baseSev === "urgent") return "degraded";
-    if (baseSev === "degraded") return "watch";
-    return "watch";
-  }
-  if (band === "stabilizing") {
-    return baseSev === "urgent" ? "watch" : "info";
-  }
   return "info";
 }
 
@@ -1202,6 +1217,7 @@ function computeInverterHealth(inputs = {}) {
   let onlineStageCount = 0;
   let lastParamTsMax = null;
   let totalCriticalAlarms = 0;
+  let totalCriticalAlarms15d = 0;
   let liveCriticalMask = 0;
   const liveCriticalLabels = new Set();
   const invCriticalAlarmBreakdown = {};
@@ -1271,6 +1287,28 @@ function computeInverterHealth(inputs = {}) {
     const recBit8    = computeFaultRecencyFactor(alarms.by_bit[8]?.last_ts, now);
     const recVar     = computeFaultRecencyFactor(stopLastTs.varistors, now);
 
+    // Exact 15-day active counts + time-decayed >15d unreplaced-hardware wear memory
+    const alarm15d = (bit, rec) => {
+      const e = alarms.by_bit[bit];
+      if (!e) return 0;
+      if (e.episodes_15d != null) return Number(e.episodes_15d) || 0;
+      return rec.band === "active" ? (Number(e.episodes) || 0) : 0;
+    };
+    const alarmWear = (bit, rec) => {
+      const e = alarms.by_bit[bit];
+      if (!e) return 0;
+      if (e.episodes_wear != null) return Number(e.episodes_wear) || 0;
+      return rec.band !== "active" ? (Number(e.episodes) || 0) * rec.factor : 0;
+    };
+    const stop15d = (key, rec) => {
+      if (stops.recent_15d && stops.recent_15d[key] != null) return Number(stops.recent_15d[key]) || 0;
+      return rec.band === "active" ? (Number(stops[key]) || 0) : 0;
+    };
+    const stopWear = (key, rec) => {
+      if (stops.wear_gt15d && stops.wear_gt15d[key] != null) return Number(stops.wear_gt15d[key]) || 0;
+      return rec.band !== "active" ? (Number(stops[key]) || 0) * rec.factor : 0;
+    };
+
     const isOnline = Boolean(peer.is_online_now ?? n.is_online_now);
     if (isOnline) {
       anyOnlineStage = true;
@@ -1279,35 +1317,51 @@ function computeInverterHealth(inputs = {}) {
     const ts = peer.last_param_ts_ms ?? n.last_param_ts_ms ?? null;
     if (ts != null && (lastParamTsMax == null || ts > lastParamTsMax)) lastParamTsMax = ts;
 
-    // Aggregate inverter-level critical alarms
+    // Aggregate inverter-level critical alarms (true All-Time + strict 15-day active)
+    const nodeAlarms15d = alarms.total_episodes_15d != null
+      ? (Number(alarms.total_episodes_15d) || 0)
+      : (alarms.active_alarms || []).reduce((sum, a) => {
+          const aRec = computeFaultRecencyFactor(a.last_ts, now);
+          return sum + (a.live_active || aRec.band === "active" ? a.episodes : 0);
+        }, 0);
     totalCriticalAlarms += alarms.total_episodes;
+    totalCriticalAlarms15d += nodeAlarms15d;
     liveCriticalMask |= alarms.live_critical_mask;
     for (const lbl of alarms.live_critical_labels) liveCriticalLabels.add(`N${slave}: ${lbl}`);
     for (const a of alarms.active_alarms) {
       if (!invCriticalAlarmBreakdown[a.bit]) {
         invCriticalAlarmBreakdown[a.bit] = {
           bit: a.bit, hex: a.hex, label: a.label, severity: a.severity,
-          pillars: a.pillars, episodes: 0, live_active: false, nodes: [],
+          pillars: a.pillars, episodes: 0, episodes_15d: 0, live_active: false, nodes: [],
           last_ts: null,
           action: a.action, spare: a.spare,
         };
       }
       const dst = invCriticalAlarmBreakdown[a.bit];
+      const aRec = computeFaultRecencyFactor(a.last_ts, now);
+      const aEp15d = a.episodes_15d != null
+        ? (Number(a.episodes_15d) || 0)
+        : (a.live_active || aRec.band === "active" ? a.episodes : 0);
       dst.episodes += a.episodes;
+      dst.episodes_15d += aEp15d;
       if (a.live_active) dst.live_active = true;
       if (!dst.nodes.includes(slave)) dst.nodes.push(slave);
       dst.last_ts = _maxTs(dst.last_ts, a.last_ts);
     }
 
     // ── Pillar 1: Power Stages / IGBT (node-level) ──
-    // Discrete historical stops/alarms decay cleanly when quiet >15d; live 7d Iac imbalance & YoY drift NEVER decay.
+    // Strict 15-day fault scoring: only faults <=15d (or live) penalize Health %; live 7d Iac imbalance & YoY drift NEVER decay.
     const imbalPct = peer.iac_imbalance_7d_pct ?? n.imbalance_pct ?? null;
     const bit11 = alarms.by_bit[11]?.episodes || 0; // Branch Fault (Manual §19.2: branch 1–3 of power electronics)
     const branchFaults = Math.max(Number(stops.frama || 0), bit11);
+    const thermalStops15d = stop15d("thermal", recThermal);
+    const bit11_15d = alarm15d(11, recFrama);
+    const branchFaults15d = Math.max(stop15d("frama", recFrama), bit11_15d);
+    const piAnaStops15d = stop15d("pi_ana", recPiAna);
     const baseIgbt = igbtHealth.computeHealthScore({
-      thermal_count: Number(stops.thermal || 0) * recThermal.factor,
-      frama_count:   branchFaults * recFrama.factor,
-      pi_ana_count:  Number(stops.pi_ana || 0) * recPiAna.factor,
+      thermal_count: thermalStops15d,
+      frama_count:   branchFaults15d,
+      pi_ana_count:  piAnaStops15d,
       imbalance_pct: imbalPct,
       yoy_drift_c:   n.yoy_drift_c ?? null,
     });
@@ -1321,12 +1375,21 @@ function computeInverterHealth(inputs = {}) {
     const bit4 = alarms.by_bit[4]?.episodes || 0;
     const bit7 = alarms.by_bit[7]?.episodes || 0;
 
-    // Include Inverter Hardware IGBT fault alarms & stop motives (rate-normalized & recency-weighted)
+    const iacInstStops15d = stop15d("iac_inst", recIacInst);
+    const iacRmsStops15d = stop15d("iac_rms", recIacRms);
+    const fatalStops15d = stop15d("error_fatal", recFatal);
+    const bit16Fatal15d = alarm15d(FATAL_ERROR_SYNTHETIC_BIT, recFatal);
+    const totalFatal15d = Math.max(fatalStops15d, bit16Fatal15d);
+    const bit2_15d = alarm15d(2, recBit2);
+    const bit4_15d = alarm15d(4, recIacRms);
+    const bit7_15d = alarm15d(7, recIacInst);
+
+    // Include Inverter Hardware IGBT fault alarms & stop motives (strict 15-day active counts, no All-History rate dilution)
     const igbtAlarmBoost =
-      Math.min(45, (normRate(bit7) * 20 + normRate(stops.iac_inst) * 22) * recIacInst.factor) +
-      Math.min(40, normRate(bit11) * 18 * recFrama.factor) +
-      Math.min(35, (normRate(bit4) * 12 + normRate(stops.iac_rms) * 14) * recIacRms.factor) +
-      Math.min(25, normRate(bit2) * 8 * recBit2.factor);
+      Math.min(45, bit7_15d * 20 + iacInstStops15d * 22) +
+      Math.min(40, bit11_15d * 18) +
+      Math.min(35, bit4_15d * 12 + iacRmsStops15d * 14) +
+      Math.min(25, bit2_15d * 8);
     igbtRisk = _clamp(Math.max(igbtRisk, igbtRisk + igbtAlarmBoost * 0.45));
 
     // Single-factor Watch/Urgent promotion rules (live imbalance stays at 100% weight!)
@@ -1340,11 +1403,10 @@ function computeInverterHealth(inputs = {}) {
       ));
     }
     if (totalFatal > 0) {
-      const fatalFloor = recFatal.band === "active" ? 78
-        : recFatal.band === "monitoring" ? 45
-        : recFatal.band === "stabilizing" ? 26 : 16;
-      igbtRisk = Math.max(igbtRisk, fatalFloor);
-      if (recFatal.band === "active") hardVetoFloor = Math.max(hardVetoFloor, 78);
+      if (totalFatal15d > 0) {
+        igbtRisk = Math.max(igbtRisk, 78);
+        hardVetoFloor = Math.max(hardVetoFloor, 78);
+      }
       const dispCnt = bit16Fatal > 0 ? bit16Fatal : fatalStops;
       const dispRec = bit16Fatal > 0 ? computeFaultRecencyFactor(alarms.by_bit[FATAL_ERROR_SYNTHETIC_BIT]?.last_ts, now) : recFatal;
       if (bit16Fatal > 0 || dispRec.band !== "historical" || dispCnt >= 2) {
@@ -1361,12 +1423,10 @@ function computeInverterHealth(inputs = {}) {
       }
     }
     if (bit7 > 0 || Number(stops.iac_inst || 0) > 0) {
-      const cnt = Math.max(bit7, Number(stops.iac_inst || 0));
-      const iacFloor = recIacInst.band === "active" ? (cnt >= 2 ? 68 : 35)
-        : recIacInst.band === "monitoring" ? (cnt >= 2 ? 38 : 26)
-        : recIacInst.band === "stabilizing" ? (cnt >= 2 ? 22 : 14)
-        : (cnt >= 2 ? 12 : 7);
-      igbtRisk = Math.max(igbtRisk, iacFloor);
+      if (bit7_15d > 0 || iacInstStops15d > 0) {
+        const c15 = Math.max(bit7_15d, iacInstStops15d);
+        igbtRisk = Math.max(igbtRisk, c15 >= 2 ? 68 : 35);
+      }
       const dispCnt = bit7 > 0 ? bit7 : Number(stops.iac_inst || 0);
       const dispRec = bit7 > 0 ? computeFaultRecencyFactor(alarms.by_bit[7]?.last_ts, now) : recIacInst;
       if (bit7 > 0 || dispRec.band !== "historical" || dispCnt >= 2) {
@@ -1383,12 +1443,8 @@ function computeInverterHealth(inputs = {}) {
       }
     }
     if (branchFaults > 0) {
-      if (bit11 > 0) {
-        const brFloor = recFrama.band === "active" ? (branchFaults >= 2 ? 70 : 38)
-          : recFrama.band === "monitoring" ? (branchFaults >= 2 ? 40 : 26)
-          : recFrama.band === "stabilizing" ? (branchFaults >= 2 ? 22 : 14)
-          : (branchFaults >= 2 ? 12 : 7);
-        igbtRisk = Math.max(igbtRisk, brFloor);
+      if (bit11_15d > 0) {
+        igbtRisk = Math.max(igbtRisk, branchFaults15d >= 2 ? 70 : 38);
       }
       const dispCnt = bit11 > 0 ? bit11 : branchFaults;
       const dispRec = bit11 > 0 ? computeFaultRecencyFactor(alarms.by_bit[11]?.last_ts, now) : recFrama;
@@ -1453,19 +1509,36 @@ function computeInverterHealth(inputs = {}) {
       }
     }
 
+    // Time-decayed unreplaced-hardware wear memory (<=12 pts; never triggers stale Watch/Degraded floors)
+    const fatalWear   = Math.max(stopWear("error_fatal", recFatal), alarmWear(FATAL_ERROR_SYNTHETIC_BIT, recFatal));
+    const iacInstWear = Math.max(stopWear("iac_inst", recIacInst), alarmWear(7, recIacInst));
+    const branchWear  = Math.max(stopWear("frama", recFrama), alarmWear(11, recFrama));
+    const iacRmsWear  = Math.max(stopWear("iac_rms", recIacRms), alarmWear(4, recIacRms));
+    const bit2Wear    = alarmWear(2, recBit2);
+    const piAnaWear   = stopWear("pi_ana", recPiAna);
+    const igbtWearRisk = Math.min(
+      12,
+      fatalWear * 16 + (iacInstWear + branchWear) * 11 + (iacRmsWear + bit2Wear + piAnaWear) * 7,
+    );
+    igbtRisk = _clamp(igbtRisk + igbtWearRisk);
+
     igbtNodeRisks.push(igbtRisk);
 
     // ── Pillar 2: AC Switchgear & Contactors (node-level) ──
-    // Discrete K1 stops/alarms/chatter decay when quiet >15d; live 7d Vac/Iac imbalance & 30d Conex cycle rate stay 100%.
+    // Strict 15-day fault scoring: K1 stops/alarms/chatter >15d score 0%; live 7d Vac/Iac imbalance & 30d Conex cycle rate stay 100%.
     // Per Manual AAV2013IQE01_ §19.2 & §19.4.4, K1n contactor faults are under 0x0100 (bit 8) & stop motive 24
     // (0x0800 bit 11 is Power Block Branch Fault, scored in Pillar 1 IGBT above).
     const vacImbalPct = peer.vac_imbalance_7d_pct ?? n.vac_imbalance_pct ?? null;
     const rawK1Alarms = Number(n.contactor_alarm_episodes || 0);
     const rawChatter = Number(n.chatter_count || 0);
+    const contactorStops15d = stop15d("contactor", recK1Stop);
+    const varistorStops15d = stop15d("varistors", recVar);
+    const k1Alarms15d = recK1Al.band === "active" ? rawK1Alarms : 0;
+    const chatter15d = recChatter.band === "active" ? rawChatter : 0;
     const baseAc = acContactor.computeContactorScore({
-      stop_count:          Number(stops.contactor || 0) * recK1Stop.factor,
-      alarm_episode_count: rawK1Alarms * recK1Al.factor,
-      chatter_count:       rawChatter * recChatter.factor,
+      stop_count:          contactorStops15d,
+      alarm_episode_count: k1Alarms15d,
+      chatter_count:       chatter15d,
       vac_imbalance_pct:   vacImbalPct,
       iac_imbalance_pct:   imbalPct,
       cycle_rate_per_day:  n.cycle_rate_per_day ?? null,
@@ -1473,14 +1546,14 @@ function computeInverterHealth(inputs = {}) {
 
     let acRisk = baseAc.score;
     const bit8 = alarms.by_bit[8]?.episodes || 0; // AC Protection Fault (critical)
+    const bit8_15d = alarm15d(8, recBit8);
     const varistorStops = Number(stops.varistors || 0);
     if (bit8 > 0) {
-      const bit8Rate = normRate(bit8) * recBit8.factor;
-      const acProtScore = _clamp(bit8Rate * 14);
-      const bit8Floor = recBit8.band === "active" ? (bit8Rate >= 3 ? 55 : bit8Rate >= 1 ? 26 : 15)
-        : recBit8.band === "monitoring" ? (bit8Rate >= 2 ? 32 : 20)
-        : recBit8.band === "stabilizing" ? 16 : 8;
-      acRisk = _clamp(Math.max(acRisk + Math.min(35, bit8Rate * 12), acProtScore, bit8Floor));
+      if (bit8_15d > 0) {
+        const acProtScore = _clamp(bit8_15d * 14);
+        const bit8Floor = bit8_15d >= 3 ? 55 : 26;
+        acRisk = _clamp(Math.max(acRisk + Math.min(35, bit8_15d * 12), acProtScore, bit8Floor));
+      }
       findings.push(_finding(
         _decaySeverity(normRate(bit8) >= 5 ? "urgent" : normRate(bit8) >= 2 ? "degraded" : "watch", recBit8.band),
         "ac_switchgear", slave,
@@ -1491,10 +1564,9 @@ function computeInverterHealth(inputs = {}) {
       ));
     }
     if (varistorStops > 0) {
-      const varFloor = recVar.band === "active" ? (varistorStops >= 2 ? 75 : 52)
-        : recVar.band === "monitoring" ? 34
-        : recVar.band === "stabilizing" ? 20 : 10;
-      acRisk = Math.max(acRisk, varFloor);
+      if (varistorStops15d > 0) {
+        acRisk = Math.max(acRisk, varistorStops15d >= 2 ? 75 : 52);
+      }
       findings.push(_finding(
         _decaySeverity(varistorStops >= 2 ? "urgent" : "degraded", recVar.band), "ac_switchgear", slave,
         _formatRecencyText(`N${slave} Surge Varistor Failure (×${varistorStops})`, recVar),
@@ -1504,10 +1576,9 @@ function computeInverterHealth(inputs = {}) {
       ));
     }
     if (rawChatter > 0) {
-      const chFloor = recChatter.band === "active" ? (rawChatter >= 2 ? 55 : 32)
-        : recChatter.band === "monitoring" ? (rawChatter >= 2 ? 34 : 24)
-        : recChatter.band === "stabilizing" ? 18 : 10;
-      acRisk = Math.max(acRisk, chFloor);
+      if (chatter15d > 0) {
+        acRisk = Math.max(acRisk, chatter15d >= 2 ? 55 : 32);
+      }
       findings.push(_finding(
         _decaySeverity(rawChatter >= 2 ? "degraded" : "watch", recChatter.band), "ac_switchgear", slave,
         _formatRecencyText(`N${slave} AC Contactor (K1) Chatter (×${rawChatter} short cycles <60 s)`, recChatter),
@@ -1551,6 +1622,17 @@ function computeInverterHealth(inputs = {}) {
         "AC Contactor (K1)",
       ));
     }
+    // Time-decayed contact/switchgear wear memory for unreplaced K1s (<=12 pts; no stale Watch/Degraded floors)
+    const acWearRisk = Math.min(
+      12,
+      alarmWear(8, recBit8) * 11 +
+      stopWear("contactor", recK1Stop) * 10 +
+      stopWear("varistors", recVar) * 14 +
+      (recChatter.band !== "active" ? rawChatter * recChatter.factor * 10 : 0) +
+      (recK1Al.band !== "active" ? rawK1Alarms * recK1Al.factor * 10 : 0),
+    );
+    acRisk = _clamp(acRisk + acWearRisk);
+
     acNodeRisks.push(acRisk);
 
     // ── Pillar 3: Cooling & Thermal System (node-level, clipping-adjusted) ──
@@ -1580,10 +1662,11 @@ function computeInverterHealth(inputs = {}) {
     const tempIntPeerScore = _remap(adjPeerIntDt, 5.0, 15.0);
     const tempIntScore = Math.max(tempIntAbsScore, tempIntPeerScore);
     const derateScore = _remap(derateMin, 30, 240);                // sustained derating only
-    const tripScore = _clamp(Math.max(normRate(thermalStops) * 24, normRate(bit5) * 22) * recThermal.factor);
+    const bit5_15d = alarm15d(5, recThermal);
+    const tripScore = _clamp(Math.max(thermalStops15d * 24, bit5_15d * 22));
 
     const hasThermalFault = (
-      ((thermalStops > 0 || bit5 > 0) && (recThermal.band === "active" || recThermal.band === "monitoring")) ||
+      (thermalStops15d > 0 || bit5_15d > 0) ||
       derateMin >= 90 ||
       Boolean(peer.open_ntc_fault) ||
       (tempIntP95 != null && tempIntP95 >= 74)
@@ -1652,6 +1735,11 @@ function computeInverterHealth(inputs = {}) {
         "Temperature Sensor (NTC)",
       ));
     }
+    // Light time-decayed thermal wear memory (<=5 pts)
+    const coolWear = Math.max(stopWear("thermal", recThermal), alarmWear(5, recThermal));
+    const coolWearRisk = Math.min(5, coolWear * 7);
+    coolRisk = _clamp(coolRisk + coolWearRisk);
+
     coolNodeRisks.push(coolRisk);
 
     // ── External DC Field & Insulation (0% scoring weight — diagnostic info only for Passport) ──
@@ -1754,6 +1842,7 @@ function computeInverterHealth(inputs = {}) {
       conex_lifetime: n.conex_lifetime ?? null,
       cycle_rate_per_day: n.cycle_rate_per_day ?? null,
       critical_alarm_episodes: alarms.total_episodes,
+      critical_alarm_episodes_15d: nodeAlarms15d,
       live_critical_mask: alarms.live_critical_mask,
       top_issue: stageFindings[0]?.text || (nodeTier === "offline" ? "No recent telemetry" : "Normal operation"),
     });
@@ -2090,6 +2179,7 @@ function computeInverterHealth(inputs = {}) {
     nodes: stageSummaries,
     critical_alarms: {
       total_episodes: totalCriticalAlarms,
+      episodes_15d: totalCriticalAlarms15d,
       live_mask: liveCriticalMask,
       live_labels: [...liveCriticalLabels],
       breakdown: Object.values(invCriticalAlarmBreakdown)
@@ -2133,8 +2223,29 @@ function computeInverterHealth(inputs = {}) {
   };
 }
 
+const HEALTH_MODEL_VERSION_CORE = "5b";
+const AHI_METHODOLOGY_REFERENCE = Object.freeze({
+  model_version: HEALTH_MODEL_VERSION_CORE,
+  name: "Asset Health Index (AHI)",
+  short_citation: "ISO 55000/55001 · CIGRE TB 761 · EPRI / UK DNO CNAIM · IEC 61724-1 · INGETEAM AAV2013IQE01_",
+  standards: Object.freeze([
+    Object.freeze({ code: "ISO 55000 / ISO 55001", scope: "Asset management lifecycle & risk-informed condition-based maintenance prioritization" }),
+    Object.freeze({ code: "CIGRE TB 761", scope: "Condition assessment of power equipment — composite Asset Health Index, worst-component dominance guard, and irreversible cumulative wear memory for semiconductors & switching contacts" }),
+    Object.freeze({ code: "EPRI / UK DNO CNAIM", scope: "Common Network Asset Indices Methodology — 0–100% AHI scale and traffic-light intervention tiers (Green >=75% 5-Yr Reliable, Yellow 50–74% Watch/Preventive, Red <50% Priority Intervention)" }),
+    Object.freeze({ code: "IEC 61724-1", scope: "PV system monitoring — daytime solar-window gating (06:00–17:30 PHT), peer-relative normalization, and exclusion of external utility grid & manual-isolation events" }),
+    Object.freeze({ code: "INGETEAM AAV2013IQE01_", scope: "INGECON SUN PMax OEM Manual §19.1–§19.4 — hardware alarm bitmask 0x09B4 + 0x7FFF Fatal Error, 0x1000 manual-stop subtraction, 226.73 kW nominal / 249.41 kW Pmax clipping ceiling, 78 °C derating / 80 °C trip thresholds" }),
+  ]),
+  formulas: Object.freeze({
+    overall: "Overall AHI % = (Active Nodes / 4) × Hardware Subsystem AHI %",
+    subsystem: "Hardware Subsystem AHI % = 100 − max(0.40·R_IGBT + 0.32·R_K1 + 0.28·R_Cool, 0.72·R_worst + 0.28·R_2nd, R_veto)",
+    time_weighting: "w(t) = 1.00 for t <= 15d (or live); w(t) = 0.04 + 0.31·exp(-(t − 15)/30) for t > 15d (unreplaced wear capped <=12 pts IGBT/K1, <=5 pts Cooling; resets to 100% upon CMS replacement with reset_baseline=1)",
+    history_scope: "True All-Time history (hot DB + monthly archive shards; solar window 06:00–17:30 PHT)",
+  }),
+});
+
 module.exports = {
   // Constants
+  AHI_METHODOLOGY_REFERENCE,
   NON_CRITICAL_ALARM_BITS,
   NON_CRITICAL_ALARM_MASK,
   EXTERNAL_DIAGNOSTIC_ALARM_BITS,
@@ -2176,6 +2287,7 @@ module.exports = {
   PWR_RED_BIT_FANS,
   SOLAR_WINDOW_START_MIN,
   SOLAR_WINDOW_END_MIN,
+  FAULT_RECENCY_ACTIVE_DAYS,
   // Pure functions
   stripManualStopMask,
   computeFaultRecencyFactor,

@@ -29856,12 +29856,12 @@ function attachInverterHealthControls() {
       const winTag = winParam === "all" ? "all-history" : `${winParam}d`;
       const nowDt = new Date();
       const todayIso = nowDt.toISOString().split("T")[0];
-      const mmddyyyy = `${String(nowDt.getMonth() + 1).padStart(2, "0")}-${String(nowDt.getDate()).padStart(2, "0")}${nowDt.getFullYear()}`;
+      const manilaIso = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(nowDt);
       if (tab === "inverter" || tab === "pms" || tab === "cms" || tab === "alarms-trend") {
         triggerHealthXlsxDownload(
           xlsxBtn,
           `/api/inverter-health/fleet.xlsx?days=${encodeURIComponent(winParam)}`,
-          `${mmddyyyy} Executive Inverter Health Report.xlsx`,
+          `${manilaIso} ADSI Inverter Asset Health Index (AHI) Report.xlsx`,
         );
       } else if (tab === "contactor") {
         triggerHealthXlsxDownload(
@@ -30084,7 +30084,7 @@ function renderCriticalAlarmsTrendWorkspace(data) {
     const vCls = _catVerdictClass(r.verdict);
     const quietText = r.days_quiet != null ? `${r.days_quiet} d` : "—";
     return `
-      <tr class="cat-row-link" data-inverter="${Number(r.inverter)}" title="Click to open ${escapeHtmlForPe(r.label)} Health Passport">
+      <tr class="cat-row-link" data-inverter="${Number(r.inverter)}" title="Click to open ${escapeHtmlForPe(r.label)} AHI Assessment">
         <td>${idx + 1}</td>
         <td><b>${escapeHtmlForPe(r.label)}</b></td>
         <td>${escapeHtmlForPe(r.status || "—")}</td>
@@ -30180,7 +30180,7 @@ function renderCriticalAlarmsTrendWorkspace(data) {
 
     <div class="inv-hl-section-head">
       <span>1. Per-Inverter Monthly Critical Alarms &amp; 90-Day Trend (All 27 Units)</span>
-      <span style="font-size:11px;color:var(--text3);font-weight:500">Worsening first, then Improving &amp; Clean · Click a row to open Health Passport</span>
+      <span style="font-size:11px;color:var(--text3);font-weight:500">Worsening first, then Improving &amp; Clean · Click a row to open AHI Assessment</span>
     </div>
     <div class="cat-table-wrap" style="margin-bottom:14px">
       <table class="cat-table" id="catInverterTable">
@@ -30383,7 +30383,7 @@ function renderInverterHealthKpiStrip(data) {
   };
   const spanText = cov.earliest_date ? `Since ${cov.earliest_date}` : "";
   const summaryHtml = `
-    <span class="inv-htoolbar-item" title="Average Overall Health across all fleet inverters — Overall Health % = (Active Nodes / 4) × Hardware Subsystem Health % (40% IGBT, 32% AC K1, 28% Cooling)">Avg Health <b>${avgHealth}</b></span>
+    <span class="inv-htoolbar-item" title="Average Asset Health Index (AHI) across all fleet inverters — Overall AHI % = (Active Nodes / 4) × Hardware Subsystem AHI % (15d active faults + w(t)=0.04+0.31·exp(-(t-15)/30) unreplaced wear + live telemetry; 40% IGBT, 32% AC K1, 28% Cooling). Standards: ISO 55000 · CIGRE TB 761 · EPRI/CNAIM · IEC 61724-1 · INGETEAM AAV2013IQE01_.">Avg AHI <b>${avgHealth}</b></span>
     <span class="inv-htoolbar-sep" aria-hidden="true"></span>
     <span class="inv-htoolbar-item" title="Active nodes out of ${s.total_bays || 108} total (${lostMw} MW max capacity unavailable)">Nodes <b>${s.total_active_stages || 0}/${s.total_bays || 108}</b> <span class="inv-htoolbar-note">(-${lostMw} MW max)</span></span>
     ${spanText ? `<span class="inv-htoolbar-sep" aria-hidden="true"></span><span class="inv-htoolbar-span" title="Plant history span">${escapeHtmlForPe(spanText)}</span>` : ""}
@@ -30486,12 +30486,12 @@ function renderInverterHealthGrid(data) {
         <th class="col-rank">#</th>
         <th class="col-inv">Inverter</th>
         <th class="col-status">Status</th>
-        <th class="col-health" title="Overall Health % = (Active Nodes / 4) × Hardware Subsystem Health % (40% IGBT, 32% AC K1, 28% Cooling, worst-subsystem guarded)">Health</th>
+        <th class="col-health" title="Overall AHI % = (Active Nodes / 4) × Hardware Subsystem AHI % (15d active faults + w(t)=0.04+0.31·exp(-(t-15)/30) unreplaced wear + live telemetry; 40% IGBT, 32% AC K1, 28% Cooling). Standards: ISO 55000 · CIGRE TB 761 · EPRI/CNAIM · IEC 61724-1 · INGETEAM AAV2013IQE01_.">AHI</th>
         <th class="col-stages">Nodes (N1–N4)</th>
         <th class="col-num" title="Power Nodes / IGBT health">IGBT</th>
         <th class="col-num" title="AC Switchgear / K1 health">AC/K1</th>
         <th class="col-num" title="Cooling &amp; Thermal health">Cool</th>
-        <th class="col-num" title="Inverter hardware critical alarm episodes (excluding external grid, DC field, and comms noise)">Alarms</th>
+        <th class="col-num" title="All-Time confirmed inverter hardware critical alarms (15-day active faults at 100% weight; &gt;15d decays as wear memory until replaced via CMS).">Alarms</th>
         <th class="col-outlook" title="5-Year Reliability Outlook &amp; Alert Tier">5-Yr Outlook</th>
         <th class="col-issue">Primary Issue</th>
       </tr>
@@ -30559,8 +30559,10 @@ function renderInverterHealthGrid(data) {
     const stagesCount = isDecomm ? "DECOMM" : `${inv.future_proofing?.configured_stages ?? 0}/4`;
 
     const critCount = inv.critical_alarms?.total_episodes || 0;
+    const critCount15d = inv.critical_alarms?.episodes_15d ?? null;
     const alarmBd = Array.isArray(inv.critical_alarms?.breakdown) ? inv.critical_alarms.breakdown : [];
     let alarmSummaryShort = "";
+    let alarmCellTip = "";
     if (!isDecomm && !isOos && critCount > 0 && alarmBd.length > 0) {
       const alList = `${alarmBd.slice(0, 3).map((b) => `${b.label} ×${b.episodes}${Array.isArray(b.nodes) && b.nodes.length ? ` (${b.nodes.map((n) => `N${n}`).join(",")})` : ""}`).join("; ")}${alarmBd.length > 3 ? ` +${alarmBd.length - 3} more` : ""}`;
       const anyLive = alarmBd.some((b) => b.live_active);
@@ -30568,12 +30570,15 @@ function renderInverterHealthGrid(data) {
         const d = b.days_since != null && Number.isFinite(Number(b.days_since)) ? Number(b.days_since) : null;
         return d == null ? acc : (acc == null || d < acc ? d : acc);
       }, null);
-      if (anyLive || (minDays != null && minDays <= 15)) {
+      if (anyLive || (critCount15d != null ? critCount15d > 0 : (minDays != null && minDays <= 15))) {
         alarmSummaryShort = `Critical Faults: ${critCount} — ${alList}`;
+        alarmCellTip = alarmSummaryShort;
       } else if (minDays != null) {
         alarmSummaryShort = `Prior Faults: ${critCount} (0 in 15d · last ${minDays}d) — ${alList}`;
+        alarmCellTip = `${critCount} all-time · 0 in last 15d (decayed wear memory only until replaced) · last ${minDays}d — ${alList}`;
       } else {
         alarmSummaryShort = `Critical Faults: ${critCount} — ${alList}`;
+        alarmCellTip = alarmSummaryShort;
       }
     }
     const primaryBase = inv.top_findings?.[0]?.text || "Healthy — no active critical inverter faults";
@@ -30606,7 +30611,7 @@ function renderInverterHealthGrid(data) {
       ${pillarCell(inv, "igbt")}
       ${pillarCell(inv, "ac_switchgear")}
       ${pillarCell(inv, "cooling")}
-      <td class="col-num ${critCount > 0 ? "p-alarms" : "p-muted"}" title="${escapeHtmlForPe(alarmSummaryShort || "No solar-window hardware alarms")}">${critCount}</td>
+      <td class="col-num ${critCount > 0 ? "p-alarms" : "p-muted"}" title="${escapeHtmlForPe(alarmCellTip || "No solar-window hardware alarms")}">${critCount}</td>
       <td class="col-outlook" title="${escapeHtmlForPe(`${inv.alert_tier || ""} — ${inv.five_yr_outlook || ""}`)}"><span class="ih-outlook-pill ${inv.alert_tier === "RED FLAG" ? "tier-red" : (inv.alert_tier === "YELLOW ALERT" ? "tier-yellow" : "tier-green")}">${escapeHtmlForPe(inv.five_yr_outlook || "—")}</span></td>
       <td class="col-issue sev-${primarySev}" title="${escapeHtmlForPe(primaryTooltip)}">${escapeHtmlForPe(primaryFinding)}</td>
     `;
@@ -30629,16 +30634,16 @@ async function renderInverterHealthPassport(invNum) {
   const panel = $("igbtDetailPanel");
   if (!panel) return;
   try {
-    showToast(`Loading Inverter ${invNum} Health Passport...`, "info", 0);
+    showToast(`Loading Inverter ${invNum} AHI Assessment...`, "info", 0);
     const winParam = getInverterHealthWindowParam();
     const res = await fetch(`/api/inverter-health/${invNum}?days=${encodeURIComponent(winParam)}&_t=${Date.now()}`);
     const data = await res.json();
-    if (!data.ok || !data.inverter) throw new Error(data.error || "Failed to load passport");
+    if (!data.ok || !data.inverter) throw new Error(data.error || "Failed to load AHI assessment");
 
     const inv = data.inverter;
     const headerLabel = $("igbtDetailNodeId");
     if (headerLabel) {
-      headerLabel.textContent = `Inverter ${String(inv.inverter).padStart(2, "0")} · Health Passport`;
+      headerLabel.textContent = `Inverter ${String(inv.inverter).padStart(2, "0")} · AHI Assessment`;
     }
 
     const _hwSubKeys = new Set(["igbt", "ac_switchgear", "cooling"]);
@@ -30799,9 +30804,9 @@ async function renderInverterHealthPassport(invNum) {
           ${decommBannerHtml}
           <div class="ihp-header-actions">
             <button id="btnExportInvPassportXlsx" class="btn btn-accent btn-xs" type="button">
-              <span class="mdi mdi-file-excel-outline"></span><span>Export Passport (.xlsx)</span>
+              <span class="mdi mdi-file-excel-outline"></span><span>Export AHI (.xlsx)</span>
             </button>
-            <button id="btnPrintInvPassport" class="btn btn-outline btn-xs" type="button" title="Open visual Passport with live graph for Print / Save as PDF">
+            <button id="btnPrintInvPassport" class="btn btn-outline btn-xs" type="button" title="Open visual AHI Assessment with live graph for Print / Save as PDF">
               <span class="mdi mdi-printer-outline"></span><span>Print / PDF</span>
             </button>
           </div>
@@ -30955,6 +30960,16 @@ async function renderInverterHealthPassport(invNum) {
           </div>
           <div id="ihpMaintLogList" style="margin-top:6px;">${renderMaintItems("all")}</div>
         </div>
+
+        <details class="ihp-ref-details" style="margin:10px 0 4px;padding:8px 10px;border:1px solid var(--border);border-radius:6px;font-size:10.5px;color:var(--text2);">
+          <summary style="cursor:pointer;font-weight:600;color:var(--text);">AHI Standards &amp; Formula Reference (Model v${escapeHtmlForPe(data.ahi_reference?.model_version || "5b")})</summary>
+          <div style="margin-top:6px;line-height:1.45;">
+            <div><b>Overall:</b> ${escapeHtmlForPe(data.ahi_reference?.formulas?.overall || "Overall AHI % = (Active Nodes / 4) × Hardware Subsystem AHI %")}</div>
+            <div><b>Subsystems:</b> ${escapeHtmlForPe(data.ahi_reference?.formulas?.subsystem || "100 − max(0.40·R_IGBT + 0.32·R_K1 + 0.28·R_Cool, 0.72·R_worst + 0.28·R_2nd, R_veto)")}</div>
+            <div><b>Time-Weighting:</b> ${escapeHtmlForPe(data.ahi_reference?.formulas?.time_weighting || "w(t) = 1.00 (t <= 15d/live); w(t) = 0.04 + 0.31·exp(-(t − 15)/30) (t > 15d; unreplaced wear capped <=12 pts IGBT/K1, <=5 pts Cooling; resets on CMS replacement)")}</div>
+            <div style="margin-top:4px;color:var(--text3);"><b>Standards:</b> ${escapeHtmlForPe(data.ahi_reference?.short_citation || "ISO 55000/55001 · CIGRE TB 761 · EPRI / UK DNO CNAIM · IEC 61724-1 · INGETEAM AAV2013IQE01_")}</div>
+          </div>
+        </details>
       `;
 
       const bindPassportDeleteButtons = () => {
@@ -31013,10 +31028,11 @@ async function renderInverterHealthPassport(invNum) {
       if (expBtn) {
         expBtn.addEventListener("click", () => {
           const invTag = `INV${String(inv.inverter).padStart(2, "0")}`;
+          const manilaIso = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
           triggerHealthXlsxDownload(
             expBtn,
             `/api/inverter-health/${inv.inverter}/passport.xlsx?days=${encodeURIComponent(getInverterHealthWindowParam())}`,
-            `adsi-health-passport-${invTag}-${new Date().toISOString().split("T")[0]}.xlsx`,
+            `${manilaIso} ADSI ${invTag} Asset Health Index (AHI) Assessment.xlsx`,
           );
         });
       }
@@ -31177,7 +31193,7 @@ async function renderInverterHealthPassport(invNum) {
   } catch (err) {
     console.error("[inv-health] passport failed:", err);
     hideToast();
-    showToast("Error: " + (err?.message || "Failed to load passport"), "error", 6000);
+    showToast("Error: " + (err?.message || "Failed to load AHI assessment"), "error", 6000);
   } finally {
     hideToast();
   }
@@ -31415,7 +31431,7 @@ function printInverterHealthPassport(data) {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Inverter ${invNum} · Health Passport — ADSI Solar Plant</title>
+<title>Inverter ${invNum} · Asset Health Index (AHI) Assessment — ADSI Solar Plant</title>
 <style>
   @page { size: A4 portrait; margin: 10mm; }
   * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
@@ -31536,7 +31552,7 @@ function printInverterHealthPassport(data) {
 </head>
 <body>
   <div class="toolbar no-print">
-    <div><b>Inverter ${invNum} · Health Passport</b> — Visual Export Preview</div>
+    <div><b>Inverter ${invNum} · Asset Health Index (AHI) Assessment</b> — Visual Export Preview</div>
     <div class="toolbar-actions">
       <button type="button" class="tb-btn" id="btnToggleTheme">Switch to Light Print</button>
       <button type="button" class="tb-btn primary" id="btnDoPrint">Print / Save as PDF</button>
@@ -31545,7 +31561,7 @@ function printInverterHealthPassport(data) {
   </div>
   <div class="sheet">
     <div class="top-bar">
-      <div class="top-title">Inverter ${invNum} · Health Passport</div>
+      <div class="top-title">Inverter ${invNum} · Asset Health Index (AHI) Assessment</div>
       <div class="top-meta">IP: ${esc(inv.ip || "—")} · Window: ${esc(data.window_label || "All History")} · Generated: ${esc(fmtManila(data.generated_at_ms || Date.now()))}</div>
     </div>
 
@@ -31618,6 +31634,8 @@ function printInverterHealthPassport(data) {
       <div class="sec-title">Recent PMS &amp; CMS Log (${(data.maintenance_log || []).length} total)</div>
       ${maintSectionHtml}
     </div>
+
+    <div style="margin-top:8px;text-align:center;font-size:9px;color:#64748b;">Model v${esc(data.ahi_reference?.model_version || "5b")} · ${esc(data.ahi_reference?.short_citation || "ISO 55000/55001 · CIGRE TB 761 · EPRI / UK DNO CNAIM · IEC 61724-1 · INGETEAM AAV2013IQE01_")}</div>
   </div>
 </body>
 </html>`;
@@ -33171,7 +33189,7 @@ function applyInverterCardHealthBadges(inverters) {
         shortLbl.textContent = "DEC";
         pill.appendChild(lbl);
         pill.appendChild(shortLbl);
-        const topReason = inv.top_findings?.[0]?.text || "Decommissioned — click to open Passport";
+        const topReason = inv.top_findings?.[0]?.text || "Decommissioned — click to open AHI Assessment";
         pill.title = `Inverter ${inv.inverter}: ${topReason}`;
       } else if (isCardOos) {
         const lbl = document.createElement("span");
@@ -33182,7 +33200,7 @@ function applyInverterCardHealthBadges(inverters) {
         shortLbl.textContent = "OOS";
         pill.appendChild(lbl);
         pill.appendChild(shortLbl);
-        const topReason = inv.top_findings?.[0]?.text || "Out of service — click to open Passport";
+        const topReason = inv.top_findings?.[0]?.text || "Out of service — click to open AHI Assessment";
         pill.title = `Inverter ${inv.inverter}: ${topReason}`;
       } else {
         const lbl = document.createElement("span");
@@ -33195,8 +33213,8 @@ function applyInverterCardHealthBadges(inverters) {
           pct.textContent = `${Math.round(inv.health_pct)}%`;
           pill.appendChild(pct);
         }
-        const topReason = inv.top_findings?.[0]?.text || "Click to open Inverter Health Passport";
-        pill.title = `Inverter Health: ${inv.tier_label} (${inv.health_pct ?? "—"}%) — ${topReason}`;
+        const topReason = inv.top_findings?.[0]?.text || "Click to open AHI Assessment";
+        pill.title = `Inverter AHI: ${inv.tier_label} (${inv.health_pct ?? "—"}%) — ${topReason}`;
       }
       pill.setAttribute("aria-label", pill.title);
     } else if (pill) {
@@ -34778,9 +34796,8 @@ function attachExportListeners() {
       } else {
         url = `/api/inverter-health/fleet.${fmt}?days=${encodeURIComponent(w)}`;
         if (fmt === "xlsx") {
-          const d = new Date();
-          const mmddyyyy = `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}${d.getFullYear()}`;
-          fallback = `${mmddyyyy} Executive Inverter Health Report.xlsx`;
+          const manilaIso = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+          fallback = `${manilaIso} ADSI Inverter Asset Health Index (AHI) Report.xlsx`;
         } else {
           fallback = `adsi-inverter-health-fleet-${winTag}-${today()}.${fmt}`;
         }

@@ -719,9 +719,12 @@ function _eIsPeriodAfterDate(period, sinceDate) {
 }
 function formatExecutiveReportFilename(ms = Date.now()) {
   const iso = _fmtManilaDate(Number(ms) || Date.now());
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  const tag = m ? `${m[2]}-${m[3]}${m[1]}` : iso;
-  return `${tag} Executive Inverter Health Report.xlsx`;
+  return `${iso} ADSI Inverter Asset Health Index (AHI) Report.xlsx`;
+}
+function formatUnitAssessmentFilename(inverterNum, ms = Date.now()) {
+  const iso = _fmtManilaDate(Number(ms) || Date.now());
+  const invTag = `INV${String(Number(inverterNum) || 0).padStart(2, "0")}`;
+  return `${iso} ADSI ${invTag} Asset Health Index (AHI) Assessment.xlsx`;
 }
 function _eSafeText(v) {
   if (v == null) return "";
@@ -1530,19 +1533,19 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const subEntries = [
     {
       lbl: "Power Module IGBTs", val: avgIgbt, formula: `ROUND(M${SC_TOTAL_ROW},1)`, weight: wPct("igbt", 0.40),
-      basis: "Indirect Power Block bridge diagnostics: phase-branch trips (0800H / FRAMA1–3), overcurrent (0080H, 0010H), current saturation (0004H), fatal lockouts (7FFFH), & live 7d 3-phase current imbalance (Iac1–3); no direct silicon die probes.",
+      basis: "15d active faults + time-decayed unreplaced wear + live 7d Iac1–3 imbalance (0800H/FRAMA, 0080H, 0010H, 0004H, 7FFFH); resets on CMS replacement.",
     },
     {
       lbl: "AC Contactors (K1)", val: avgAc, formula: `ROUND(N${SC_TOTAL_ROW},1)`, weight: wPct("ac_switchgear", 0.32),
-      basis: "AC protection & contactor trips (0100H, K1n/breakers/fuses/varistors), short-cycle chatter (<60 s), live 3-phase voltage/current imbalance (Vac1–3 / Iac1–3), & daily K1 switching rate (Conex).",
+      basis: "15d active faults + time-decayed unreplaced wear + live Vac1–3/Iac1–3 imbalance & Conex cycling (0100H, K1n/breakers/fuses/varistors, chatter <60 s); resets on CMS replacement.",
     },
     {
       lbl: "Cooling & Thermal", val: avgCool, formula: `ROUND(O${SC_TOTAL_ROW},1)`, weight: wPct("cooling", 0.28),
-      basis: "Power Block heatsink (TempCI) & cabinet (TempInt) temperatures (clipping-adjusted for <4-node units), sustained thermal power derating, overtemperature trips (0020H >80 °C), & open NTC sensor faults.",
+      basis: "15d active overtemperature trips (0020H >80 °C) + light wear decay + live 14d TempCI/TempInt (clipping-adjusted), thermal derating & open NTC.",
     },
     {
       lbl: "Node Capacity Factor", val: fleetCapPct, formula: `ROUND(${activeStages}/${totalBays}*100,1)`, weight: "× (Active/4)",
-      basis: "Multiplicative capacity factor applied to Hardware Subsystem Health: Overall Health % = (Active Nodes / 4) × Hardware Subsystem Health % (4/4 = ×1.00, 3/4 = ×0.75 Watch, 2/4 = ×0.50 Red Flag, 0/4 = ×0.00). Excluded from the Hardware Subsystem chart above.",
+      basis: "Multiplicative capacity factor applied to Hardware Subsystem AHI: Overall AHI % = (Active Nodes / 4) × Hardware Subsystem AHI % (4/4 = ×1.00, 3/4 = ×0.75 Watch, 2/4 = ×0.50 Red Flag, 0/4 = ×0.00). Excluded from the Hardware Subsystem chart above.",
     },
   ];
   const HARDWARE_SUB_COUNT = 3; // First 3 rows are physical hardware subsystems; row 4 is the multiplicative factor.
@@ -1571,7 +1574,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   wsExec.mergeCells("B2:O2"); wsExec.mergeCells("P2:R2");
   const er2 = wsExec.getRow(2); er2.height = 35;
   for (let c = 2; c <= 18; c++) er2.getCell(c).fill = _eFill(EC.navyDeep);
-  er2.getCell(2).value = `${plantName} — FLEET INVERTER HEALTH & RELIABILITY REPORT`;
+  er2.getCell(2).value = `${plantName} — INVERTER ASSET HEALTH INDEX (AHI) REPORT`;
   er2.getCell(2).font = _eFont(15.5, { bold: true, color: EC.white }); er2.getCell(2).alignment = { vertical: "middle", horizontal: "left", indent: 1 };
   er2.getCell(16).value = "EXECUTIVE SUMMARY";
   er2.getCell(16).font = _eFont(11.5, { bold: true, color: EC.goldText }); er2.getCell(16).alignment = { vertical: "middle", horizontal: "right", indent: 1 };
@@ -1593,7 +1596,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   // 7 Equal-Width Executive KPI Cards
   const kpiCards = [
     {
-      c1: 2, c2: 4, accent: EC.greenBadge, label: "FLEET HEALTH INDEX",
+      c1: 2, c2: 4, accent: EC.greenBadge, label: "FLEET ASSET HEALTH INDEX (AHI)",
       val: { formula: `'Fleet Scorecard'!F${SC_TOTAL_ROW}`, result: avgHealth },
       numFmt: '0.0"%"', valColor: EC.navyDeep, sub: `${invCount} Fleet Units (${opCount} Operating · ${healthyCount} Healthy)`,
     },
@@ -1863,7 +1866,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const basSecRow = curExecRow++;
   wsExec.mergeCells(basSecRow, 2, basSecRow, 18); wsExec.getRow(basSecRow).height = 19;
   for (let c = 2; c <= 18; c++) wsExec.getRow(basSecRow).getCell(c).border = { bottom: { style: "medium", color: { argb: EC.navyDeep } } };
-  wsExec.getRow(basSecRow).getCell(2).value = "OVERALL HEALTH FORMULA & HARDWARE SUBSYSTEM BASIS";
+  wsExec.getRow(basSecRow).getCell(2).value = "ASSET HEALTH INDEX (AHI) FORMULA & SUBSYSTEM BASIS";
   wsExec.getRow(basSecRow).getCell(2).font = _eFont(10.5, { bold: true, color: EC.navyDeep });
 
   const basColRow = curExecRow++; wsExec.getRow(basColRow).height = 20;
@@ -1901,7 +1904,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     { key: "ip",      label: "IP Address",         width: 15.0, align: "center" },
     { key: "status",  label: "Status",             width: 14.5, align: "center" },
     { key: "alert",   label: "Alert Tier",         width: 14.5, align: "center" },
-    { key: "health",  label: "Health %",           width: 10.5, align: "center" },
+    { key: "health",  label: "AHI %",              width: 10.5, align: "center" },
     { key: "trend",   label: "7d Change",          width: 10.5, align: "center" },
     { key: "nodes",   label: "Nodes",              width: 8.5,  align: "center" },
     { key: "n1",      label: "N1",                 width: 6.5,  align: "center" },
@@ -1924,7 +1927,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
   _eWriteSheetBanner(
     wsSc, scCols.length,
-    `${plantName} — COMPLETE FLEET INVERTER HEALTH SCORECARD (${invCount} UNITS)`,
+    `${plantName} — COMPLETE FLEET ASSET HEALTH INDEX (AHI) SCORECARD (${invCount} UNITS)`,
     `Ranked highest priority (lowest health) first  |  Data Through: ${dataAsOfDate} (Last Full Day)  |  Generated: ${generatedPht}`,
   );
 
@@ -3106,7 +3109,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         {
           name: "FleetHealthRankingChart", fromCol: 1, fromRow: 8, toCol: 13, toRow: 23,
           chartXml: _buildExecFleetColumnChartXml({
-            title: "Fleet Health Score by Inverter (Lowest to Highest Health)",
+            title: "Fleet Asset Health Index (AHI) by Inverter (Lowest to Highest)",
             sheetName: "Fleet Scorecard",
             startRow: SC_DATA_START, endRow: SC_DATA_END,
             catCol: "B", valCol: "F",
@@ -3116,7 +3119,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         {
           name: "SubsystemHealthChart", fromCol: 13, fromRow: 8, toCol: 18, toRow: 23,
           chartXml: _buildExecSubsystemBarChartXml({
-            title: "Fleet Average Hardware Subsystem Health",
+            title: "Fleet Average Hardware Subsystem AHI",
             sheetName: "Fleet Scorecard",
             startRow: SC_SUB_START, endRow: SC_SUB_START + HARDWARE_SUB_COUNT - 1,
             catCol: "B", valCol: "F",
@@ -3619,7 +3622,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   _writeSheetTitleBlock(
     wsSum,
     totalCols,
-    `${plantName} - ${invTag} INVERTER HEALTH PASSPORT`,
+    `${plantName} - ${invTag} INVERTER ASSET HEALTH INDEX (AHI) ASSESSMENT`,
     `IP: ${inv.ip || "-"} | ${passStatusSub} | Window: ${winLabel} | Generated: ${generatedPht} PHT`,
   );
 
@@ -3650,7 +3653,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   const heroCards = [
     {
       c1: 1, c2: 2,
-      label: "OVERALL HEALTH",
+      label: "OVERALL AHI",
       value: heroScoreVal,
       numFmt: heroScoreFmt,
       sub: String(inv.tier_label || inv.tier || "Offline").toUpperCase(),
@@ -4637,4 +4640,5 @@ module.exports = {
   buildIgbtFleetXlsx,
   buildContactorFleetXlsx,
   formatExecutiveReportFilename,
+  formatUnitAssessmentFilename,
 };

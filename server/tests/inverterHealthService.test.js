@@ -377,7 +377,11 @@ async function run() {
       const inv3_all = fleetAll.inverters.find((i) => i.inverter === 3);
       assert.strictEqual(inv3_30.critical_alarms.total_episodes, 0, "30d window should not include 2025-11 shard");
       assert.strictEqual(inv3_all.critical_alarms.total_episodes, 2, "All History must merge 2025-11 archive shard Contactor K1 faults while excluding 0x0400");
-      assert.ok(inv3_all.risk_score > inv3_30.risk_score, "Archive faults must raise All-History risk score");
+      assert.strictEqual(inv3_all.critical_alarms.episodes_15d, 0, "2025-11 archive faults are >15d old and must have 0 episodes_15d");
+      assert.ok(inv3_all.risk_score > inv3_30.risk_score, "Unreplaced >15d archive faults must retain gentle residual wear memory (not fake 100%)");
+      assert.strictEqual(inv3_all.tier, "healthy", "Old archive faults alone must never falsely degrade a clean inverter");
+      assert.ok(inv3_all.health_pct >= 95, `Expected clean inverter with old archive faults to stay >=95% health, got ${inv3_all.health_pct}`);
+      assert.strictEqual(fleetAll.scoring_fault_window_days, 15, "Fleet payload must report scoring_fault_window_days=15");
 
       // INV 2 only had non-critical 0x0001 and 0x8000 alarms -> MUST remain Healthy with 0 critical episodes
       const inv2 = fleetAll.inverters.find((i) => i.inverter === 2);
@@ -467,11 +471,17 @@ async function run() {
       const fleet = svc.computeFleetInverterHealth(ctx, { windowDays: "all", now, includeExportEvents: true });
       const passport = svc.computeSingleInverterPassport(ctx, 1, { windowDays: "all", now, allEvents: true });
 
-      // 0. Exact MM-DDYYYY Executive filename format (Manila local date)
+      // 0. Exact YYYY-MM-DD ISO AHI filenames (Manila local date; no "Passport" term)
       assert.strictEqual(
         xlsx.formatExecutiveReportFilename(Date.UTC(2026, 11, 11, 13, 0, 0)),
-        "12-112026 Executive Inverter Health Report.xlsx",
+        "2026-12-11 ADSI Inverter Asset Health Index (AHI) Report.xlsx",
       );
+      assert.strictEqual(
+        xlsx.formatUnitAssessmentFilename(1, Date.UTC(2026, 11, 11, 13, 0, 0)),
+        "2026-12-11 ADSI INV01 Asset Health Index (AHI) Assessment.xlsx",
+      );
+      assert.strictEqual(fleet.ahi_reference?.model_version, "5b");
+      assert.strictEqual(passport.ahi_reference?.model_version, "5b");
 
       // 1. 8-Sheet Executive Fleet XLSX (Executive Summary + 2 live charts + Fleet Scorecard + 6 historical/trend sheets)
       const fleetBuf = await xlsx.buildFleetInverterHealthXlsx(fleet);
@@ -489,8 +499,8 @@ async function run() {
 
       // Sheet 1: Executive Summary (7 equal-width KPI cards incl. Pnominal MWac, 2 native charts, Priority Register, Governance Strip, Subsystem Health Basis, NO footer)
       const execWs = wbFleet.getWorksheet("Executive Summary");
-      assert.ok(String(execWs.getCell(2, 2).value).includes("FLEET INVERTER HEALTH & RELIABILITY REPORT"));
-      assert.strictEqual(execWs.getCell(5, 2).value, "FLEET HEALTH INDEX");
+      assert.ok(String(execWs.getCell(2, 2).value).includes("INVERTER ASSET HEALTH INDEX (AHI) REPORT"));
+      assert.strictEqual(execWs.getCell(5, 2).value, "FLEET ASSET HEALTH INDEX (AHI)");
       assert.strictEqual(execWs.getCell(5, 5).value, "OPERATING UNITS");
       assert.strictEqual(execWs.getCell(5, 8).value, "ACTIVE POWER NODES");
       assert.strictEqual(execWs.getCell(5, 11).value, "PNOMINAL (MWac)");
@@ -514,8 +524,8 @@ async function run() {
       const fChart2Xml = await fleetZip.file("xl/charts/chart2.xml").async("string");
       const fChart3Xml = await fleetZip.file("xl/charts/chart3.xml").async("string");
       const fChart4Xml = await fleetZip.file("xl/charts/chart4.xml").async("string");
-      assert.ok(fChart1Xml.includes("Fleet Health Score by Inverter (Lowest to Highest Health)"));
-      assert.ok(fChart2Xml.includes("Fleet Average Hardware Subsystem Health"));
+      assert.ok(fChart1Xml.includes("Fleet Asset Health Index (AHI) by Inverter (Lowest to Highest)"));
+      assert.ok(fChart2Xml.includes("Fleet Average Hardware Subsystem AHI"));
       assert.ok(fChart2Xml.includes("Power Module IGBTs") && fChart2Xml.includes("AC Contactors (K1)") && fChart2Xml.includes("Cooling &amp; Thermal"));
       assert.ok(!fChart2Xml.includes("Inverter Capacity") && !fChart2Xml.includes("Node Capacity Factor"), "Capacity factor must NOT appear inside the Hardware Subsystem chart");
       assert.ok(fChart3Xml.includes("Fleet Monthly Confirmed Critical Faults"));
@@ -526,7 +536,7 @@ async function run() {
       const scEndRow = 8 + fleet.inverters.length;
       const scTotRow = scEndRow + 1;
       const scSubStart = scTotRow + 4;
-      assert.ok(String(uiWs.getCell(1, 1).value).includes("COMPLETE FLEET INVERTER HEALTH SCORECARD"));
+      assert.ok(String(uiWs.getCell(1, 1).value).includes("COMPLETE FLEET ASSET HEALTH INDEX (AHI) SCORECARD"));
       assert.strictEqual(uiWs.getCell(4, 1).value, "LEGEND");
       assert.strictEqual(uiWs.getCell(7, 1).value, "ASSET IDENTIFICATION");
       assert.strictEqual(uiWs.getCell(7, 8).value, "POWER MODULE NODES (N1–N4)");
@@ -535,7 +545,7 @@ async function run() {
       assert.strictEqual(uiWs.getCell(8, 2).value, "Inverter");
       assert.strictEqual(uiWs.getCell(8, 3).value, "IP Address");
       assert.strictEqual(uiWs.getCell(8, 5).value, "Alert Tier");
-      assert.strictEqual(uiWs.getCell(8, 6).value, "Health %");
+      assert.strictEqual(uiWs.getCell(8, 6).value, "AHI %");
       assert.strictEqual(uiWs.getCell(8, 8).value, "Nodes");
       assert.strictEqual(uiWs.getCell(8, 9).value, "N1");
       assert.strictEqual(uiWs.getCell(8, 13).value, "IGBTs");
@@ -737,8 +747,9 @@ async function run() {
         ["Summary", "Trend History", "Nodes (N1-N4)", "Critical Alarms", "PMS & Spare Parts"],
       );
       const passSumWs = wbPass.getWorksheet("Summary");
-      assert.ok(String(passSumWs.getCell(1, 1).value).includes("HEALTH PASSPORT"), "Summary banner must show HEALTH PASSPORT");
-      assert.strictEqual(passSumWs.getCell(4, 1).value, "OVERALL HEALTH");
+      assert.ok(String(passSumWs.getCell(1, 1).value).includes("INVERTER ASSET HEALTH INDEX (AHI) ASSESSMENT"), "Summary banner must show AHI ASSESSMENT");
+      assert.ok(!String(passSumWs.getCell(1, 1).value).toUpperCase().includes("PASSPORT"), "Summary banner must NOT use PASSPORT");
+      assert.strictEqual(passSumWs.getCell(4, 1).value, "OVERALL AHI");
       assert.strictEqual(passSumWs.getCell(4, 3).value, "RISK SCORE");
       assert.strictEqual(passSumWs.getCell(4, 4).value, "ACTIVE NODES");
       const passTrendWs = wbPass.getWorksheet("Trend History");

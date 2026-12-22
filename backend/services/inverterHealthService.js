@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "5a"; // v5a: Option A multiplicative Overall Health % = (Active/4) × Hardware Subsystem Health % (40/32/28, worst-subsystem guarded)
+const HEALTH_MODEL_VERSION = "5b"; // v5b: Strict 15-day fault scoring + live telemetry × (Active/4), true All-Time history tracking
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000;      // inverter_5min_param updates every 5 min
 const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;          // 2-min TTL for short rolling fleet windows
 const FLEET_ALL_CACHE_TTL_MS = 10 * 60 * 1000;     // 10-min TTL for All-History archive assessments
@@ -514,7 +514,9 @@ function _loadLifetimeHistograms(db) {
   return map;
 }
 
-function _countStopsForNode(events, cutoffBySubsystem) {
+function _countStopsForNode(events, cutoffBySubsystem, nowMs = null) {
+  const hasNow = nowMs != null && Number.isFinite(Number(nowMs));
+  const cutoff15d = hasNow ? (Number(nowMs) - 15 * 86_400_000) : null;
   const counts = {
     thermal: 0,
     frama: 0,
@@ -529,6 +531,26 @@ function _countStopsForNode(events, cutoffBySubsystem) {
     fus_dc: 0,
     dsp: 0,
     total_critical: 0,
+    recent_15d: hasNow ? {
+      thermal: 0,
+      frama: 0,
+      pi_ana: 0,
+      iac_rms: 0,
+      iac_inst: 0,
+      error_fatal: 0,
+      contactor: 0,
+      varistors: 0,
+    } : null,
+    wear_gt15d: hasNow ? {
+      thermal: 0,
+      frama: 0,
+      pi_ana: 0,
+      iac_rms: 0,
+      iac_inst: 0,
+      error_fatal: 0,
+      contactor: 0,
+      varistors: 0,
+    } : null,
     last_ts: {
       thermal: null,
       frama: null,
@@ -545,6 +567,11 @@ function _countStopsForNode(events, cutoffBySubsystem) {
   const bumpTs = (key, ts) => {
     if (ts > 0 && (counts.last_ts[key] == null || ts > counts.last_ts[key])) {
       counts.last_ts[key] = ts;
+    }
+    if (counts.recent_15d && cutoff15d != null && ts >= cutoff15d && counts.recent_15d[key] != null) {
+      counts.recent_15d[key]++;
+    } else if (counts.wear_gt15d && cutoff15d != null && ts > 0 && ts < cutoff15d && counts.wear_gt15d[key] != null) {
+      counts.wear_gt15d[key] += inverterHealth.computeFaultRecencyFactor(ts, nowMs).factor;
     }
   };
 
@@ -1203,6 +1230,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         cutoffMs: alarmResetCutoff,
         plantWideBuckets,
         collectEpisodes: true,
+        now,
       });
       for (const ep of critAlarmSummary.episode_log || []) {
         const dStr = _manilaDateDaysAgo(ep.ts, 0);
@@ -1231,7 +1259,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         control_comms: getResetCutoff(inv, slave, "control_comms", cutoffMs),
       };
       const stopEvents = stopsByNode.get(nodeKey) || [];
-      const stopCounts = _countStopsForNode(stopEvents, cutoffBySub);
+      const stopCounts = _countStopsForNode(stopEvents, cutoffBySub, now);
       invDspStopCount += stopCounts.dsp;
 
       const conexList = conexByNode.get(nodeKey) || [];
@@ -1447,6 +1475,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
     rolling_window_days: win.allHistory ? 0 : win.windowDays,
     window_label: win.label,
     all_history: win.allHistory,
+    scoring_fault_window_days: inverterHealth.FAULT_RECENCY_ACTIVE_DAYS || 15,
     peer_window_days: PEER_WINDOW_DAYS,
     plant_generating_now: plantGeneratingNow,
     history_coverage: historyCoverage,
@@ -1475,6 +1504,7 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       traffic_light: trafficLightSummary,
     },
     critical_alarms_trend: criticalAlarmsTrend,
+    ahi_reference: inverterHealth.AHI_METHODOLOGY_REFERENCE,
     alarms_policy: {
       included_bits: inverterHealth.SCORED_ALARM_SPECS.map((a) => ({
         bit: a.bit, hex: `0x${a.hex}`, label: a.label, severity: a.severity, pillars: a.pillars,
@@ -2217,6 +2247,7 @@ function computeSingleInverterPassport(ctx, inv, opts = {}) {
     recent_critical_stops: opts.allEvents ? recentCriticalStops : recentCriticalStops.slice(0, 40),
     history: historyRows,
     maintenance_log: maintenanceLog,
+    ahi_reference: inverterHealth.AHI_METHODOLOGY_REFERENCE,
     alarms_policy: fleet.alarms_policy,
   };
 }
@@ -2450,6 +2481,7 @@ function _computeBackfillRowsForDate(plan, dateStr) {
       const critAlarms = inverterHealth.classifyCriticalAlarms(rawAlarms, {
         cutoffMs: alarmCutoff,
         plantWideBuckets,
+        now: dayEndMs,
       });
       const bfChatter = _extractChatterStats(rawAlarms, acCutoff);
       const stops = (allStopsByNode.get(`${ip}|${slave}`) || [])
@@ -2460,7 +2492,7 @@ function _computeBackfillRowsForDate(plan, dateStr) {
         ac_switchgear: acCutoff,
         dc_insulation: getBackfillResetCutoff(inv, slave, "dc_insulation", winStartMs, dayEndMs),
         control_comms: getBackfillResetCutoff(inv, slave, "control_comms", winStartMs, dayEndMs),
-      });
+      }, dayEndMs);
       invDspStops += stopCounts.dsp;
       const peer = peerMap.get(`${ip}|${slave}`) || {};
 

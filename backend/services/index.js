@@ -1,4 +1,7 @@
 "use strict";
+if (process.platform !== "win32") {
+  process.env.TZ = process.env.TZ || "Asia/Manila";
+}
 const express = require("express");
 const expressWs = require("express-ws");
 const path = require("path");
@@ -22,6 +25,7 @@ const go2rtcManager = require("./go2rtcManager");
 const hikvisionManager = require("./hikvisionManager");
 const forecastGenLock = require("./forecastGenLock");
 const { createBrowserAuth } = require("./browserAuth");
+const storagePaths = require("./storagePaths");
 
 const {
   getSetting,
@@ -256,7 +260,20 @@ const {
 
 const app = express();
 let plantCapController = null;
-expressWs(app);
+expressWs(app, undefined, {
+  wsOptions: {
+    // Live telemetry snapshots are highly repetitive JSON. Compression cuts
+    // the WAN payload by roughly an order of magnitude and prevents a Remote
+    // desktop bridge from accumulating seconds of stale WebSocket frames.
+    perMessageDeflate: {
+      zlibDeflateOptions: { level: 3 },
+      clientNoContextTakeover: true,
+      serverNoContextTakeover: true,
+      concurrencyLimit: 4,
+      threshold: 1024,
+    },
+  },
+});
 const browserAuth = createBrowserAuth({
   credentialPath: process.env.ADSI_LOGIN_CREDENTIAL_PATH,
 });
@@ -286,6 +303,24 @@ app.use((req, res, next) => {
   next();
 });
 app.use(browserAuth.pageGuard);
+
+// Stand-alone administration pages bypass the role-aware Settings navigator,
+// so enforce the same boundary before static files are served. Electron's
+// loopback shell remains trusted; non-loopback browsers must hold a signed
+// developer session to load these pages at all.
+const DEVELOPER_BROWSER_PAGES = new Set([
+  "/global-config.html",
+  "/topology.html",
+  "/bootstrap-restore.html",
+  "/hikvision-native-viewer.html",
+]);
+app.use((req, res, next) => {
+  const requestPath = String(req.path || req.url || "").split("?")[0].toLowerCase();
+  if (!DEVELOPER_BROWSER_PAGES.has(requestPath)) return next();
+  if (browserAuth.isElectronLoopback(req)) return next();
+  if (browserAuth.isDeveloperSession(browserAuth.sessionFromRequest(req))) return next();
+  return res.status(403).type("text/plain").send("Developer access is required for this page.");
+});
 
 const STATIC_GZIP_EXTS = new Set([".html", ".js", ".css", ".svg", ".json", ".map"]);
 const STATIC_IMMUTABLE_PREFIXES = ["/vendor/", "/fonts/"];
@@ -1451,7 +1486,10 @@ function normalizeGatewayUrl(value) {
 }
 
 function readOperationMode() {
-  return sanitizeOperationMode(getSetting("operationMode", "gateway"), "gateway");
+  // The presence of a validated Server Host URL is the single operational
+  // choice: host present = Remote client; host blank = Gateway/server.
+  // This also repairs stale operationMode values left by older releases.
+  return getRemoteGatewayBaseUrl() ? "remote" : "gateway";
 }
 
 function isRemoteMode() {
@@ -5810,7 +5848,7 @@ function sendRemoteJsonResult(res, result) {
   res.status(Number(result?.status || 502));
   if (result?.data && typeof result.data === "object") return res.json(result.data);
   if (/text\/html/i.test(String(result?.contentType || "")) || /^\s*<!doctype\s+html/i.test(String(result?.text || ""))) {
-    return res.json({
+    return res.status(502).json({
       ok: false,
       error: Number(result?.status || 0) === 404
         ? "The gateway does not support Hikvision relay yet. Update or restart the gateway dashboard."
@@ -5984,6 +6022,7 @@ function checkTcpReachability(host, port, timeoutMs = 1800) {
 // Centralized proxy timeout rules: [pathPrefix, timeoutMs]
 // Ordered from most specific to least specific; first match wins.
 const PROXY_TIMEOUT_RULES = [
+  ["/api/streaming/",     30000],  // 30 s  — go2rtc stream / HLS / WebRTC proxy
   ["/api/hikvision/",     30000],  // 30 s  — DVR start/profile checks over Tailscale
   ["/api/export/",       600000],  // 10 min — large CSV/Excel exports
   ["/api/report/",        45000],  // 45 s  — daily report generation
@@ -6106,6 +6145,11 @@ const _OPERATOR_AUTH_FORWARD_HEADERS = [
   "authorization",
 ];
 
+const _DASHBOARD_IDENTITY_FORWARD_HEADERS = [
+  "x-device-id",
+  "x-operator-name",
+];
+
 function _collectOperatorAuthHeaders(req) {
   const out = {};
   if (!req || !req.headers) return out;
@@ -6114,6 +6158,29 @@ function _collectOperatorAuthHeaders(req) {
     if (typeof v === "string" && v.trim()) out[name] = v;
   }
   return out;
+}
+
+function _collectDashboardIdentityHeaders(req) {
+  const out = {};
+  if (!req || !req.headers) return out;
+  for (const name of _DASHBOARD_IDENTITY_FORWARD_HEADERS) {
+    const value = req.headers[name];
+    if (typeof value === "string" && value.trim()) out[name] = value.trim().slice(0, 128);
+  }
+  return out;
+}
+
+function resolveDashboardAuditOperator(req, suppliedOperator = "", fallback = "OPERATOR") {
+  const rawDeviceId = String(req?.headers?.["x-device-id"] || "").trim();
+  const validDeviceId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawDeviceId)
+    ? rawDeviceId.toLowerCase()
+    : "";
+  const rawName = String(
+    req?.headers?.["x-operator-name"] || suppliedOperator || fallback,
+  ).replace(/[\r\n\u0000-\u001f\u007f]/g, " ").trim() || fallback;
+  if (!validDeviceId || rawName.startsWith("SYSTEM:")) return rawName.slice(0, 64);
+  const suffix = ` @${validDeviceId}`;
+  return `${rawName.slice(0, Math.max(1, 64 - suffix.length))}${suffix}`;
 }
 
 async function proxyToRemote(req, res, tokenOverride = "", options = {}) {
@@ -6134,6 +6201,7 @@ async function proxyToRemote(req, res, tokenOverride = "", options = {}) {
   const timeoutMs = resolveProxyTimeout(target);
   const headers = {
     ...buildRemoteProxyHeaders(tokenOverride),
+    ..._collectDashboardIdentityHeaders(req),
   };
   // Forward operator-auth headers (bulk-auth / topology / session / acted-by)
   // so gateway-side `_requireBulkAuth` and similar checks see the operator
@@ -6215,6 +6283,7 @@ async function proxyWriteToRemote(req, res, targetPath = "/api/write") {
             "Content-Type": "application/json",
             "x-control-priority": "high",
             ...buildRemoteProxyHeaders(),
+            ..._collectDashboardIdentityHeaders(req),
           },
           body: JSON.stringify(payload),
           timeout: REMOTE_CONTROL_PROXY_TIMEOUT_MS,
@@ -6425,8 +6494,11 @@ async function executeLocalControlWriteRequest(bodyRaw = {}, options = {}) {
     throw err;
   }
 
-  const operatorName =
-    String(operator || getSetting("operatorName", "OPERATOR")).trim() || "OPERATOR";
+  const operatorName = resolveDashboardAuditOperator(
+    options.req,
+    operator,
+    getSetting("operatorName", "OPERATOR"),
+  );
   const cfg = loadIpConfigFromDb();
   const targetIp = String(
     cfg?.inverters?.[invNum] ?? cfg?.inverters?.[String(invNum)] ?? "",
@@ -6605,8 +6677,11 @@ async function executeLocalBatchControlWriteRequest(bodyRaw = {}, options = {}) 
     throw err;
   }
 
-  const operatorName =
-    String(operator || getSetting("operatorName", "OPERATOR")).trim() || "OPERATOR";
+  const operatorName = resolveDashboardAuditOperator(
+    options.req,
+    operator,
+    getSetting("operatorName", "OPERATOR"),
+  );
   const cfg = loadIpConfigFromDb();
   const targetIp = String(
     cfg?.inverters?.[invNum] ?? cfg?.inverters?.[String(invNum)] ?? "",
@@ -6882,10 +6957,17 @@ function applyRemoteBridgeLiveFrame(payload, context = {}) {
 
   const successTs = Date.now();
   remoteBridgeState.liveData = buildRemoteLiveSnapshot(data, successTs);
-  remoteBridgeState.lastLatencyMs = Math.max(
+  const gatewayWsSentTs = Math.max(
     0,
-    Number(context?.startedAt ? successTs - Number(context.startedAt || 0) : 0),
+    Number(msg.gatewayWsSentTs || msg.wsSentTs || 0),
   );
+  // A WebSocket can remain open indefinitely, so connection start time is not
+  // frame latency. Prefer the gateway's per-frame send timestamp; older
+  // gateways omit it and report zero until upgraded.
+  remoteBridgeState.lastLatencyMs =
+    gatewayWsSentTs > 0 && gatewayWsSentTs <= successTs
+      ? Math.max(0, successTs - gatewayWsSentTs)
+      : 0;
   remoteBridgeState.lastLiveNodeCount = countRemoteLiveNodes(remoteBridgeState.liveData);
   remoteBridgeState.totals =
     msg.totals && typeof msg.totals === "object"
@@ -6901,8 +6983,10 @@ function applyRemoteBridgeLiveFrame(payload, context = {}) {
   remoteBridgeState.lastReasonCode = "";
   remoteBridgeState.lastReasonClass = "";
   remoteBridgeState.lastError = "";
+  let forwardedTodayEnergy = null;
   if (Array.isArray(msg.todayEnergy)) {
     const normalizedRows = normalizeTodayEnergyRows(msg.todayEnergy);
+    forwardedTodayEnergy = normalizedRows;
     remoteBridgeState.todayEnergyRows = normalizedRows;
     remoteBridgeState.lastTodayEnergyFetchTs = successTs;
     if (shouldPersistRemoteTodayEnergyShadow(successTs)) {
@@ -6911,13 +6995,28 @@ function applyRemoteBridgeLiveFrame(payload, context = {}) {
     }
     todayEnergyCache.ts = 0;
   }
-  broadcastUpdate({
+  // A gateway live payload is already enriched with today energy, its day
+  // summary, and plant-cap status. Preserve those authoritative fields through
+  // the local Remote-mode relay instead of rebuilding them for every frame.
+  // The local health snapshot is deliberately added here: it describes this
+  // client-to-gateway bridge and is not available from the gateway payload.
+  const forwardedLivePayload = {
     type: "live",
     data: remoteBridgeState.liveData,
     totals: remoteBridgeState.totals,
-    todayEnergy: getTodayEnergyRowsForWs(),
+    todayEnergy: forwardedTodayEnergy || getTodayEnergyRowsForWs(),
     remoteHealth: buildRemoteHealthSnapshot(successTs),
-  });
+  };
+  if (gatewayWsSentTs > 0) {
+    forwardedLivePayload.gatewayWsSentTs = gatewayWsSentTs;
+  }
+  if (msg.todaySummary && typeof msg.todaySummary === "object") {
+    forwardedLivePayload.todaySummary = msg.todaySummary;
+  }
+  if (msg.plantCap && typeof msg.plantCap === "object") {
+    forwardedLivePayload.plantCap = msg.plantCap;
+  }
+  broadcastUpdate(forwardedLivePayload);
   remoteBridgeState.lastHealthBroadcastKey = "";
   remoteBridgeState.lastSyncDirection = "stream-live";
   return true;
@@ -7045,18 +7144,25 @@ function connectRemoteBridgeSocket() {
   remoteBridgeSocket = ws;
 
   ws._isAlive = true;
+  ws._pongsMissed = 0;
   ws._keepAliveTimer = setInterval(() => {
     if (ws.readyState !== 1) return;
     if (!ws._isAlive) {
-      failOnce(new Error("WebSocket keep-alive timeout: gateway failed to respond to ping"));
-      return;
+      ws._pongsMissed = (ws._pongsMissed || 0) + 1;
+      if (ws._pongsMissed >= 2) {
+        failOnce(new Error("WebSocket keep-alive timeout: gateway failed to respond to ping"));
+        return;
+      }
+    } else {
+      ws._pongsMissed = 0;
     }
     ws._isAlive = false;
     try { ws.ping(); } catch (_) {}
-  }, 15000);
+  }, 12000);
 
   ws.on("pong", () => {
     ws._isAlive = true;
+    ws._pongsMissed = 0;
   });
 
   const failOnce = (err) => {
@@ -7748,11 +7854,102 @@ function _isPublicUnauthedApiPath(req) {
 
 function remoteApiTokenGate(req, res, next) {
   const auth = browserAuth.authorizeApiRequest(req, getRemoteApiToken());
-  if (auth.ok) return next();
+  if (auth.ok) {
+    // Preserve the signed session claim for the per-route role gate below.
+    // Do not derive authorization from renderer-controlled localStorage.
+    req.dashboardAuth = auth;
+    return next();
+  }
   return res
     .status(Number(auth.status || 401))
     .json({ ok: false, error: String(auth.error || "Unauthorized API request.") });
 }
+
+const OPERATOR_SHARED_SETTINGS_KEYS = new Set([
+  "plantName",
+  "operatorName",
+  "inverterCount",
+  "nodeCount",
+  "invGridLayout",
+  "plantLatitude",
+  "plantLongitude",
+  "exportUiState",
+]);
+
+const DEVELOPER_API_PREFIXES = [
+  "/api/server/start",
+  "/api/server/stop",
+  "/api/server/config",
+  "/api/system/",
+  "/api/health/db-integrity",
+  "/api/counter-",
+  "/api/clock-sync-log",
+  "/api/sync-clock",
+  "/api/comm-proxy/",
+  "/api/stop-reasons/",
+  "/api/igbt/",
+  "/api/contactor/",
+  "/api/compliance/",
+  "/api/grid-control/",
+  "/api/serial/",
+  "/api/firmware/",
+  "/api/replication/",
+  "/api/backup/",
+  "/api/runtime/",
+  "/api/tailscale/",
+  "/api/wireguard/",
+];
+
+const DEVELOPER_HIKVISION_ADMIN_PREFIXES = [
+  "/api/hikvision/test",
+  "/api/hikvision/substream-profile",
+  "/api/hikvision/optimize-substream",
+  "/api/hikvision/route-status",
+];
+
+function isDeveloperOnlyApiRequest(req) {
+  const requestPath = String(req.originalUrl || req.url || "").split("?")[0].toLowerCase();
+  if (requestPath === "/api/runtime/data-health") return false;
+  const method = String(req.method || "GET").toUpperCase();
+  if (DEVELOPER_API_PREFIXES.some((prefix) => requestPath === prefix || requestPath.startsWith(prefix))) {
+    return true;
+  }
+  // Camera & DVR administration is developer-only; streaming/playback, safe status, and snapshot views remain operator-accessible.
+  if (requestPath === "/api/hikvision/config" && method === "POST") return true;
+  if (DEVELOPER_HIKVISION_ADMIN_PREFIXES.some((prefix) => requestPath === prefix || requestPath.startsWith(prefix))) {
+    return true;
+  }
+  if (requestPath === "/api/ip-config" && method === "POST") return true;
+  if (requestPath.startsWith("/api/substation-meter/") && method === "POST") return true;
+  if (requestPath === "/api/streaming/config" && method === "POST") return true;
+  if (requestPath === "/api/settings/defaults") return true;
+  if (requestPath === "/api/settings" && method === "POST") {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    return Object.keys(body).some((key) => !OPERATOR_SHARED_SETTINGS_KEYS.has(key));
+  }
+  if (requestPath === "/api/forecast/solcast/test") return true;
+  return false;
+}
+
+
+function developerRoleGate(req, res, next) {
+  if (!isDeveloperOnlyApiRequest(req)) return next();
+  const auth = req.dashboardAuth || browserAuth.authorizeApiRequest(req, getRemoteApiToken());
+  // The gateway cannot inspect the browser session of a Remote client. Its
+  // dedicated Remote API token is therefore its trusted machine-to-machine
+  // authority; the client-facing gateway enforces the user's signed role
+  // before proxying this request.
+  if (
+    auth?.mode === "loopback" ||
+    auth?.mode === "remote-token" ||
+    browserAuth.isDeveloperSession(auth?.session)
+  ) {
+    return next();
+  }
+  return res.status(403).json({ ok: false, error: "Developer access is required for this operation." });
+}
+
+app.use("/api", developerRoleGate);
 
 function localDateStr(ts = Date.now()) {
   return localDateStrCore(ts);
@@ -13180,6 +13377,34 @@ function sanitizeIpConfig(input) {
   return out;
 }
 
+function canonicalIpConfigPath() {
+  // The Inverter Dashboard's canonical operator-visible configuration. Keep
+  // this separate from DATA_DIR so a development launch cannot silently use a
+  // repository store or another dashboard product's ProgramData directory.
+  if (PORTABLE_ROOT) return path.join(PORTABLE_ROOT, "config", "ipconfig.json");
+  const explicitDataDir = String(
+    process.env.INVERTER_DATA_DIR ||
+      process.env.IM_DATA_DIR ||
+      process.env.ADSI_DATA_DIR ||
+      "",
+  ).trim();
+  if (explicitDataDir) return path.join(explicitDataDir, "ipconfig.json");
+  if (process.env.INVERTER_STORAGE_DIR) {
+    return path.join(process.env.INVERTER_STORAGE_DIR, "db", "ipconfig.json");
+  }
+  if (process.platform !== "win32") {
+    const linuxRoot = "/var/lib/inverter-dashboard";
+    const linuxPath = path.join(linuxRoot, "db", "ipconfig.json");
+    if (fs.existsSync(linuxPath)) return linuxPath;
+    const userPath = path.join(os.homedir(), ".inverter-dashboard", "db", "ipconfig.json");
+    if (fs.existsSync(userPath)) return userPath;
+    return linuxPath;
+  }
+  const programDataRoot =
+    process.env.PROGRAMDATA || process.env.ALLUSERSPROFILE || "C:\\ProgramData";
+  return path.join(programDataRoot, "Inverter-Dashboard", "db", "ipconfig.json");
+}
+
 function legacyIpConfigPaths() {
   // Only include paths under user-data / portable roots — these persist
   // across updates. Paths under the installed app directory
@@ -13188,7 +13413,7 @@ function legacyIpConfigPaths() {
   // installer run, so letting them feed the fallback chain allows a
   // stale bundled ipconfig to silently overwrite user customizations
   // on the first post-update boot.
-  const preferred = [];
+  const preferred = [canonicalIpConfigPath()];
   if (PORTABLE_ROOT) {
     preferred.push(path.join(PORTABLE_ROOT, "config", "ipconfig.json"));
   }
@@ -13209,6 +13434,17 @@ function readLegacyIpConfigIfAny() {
   return null;
 }
 
+function readCanonicalIpConfigIfAny() {
+  const p = canonicalIpConfigPath();
+  try {
+    if (!fs.existsSync(p)) return null;
+    return sanitizeIpConfig(JSON.parse(fs.readFileSync(p, "utf8")));
+  } catch (err) {
+    console.warn("[config] canonical file read failed:", err.message);
+    return null;
+  }
+}
+
 function mirrorIpConfigToLegacyFiles(cfg) {
   for (const p of legacyIpConfigPaths()) {
     try {
@@ -13221,6 +13457,23 @@ function mirrorIpConfigToLegacyFiles(cfg) {
 
 function loadIpConfigFromDb() {
   const raw = getSetting("ipConfigJson", "");
+  // The managed ProgramData JSON is the operator-visible configuration source.
+  // Promote a validated file into the settings DB before any consumer (Node
+  // poller, Python engine, or topology UI) reads it. This keeps the existing
+  // DB-backed remote/security flow while ensuring a legitimate field edit is
+  // never shadowed by a stale legacy database mirror.
+  const canonical = readCanonicalIpConfigIfAny();
+  if (canonical) {
+    const canonicalJson = JSON.stringify(canonical);
+    if (raw !== canonicalJson) {
+      try {
+        setSetting("ipConfigJson", canonicalJson);
+      } catch (err) {
+        console.warn("[config] canonical DB sync failed:", err.message);
+      }
+    }
+    return canonical;
+  }
   if (raw) {
     try {
       return sanitizeIpConfig(JSON.parse(raw));
@@ -13495,6 +13748,7 @@ app.ws("/ws", (ws, req) => {
         })(),
       },
       plantCap: plantCap || null,
+      wsSentTs: Date.now(),
     }),
   );
 });
@@ -13502,6 +13756,48 @@ app.ws("/ws", (ws, req) => {
 /* ── Camera RTSP → MPEG1/TS WebSocket ─────────────────────────────── */
 app.ws("/ws/camera", (ws, req) => {
   if (!authorizeDashboardWebSocket(ws, req)) return;
+
+  if (isRemoteMode()) {
+    const base = getRemoteGatewayBaseUrl();
+    if (!base) {
+      ws.close(1011, "Remote gateway URL not configured");
+      return;
+    }
+    const qUrl = req.query && req.query.url;
+    let targetWsUrl = buildRemoteBridgeWsUrl(base, "/ws/camera");
+    if (qUrl) {
+      targetWsUrl += `?url=${encodeURIComponent(qUrl)}`;
+    }
+    const upstream = new WebSocket(targetWsUrl, {
+      headers: buildRemoteProxyHeaders(),
+      handshakeTimeout: REMOTE_FETCH_TIMEOUT_MS,
+    });
+    
+    ws.on("message", (msg) => {
+      if (upstream.readyState === WebSocket.OPEN) {
+        upstream.send(msg);
+      }
+    });
+    upstream.on("message", (msg) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(msg);
+      }
+    });
+    ws.on("close", () => {
+      try { upstream.close(); } catch (_) {}
+    });
+    upstream.on("close", () => {
+      try { ws.close(); } catch (_) {}
+    });
+    ws.on("error", () => {
+      try { upstream.close(); } catch (_) {}
+    });
+    upstream.on("error", () => {
+      try { ws.close(); } catch (_) {}
+    });
+    return;
+  }
+
   let registered = false;
 
   function tryStart(rtspUrl) {
@@ -13567,6 +13863,200 @@ app.post("/api/streaming/go2rtc/stop", (req, res) => {
       return res.json({ ok: true });
     })
     .catch((e) => res.status(500).json({ ok: false, error: e.message }));
+});
+
+/* ── Unified go2rtc / Tapo streaming proxy ───────────────────────── */
+function rewriteStreamingPlaylist(text) {
+  return String(text || "").replace(
+    /\/api\/hls\//g,
+    "/api/streaming/hls/hls/",
+  );
+}
+
+function proxyStreamingMediaToRemote(req, res, options = {}) {
+  const base = getRemoteGatewayBaseUrl();
+  if (!base) {
+    return res.status(503).json({ ok: false, error: "Remote gateway URL is not configured." });
+  }
+  if (isUnsafeRemoteLoop(base)) {
+    return res.status(400).json({ ok: false, error: "Remote gateway URL cannot be localhost in remote mode." });
+  }
+
+  let target;
+  try {
+    target = new URL(`${base}${req.originalUrl}`);
+  } catch (_) {
+    return res.status(400).json({ ok: false, error: "Remote streaming media URL is invalid." });
+  }
+  const transport = target.protocol === "https:" ? https : http;
+  const copyMediaHeaders = (mediaRes) => {
+    res.status(mediaRes.statusCode || 502);
+    for (const name of [
+      "content-type",
+      "content-length",
+      "cache-control",
+      "content-range",
+      "accept-ranges",
+      "etag",
+      "last-modified",
+    ]) {
+      if (mediaRes.headers[name]) res.set(name, mediaRes.headers[name]);
+    }
+  };
+  const upstream = transport.request(target, {
+    method: "GET",
+    headers: {
+      Accept: String(req.headers.accept || "*/*"),
+      ...buildRemoteProxyHeaders(),
+    },
+  }, (mediaRes) => {
+    const statusCode = Number(mediaRes.statusCode || 0);
+    if (statusCode < 200 || statusCode >= 300) {
+      mediaRes.resume();
+      mediaRes.once("end", () => {
+        if (!res.headersSent) {
+          res.status(statusCode || 502).json({
+            ok: false,
+            error: `Gateway streaming relay returned HTTP ${statusCode || 502}`,
+          });
+        }
+      });
+      return;
+    }
+
+    const isPlaylist = /\.m3u8(?:\?|$)/i.test(String(req.originalUrl || ""));
+    if (options.validateHlsManifest && isPlaylist) {
+      const chunks = [];
+      let size = 0;
+      mediaRes.on("data", (chunk) => {
+        size += chunk.length;
+        if (size <= 2 * 1024 * 1024) chunks.push(chunk);
+      });
+      mediaRes.once("end", () => {
+        const body = Buffer.concat(chunks);
+        const valid = size <= 2 * 1024 * 1024 && /^\uFEFF?\s*#EXTM3U(?:\r?\n|$)/i.test(body.toString("utf8"));
+        if (!valid) {
+          if (!res.headersSent) {
+            res.status(502).json({ ok: false, error: "Gateway streaming relay returned an invalid HLS manifest." });
+          }
+          return;
+        }
+        copyMediaHeaders(mediaRes);
+        res.send(body);
+      });
+      return;
+    }
+
+    copyMediaHeaders(mediaRes);
+    mediaRes.pipe(res);
+  });
+  upstream.setTimeout(30000, () => upstream.destroy(new Error("Remote streaming media request timed out")));
+  upstream.on("error", (err) => {
+    if (!res.headersSent) {
+      res.status(502).json({ ok: false, error: `Remote streaming media failed: ${err.message}` });
+    } else res.end();
+  });
+  res.on("close", () => {
+    if (!res.writableEnded) upstream.destroy();
+  });
+  upstream.end();
+}
+
+function proxyLocalGo2rtcMedia(req, res) {
+  const GO2RTC_API_HOST = "127.0.0.1";
+  const GO2RTC_API_PORT = Number(process.env.GO2RTC_API_PORT || 1984);
+  const rawSuffix = String(req.params?.[0] || "stream.m3u8").replace(/^\/+/, "");
+  const normalizedSuffix = rawSuffix.replace(/^(?:hls\/)+/, "");
+  const query = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
+
+  let upstreamPath;
+  if (normalizedSuffix === "stream.m3u8" || rawSuffix === "stream.m3u8" || normalizedSuffix === "master.m3u8") {
+    const src = String(req.query?.src || "tapo_cam").trim().slice(0, 64);
+    upstreamPath = `/api/stream.m3u8?src=${encodeURIComponent(src)}&mp4`;
+  } else if (rawSuffix.startsWith("hls/")) {
+    upstreamPath = `/api/hls/${normalizedSuffix}${query}`;
+  } else if (/\.(?:m3u8|m4s|mp4|ts)(?:\?|$)/i.test(normalizedSuffix)) {
+    upstreamPath = `/api/hls/${normalizedSuffix}${query}`;
+  } else {
+    return res.status(404).end();
+  }
+
+  const upstream = http.get(
+    { host: GO2RTC_API_HOST, port: GO2RTC_API_PORT, path: upstreamPath, timeout: 10000 },
+    (mediaRes) => {
+      const isPlaylist = /\.m3u8(?:\?|$)/i.test(upstreamPath);
+      res.status(mediaRes.statusCode || 502);
+      for (const name of ["content-type", "cache-control", "accept-ranges"]) {
+        if (mediaRes.headers[name]) res.set(name, mediaRes.headers[name]);
+      }
+      res.set("Cache-Control", "no-store, no-cache, must-revalidate");
+      if (!isPlaylist) {
+        if (mediaRes.headers["content-length"]) res.set("Content-Length", mediaRes.headers["content-length"]);
+        mediaRes.pipe(res);
+        return;
+      }
+      const chunks = [];
+      mediaRes.on("data", (chunk) => chunks.push(chunk));
+      mediaRes.on("end", () => {
+        const rawBody = Buffer.concat(chunks).toString("utf8");
+        const playlist = rewriteStreamingPlaylist(rawBody);
+        res.set("Content-Type", mediaRes.headers["content-type"] || "application/vnd.apple.mpegurl");
+        res.set("Content-Length", String(Buffer.byteLength(playlist)));
+        res.send(playlist);
+      });
+    }
+  );
+  upstream.on("timeout", () => upstream.destroy(new Error("go2rtc streaming proxy timed out")));
+  upstream.on("error", (err) => {
+    if (!res.headersSent) res.status(502).json({ ok: false, error: `go2rtc streaming failed: ${err.message}` });
+    else res.end();
+  });
+  res.on("close", () => {
+    if (!res.writableEnded) upstream.destroy();
+  });
+}
+
+app.get("/api/streaming/hls/*", (req, res) => {
+  if (isRemoteMode()) {
+    return proxyStreamingMediaToRemote(req, res, { validateHlsManifest: true });
+  }
+  return proxyLocalGo2rtcMedia(req, res);
+});
+
+app.post("/api/streaming/webrtc", (req, res) => {
+  if (isRemoteMode()) {
+    return proxyToRemote(req, res);
+  }
+  const GO2RTC_API_HOST = "127.0.0.1";
+  const GO2RTC_API_PORT = Number(process.env.GO2RTC_API_PORT || 1984);
+  const src = String(req.query?.src || "tapo_cam").trim().slice(0, 64);
+  const targetPath = `/api/webrtc?src=${encodeURIComponent(src)}`;
+  const bodyData = JSON.stringify(req.body || {});
+
+  const upstream = http.request(
+    {
+      host: GO2RTC_API_HOST,
+      port: GO2RTC_API_PORT,
+      path: targetPath,
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(bodyData),
+      },
+      timeout: 10000,
+    },
+    (mediaRes) => {
+      res.status(mediaRes.statusCode || 200);
+      if (mediaRes.headers["content-type"]) res.set("Content-Type", mediaRes.headers["content-type"]);
+      mediaRes.pipe(res);
+    }
+  );
+  upstream.on("timeout", () => upstream.destroy(new Error("WebRTC proxy timed out")));
+  upstream.on("error", (err) => {
+    if (!res.headersSent) res.status(502).json({ ok: false, error: err.message });
+  });
+  upstream.write(bodyData);
+  upstream.end();
 });
 
 /* ── Dedicated Hikvision DVR streaming ───────────────────────────── */
@@ -15757,6 +16247,7 @@ function getLiveAlarmBitmap(inv, slave) {
  * cross-cutting (DC + AC bridge instability).
  */
 function loadCriticalPatterns(inv, slave, now) {
+  if (!db || !db.open) return [];
   const windowMs = criticalAlarmPatterns.DEFAULT_WINDOW_MS;
   const windowCutoff = now - windowMs;
 
@@ -15851,6 +16342,7 @@ const EOL_POST_ACK_GRACE_MS        = 24 * 60 * 60 * 1000;  // 24 h
 // resolved the latest ack timestamp (see loadCriticalPatterns), we use it
 // to avoid a second DAO lookup; otherwise we resolve it locally.
 function _evaluateIgbtHealthEolSignal(inv, slave, now, _postAckCutoffOverride) {
+  if (!db || !db.open) return null;
   const HEALTH_WINDOW_DAYS = 90;
   const cutoffMs = now - HEALTH_WINDOW_DAYS * 24 * 60 * 60 * 1000;
   let ip = "";
@@ -16775,11 +17267,10 @@ app.get("/api/inverter-health/:inverter/passport.xlsx", async (req, res) => {
     const buf = await inverterHealthXlsx.buildSingleInverterPassportXlsx(passport, {
       plantName: getSetting("plantName", "ADSI Solar Plant"),
     });
-    const dateStr = new Date().toISOString().split("T")[0];
-    const invTag = `INV${String(inv).padStart(2, "0")}`;
+    const fileName = inverterHealthXlsx.formatUnitAssessmentFilename(inv, passport.generated_at_ms);
     res.set({
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "Content-Disposition": `attachment; filename="adsi-health-passport-${invTag}-${dateStr}.xlsx"`,
+      "Content-Disposition": `attachment; filename="${fileName}"`,
     });
     res.send(buf);
   } catch (err) {
@@ -19730,6 +20221,185 @@ function _scheduleNextClockSync() {
 
 try { _scheduleNextClockSync(); } catch (_) { /* boot-time safe */ }
 
+// Lightweight lifecycle probe for the Electron shell. This endpoint must stay
+// independent of the telemetry data path: a healthy HTTP gateway can report a
+// degraded poller separately, instead of making the desktop label guess from a
+// spawned process object or from a 404 on an unrelated route.
+app.get("/api/health", (req, res) => {
+  const mode = readOperationMode();
+  const perf = typeof poller.getPerfStats === "function" ? poller.getPerfStats() : {};
+  res.json({
+    ok: true,
+    service: "gateway",
+    operationMode: mode,
+    uptimeSec: Number(process.uptime().toFixed(2)),
+    pollerRunning: mode !== "remote",
+    lastLiveFrameTs: Number(perf.lastLiveFrameTs || perf.last_live_frame_ts || 0),
+  });
+});
+
+function probeTelemetryEngineLoopback() {
+  return new Promise((resolve) => {
+    const httpModule = require("http");
+    const req = httpModule.get(
+      { host: "127.0.0.1", port: INVERTER_ENGINE_PORT, path: "/health", timeout: 1500 },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => { body += chunk; });
+        res.on("end", () => {
+          let payload = null;
+          try { payload = JSON.parse(body); } catch (_) {}
+          const reachable = res.statusCode >= 200 && res.statusCode < 300;
+          resolve({
+            reachable,
+            healthy: reachable && payload?.status === "ok" && payload?.stale !== true,
+            stale: payload?.stale === true,
+            connectedInverters: Number(payload?.connected_inverter_count || 0),
+            configuredInverters: Number(payload?.configured_inverter_count || 0),
+            newestFrameAgeMs: Number(payload?.newest_frame_age_ms || 0),
+          });
+        });
+      }
+    );
+    req.once("error", () => resolve({ reachable: false, healthy: false, stale: true, connectedInverters: 0, configuredInverters: 27, newestFrameAgeMs: -1 }));
+    req.once("timeout", () => {
+      req.destroy();
+      resolve({ reachable: false, healthy: false, stale: true, connectedInverters: 0, configuredInverters: 27, newestFrameAgeMs: -1 });
+    });
+  });
+}
+
+function probeForecastWorkerLoopback() {
+  return new Promise((resolve) => {
+    const cp = require("child_process");
+    if (process.platform === "linux") {
+      cp.exec("systemctl is-active inverter-forecast.service 2>/dev/null || pgrep -f forecast_engine.py", (err, stdout) => {
+        if (!err && (stdout.includes("active") || stdout.trim().length > 0)) {
+          return resolve(true);
+        }
+        resolve(false);
+      });
+    } else {
+      cp.exec('tasklist /FI "IMAGENAME eq ForecastCoreService.exe" 2>NUL', (err, stdout) => {
+        if (!err && stdout && stdout.includes("ForecastCoreService.exe")) {
+          return resolve(true);
+        }
+        resolve(false);
+      });
+    }
+  });
+}
+
+function getServerServiceConfigPath() {
+  const root = storagePaths.getNewRoot();
+  return path.join(root, "server-service-config.json");
+}
+
+function loadServerServiceConfig() {
+  try {
+    const p = getServerServiceConfigPath();
+    if (fs.existsSync(p)) {
+      const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+      return {
+        keepInBackground: raw?.keepInBackground === true,
+        autoStart: raw?.autoStart === true,
+      };
+    }
+  } catch (_) {}
+  return { keepInBackground: false, autoStart: false };
+}
+
+function saveServerServiceConfig(cfg) {
+  try {
+    const p = getServerServiceConfigPath();
+    const current = loadServerServiceConfig();
+    const next = {
+      keepInBackground: cfg?.keepInBackground !== undefined ? cfg.keepInBackground === true : current.keepInBackground,
+      autoStart: cfg?.autoStart !== undefined ? cfg.autoStart === true : current.autoStart,
+    };
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const tmp = `${p}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), "utf8");
+    fs.renameSync(tmp, p);
+    return { ok: true, config: next };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+app.get("/api/server/status", async (req, res) => {
+  const mode = readOperationMode();
+  const [telemetry, forecastActive] = await Promise.all([
+    probeTelemetryEngineLoopback(),
+    probeForecastWorkerLoopback(),
+  ]);
+  const config = loadServerServiceConfig();
+  const isRunning = mode !== "remote";
+  res.json({
+    ok: true,
+    running: isRunning,
+    state: mode === "remote" ? "remote" : (telemetry.healthy ? "running" : "degraded"),
+    port: PORT,
+    operationMode: mode,
+    serverStartBlocked: mode === "remote",
+    lifecycleManagedExternally: process.platform === "linux",
+    lifecycleManager: process.platform === "linux" ? "systemd" : "application",
+    services: {
+      web: true,
+      telemetry: telemetry.healthy,
+      forecast: forecastActive,
+    },
+    telemetry,
+    keepInBackground: config.keepInBackground,
+    autoStart: config.autoStart,
+  });
+});
+
+app.post("/api/server/start", async (req, res) => {
+  const auth = req.dashboardAuth || browserAuth.authorizeApiRequest(req, getRemoteApiToken());
+  if (!browserAuth.isDeveloperSession(auth?.session) && auth?.mode !== "loopback" && auth?.mode !== "remote-token") {
+    return res.status(403).json({ ok: false, error: "Developer access is required to start server services." });
+  }
+  if (process.platform === "linux") {
+    return res.status(409).json({
+      ok: false,
+      managedExternally: true,
+      manager: "systemd",
+      error: "Linux appliance services are managed by systemd and start automatically at boot.",
+    });
+  }
+  res.json({ ok: true, message: "Local services started." });
+});
+
+app.post("/api/server/stop", async (req, res) => {
+  const auth = req.dashboardAuth || browserAuth.authorizeApiRequest(req, getRemoteApiToken());
+  if (!browserAuth.isDeveloperSession(auth?.session) && auth?.mode !== "loopback" && auth?.mode !== "remote-token") {
+    return res.status(403).json({ ok: false, error: "Developer access is required to stop server services." });
+  }
+  if (process.platform === "linux") {
+    return res.status(409).json({
+      ok: false,
+      managedExternally: true,
+      manager: "systemd",
+      error: "Linux appliance services are managed by systemd and start automatically at boot.",
+    });
+  }
+  res.json({ ok: true, message: "Local services stopped." });
+});
+
+app.post("/api/server/config", async (req, res) => {
+  const auth = req.dashboardAuth || browserAuth.authorizeApiRequest(req, getRemoteApiToken());
+  if (!browserAuth.isDeveloperSession(auth?.session) && auth?.mode !== "loopback" && auth?.mode !== "remote-token") {
+    return res.status(403).json({ ok: false, error: "Developer access is required to update lifecycle config." });
+  }
+  const result = saveServerServiceConfig(req.body);
+  if (!result.ok) {
+    return res.status(500).json({ ok: false, error: result.error });
+  }
+  res.json({ ok: true, config: result.config });
+});
+
 app.get("/api/live", (req, res) => {
   // Hot-path optimization for gateway mode: avoid per-request stringify cost.
   // Supports ETag for direct consumers that can tolerate cached heartbeat data.
@@ -20903,7 +21573,7 @@ app.post("/api/plant-cap/setpoint/apply", express.json(), async (req, res) => {
   } catch (_) {}
   const target_pct = Number(b.target_pct);
   const force = Boolean(b.force);
-  const operator = String(b.operator || "operator").slice(0, 64);
+  const operator = resolveDashboardAuditOperator(req, b.operator, "operator");
   const isSetpointOp = opcode === "set";
   if (isSetpointOp && (!Number.isFinite(target_pct) || target_pct < 0 || target_pct > 100)) {
     return res.status(400).json({ ok: false, error: "target_pct must be 0–100" });
@@ -21178,11 +21848,13 @@ app.get("/api/plant-cap/setpoint/jobs/:job_id", async (req, res) => {
   }
 });
 
-/* Auth-gated credentials reference — requires authKey=admin */
+/* Auth-gated credentials reference — requires developer role or desktop loopback */
 app.get("/api/credentials-reference", (req, res) => {
-  const key = String(req.query.authKey || "").trim();
-  if (key !== "admin") {
-    return res.status(403).json({ ok: false, error: "Invalid authorization key." });
+  const isElectron = browserAuth.isElectronLoopback(req);
+  const session = browserAuth.sessionFromRequest(req);
+  const isDev = browserAuth.isDeveloperSession(session);
+  if (!isElectron && !isDev) {
+    return res.status(403).json({ ok: false, error: "Developer access is required for credentials reference." });
   }
   const filePath = path.join(__dirname, "../public/credentials-reference.html");
   res.sendFile(filePath, (err) => {
@@ -21190,15 +21862,24 @@ app.get("/api/credentials-reference", (req, res) => {
   });
 });
 
-app.get("/api/settings", (req, res) => {
-  const isDev = req.dashboardAuth?.mode === "session" && browserAuth.isDeveloperSession(req.dashboardAuth.session);
-  const shouldRedact = !browserAuth.directLoopback(req) && !isDev;
-  res.json(
-    browserAuth.redactSettingsSnapshot(
-      buildSettingsSnapshot(),
-      shouldRedact
-    )
-  );
+app.get("/api/settings", async (req, res) => {
+  try {
+    const snapshot = isRemoteMode()
+      ? await fetchRemoteSettingsForClient()
+      : buildSettingsSnapshot();
+    
+    const isDev = req.dashboardAuth?.mode === "session" && browserAuth.isDeveloperSession(req.dashboardAuth.session);
+    const shouldRedact = !browserAuth.directLoopback(req) && !isDev;
+    
+    res.json(
+      browserAuth.redactSettingsSnapshot(
+        snapshot,
+        shouldRedact
+      )
+    );
+  } catch (err) {
+    res.status(Number(err?.status || 502)).json({ ok: false, error: String(err?.message || err) });
+  }
 });
 
 app.get("/api/settings/defaults", (req, res) => {
@@ -21282,16 +21963,9 @@ function _applyIpConfigPost(req, res) {
   }
 }
 
-// Remote-mode IP-config save ("save to both"). The gateway is the authoritative
-// store, so the edit is forwarded there FIRST; only on a confirmed gateway save
-// is the gateway's sanitized config mirrored back into THIS remote viewer's
-// local DB + legacy files so both sides stay byte-for-byte identical. The local
-// poller is intentionally never touched (there is none in remote mode), but a
-// configChanged broadcast refreshes the remote dashboard's inverter cards
-// immediately. Operator-auth headers (e.g. x-topology-key for a serial-bearing
-// save) are forwarded transparently so the gateway re-validates exactly as if
-// the request had arrived locally; the remote-bridge token still wins on
-// Authorization so it is never clobbered.
+// Remote-mode IP configuration is gateway-authoritative. The edit is forwarded
+// to the gateway and this client never mirrors it into its standby DB or legacy
+// files. A standby refresh is the only supported way to obtain a local copy.
 async function _applyIpConfigPostRemote(req, res) {
   // Reject obviously malformed payloads before spending a gateway round-trip.
   // A real save always carries the object-map config shape; the legacy serial
@@ -21313,7 +21987,11 @@ async function _applyIpConfigPostRemote(req, res) {
       .json({ ok: false, error: "Remote gateway URL cannot be localhost in remote mode." });
   }
   const target = `${base}/api/ip-config`;
-  const headers = { "Content-Type": "application/json", ...buildRemoteProxyHeaders() };
+  const headers = {
+    "Content-Type": "application/json",
+    ...buildRemoteProxyHeaders(),
+    ..._collectDashboardIdentityHeaders(req),
+  };
   for (const [name, value] of Object.entries(_collectOperatorAuthHeaders(req))) {
     if (name === "authorization" && headers.Authorization) continue;
     headers[name] = value;
@@ -21356,27 +22034,14 @@ async function _applyIpConfigPostRemote(req, res) {
     gatewayCfg.inverters &&
     typeof gatewayCfg.inverters === "object";
   if (!gatewayCfgUsable) {
-    return res.json({
-      ...(gatewayCfg && typeof gatewayCfg === "object" ? gatewayCfg : {}),
-      ok: true,
-      localMirrorWarning:
-        "Gateway returned an unexpected configuration shape; local mirror skipped.",
+    return res.status(502).json({
+      ok: false,
+      error: "Gateway returned an invalid IP configuration response.",
     });
   }
   // Gateway accepted the save — mirror its authoritative config locally so the
   // remote viewer's own store matches what the gateway will poll with.
-  try {
-    const cfg = saveIpConfigToDb(gatewayCfg);
-    mirrorIpConfigToLegacyFiles(cfg);
-    pastDailyReportCache.clear();
-    pastReportSummaryCache.clear();
-    broadcastUpdate({ type: "configChanged" });
-    return res.json(cfg);
-  } catch (err) {
-    // The gateway already persisted the change; surface success but flag that
-    // the local mirror could not be written so it is not silently swallowed.
-    return res.json({ ...gatewayCfg, ok: true, localMirrorWarning: err.message });
-  }
+  return res.json(gatewayCfg);
 }
 
 app.post("/api/ip-config", (req, res) => {
@@ -21767,28 +22432,99 @@ app.post("/api/substation-meter/:date/recalculate", (req, res) => {
 });
 
 // --- REMOTE MODE PROXY SUPPORT ---
+// A Remote client is a viewer/controller for one gateway, not an independent
+// plant. Only these device-specific settings may remain on the client.
+const REMOTE_CLIENT_LOCAL_SETTING_KEYS = new Set([
+  "operationMode",
+  "remoteGatewayUrl",
+  "remoteApiToken",
+  "remoteAutoSync",
+  "tailscaleDeviceHint",
+  "wireguardInterface",
+  "csvSavePath",
+  "invGridLayout",
+  "exportUiState",
+  "cameraConfig",
+  "go2rtcAutoStart",
+  "operatorName",
+]);
+
+function withoutRemoteClientLocalSettings(payload) {
+  const out = { ...(payload || {}) };
+  for (const key of REMOTE_CLIENT_LOCAL_SETTING_KEYS) delete out[key];
+  return out;
+}
+
+function remoteClientLocalSettingsSnapshot() {
+  const local = buildSettingsSnapshot();
+  const out = {};
+  for (const key of REMOTE_CLIENT_LOCAL_SETTING_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(local, key)) out[key] = local[key];
+  }
+  // The populated local host is the sole role authority for this device.
+  out.operationMode = "remote";
+  return out;
+}
+
+function mergeRemoteSettingsForClient(remoteSnapshot) {
+  return {
+    ...(remoteSnapshot && typeof remoteSnapshot === "object" ? remoteSnapshot : {}),
+    ...remoteClientLocalSettingsSnapshot(),
+  };
+}
+
+async function fetchRemoteSettingsForClient() {
+  const targetUrl = getRemoteGatewayBaseUrl();
+  const token = getRemoteApiToken();
+  if (!targetUrl || !token) {
+    const error = new Error("Remote gateway URL or Remote API token is not configured.");
+    error.status = 503;
+    throw error;
+  }
+  try {
+    const { default: fetch } = await import("node-fetch");
+    const response = await fetch(`${targetUrl}/api/settings`, {
+      method: "GET",
+      headers: buildRemoteProxyHeaders(token),
+    });
+    const raw = await response.text();
+    let payload = {};
+    try { payload = raw ? JSON.parse(raw) : {}; } catch (_) {}
+    if (!response.ok || !payload || typeof payload !== "object") {
+      const error = new Error(String(payload?.error || raw || `Gateway settings request failed (${response.status}).`));
+      error.status = response.status || 502;
+      throw error;
+    }
+    return mergeRemoteSettingsForClient(payload);
+  } catch (err) {
+    if (err?.status) throw err;
+    const error = new Error(`Remote gateway settings request failed: ${err?.message || err}`);
+    error.status = 502;
+    throw error;
+  }
+}
+
 async function _applySettingsPostRemote(req, res, targetUrl, token, modeBefore) {
   try {
-    const payload = { ...req.body };
-    // Strip local-only config before proxying to gateway
-    if (payload.remoteGatewayUrl !== undefined) delete payload.remoteGatewayUrl;
-    if (payload.remoteApiToken !== undefined) delete payload.remoteApiToken;
-    if (payload.cameraConfig !== undefined) delete payload.cameraConfig;
-    // A viewer must never switch the authoritative gateway into Remote mode.
-    if (payload.operationMode !== undefined) delete payload.operationMode;
+    // A viewer must never copy device-only configuration into plant settings
+    // or switch the authoritative gateway into Remote mode.
+    const payload = withoutRemoteClientLocalSettings(req.body);
 
     // Attempt remote save
     const { default: fetch } = await import('node-fetch');
     const response = await fetch(`${targetUrl}/api/settings`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...buildRemoteProxyHeaders(token) },
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildRemoteProxyHeaders(token),
+        ..._collectDashboardIdentityHeaders(req),
+      },
       body: JSON.stringify(payload)
     });
 
     if (response.ok) {
-      // Allow local update of things like operationMode and token if they exist in original request
-      // But we intercept the rest. Actually, let's just let the normal save proceed locally too,
-      // so local DB matches remote gateway, but we swallow the fact it was done locally.
+      // The caller persists only its explicit device-local allow-list after
+      // this succeeds; plant settings remain exclusively on the gateway.
       return { remoteSuccess: true, response: await response.json() };
     } else {
       return { remoteSuccess: false, status: response.status, text: await response.text() };
@@ -21800,11 +22536,26 @@ async function _applySettingsPostRemote(req, res, targetUrl, token, modeBefore) 
 
 app.post("/api/settings", async (req, res) => {
   const currentMode = readOperationMode();
+  const requestBody = req.body && typeof req.body === "object" ? req.body : {};
+  const requestKeys = Object.keys(requestBody);
+  // A populated Server Host URL is the sole role authority.  Never trust an
+  // incoming operationMode flag to turn a Remote client into a local gateway:
+  // that would allow a mixed request to bypass the authoritative server.
+  const remoteClientSave = currentMode === "remote";
+  // Device-local connection/preferences changes must remain possible when the
+  // gateway is offline.  In particular, clearing Server Host URL is how an
+  // operator deliberately returns this device to local gateway mode; it must
+  // not require the old remote gateway (or its token) to be reachable.
+  const remoteClientLocalOnlySave =
+    remoteClientSave &&
+    requestKeys.length > 0 &&
+    requestKeys.every((key) => REMOTE_CLIENT_LOCAL_SETTING_KEYS.has(key));
+  let remoteSaveResult = null;
 
   // ── Local-only settings: persist BEFORE any remote proxy so they are
   // always saved regardless of gateway connectivity or remote save outcome.
   // cameraConfig and go2rtcAutoStart are never forwarded to the gateway.
-  {
+  if (!remoteClientSave) {
     const localUpdates = {};
     if (req.body.cameraConfig !== undefined) {
       localUpdates.cameraConfig = JSON.stringify(sanitizeCameraConfig(req.body.cameraConfig));
@@ -21822,14 +22573,18 @@ app.post("/api/settings", async (req, res) => {
     }
   }
 
-  if (currentMode === 'remote' && req.body.operationMode !== 'gateway') {
+  if (remoteClientSave && !remoteClientLocalOnlySave) {
     const targetUrl = getRemoteGatewayBaseUrl();
     const token = getRemoteApiToken();
-    if (targetUrl && token) {
-      const remoteRes = await _applySettingsPostRemote(req, res, targetUrl, token, currentMode);
-      if (!remoteRes.remoteSuccess) {
-         return res.status(500).json({ ok: false, error: 'Remote save failed', details: remoteRes });
-      }
+    if (!targetUrl || !token) {
+      return res.status(503).json({
+        ok: false,
+        error: "Remote settings are unavailable until this client has a configured gateway URL and Remote API token.",
+      });
+    }
+    remoteSaveResult = await _applySettingsPostRemote(req, res, targetUrl, token, currentMode);
+    if (!remoteSaveResult.remoteSuccess) {
+      return res.status(502).json({ ok: false, error: "Remote save failed", details: remoteSaveResult });
     }
   }
 
@@ -21902,7 +22657,7 @@ app.post("/api/settings", async (req, res) => {
   } =
     req.body || {};
 
-  if (ipConfig !== undefined) {
+  if (ipConfig !== undefined && !remoteClientSave) {
     const safeIpConfig = sanitizeIpConfig(ipConfig);
     updates.ipConfigJson = JSON.stringify(safeIpConfig);
     mirrorIpConfigToLegacyFiles(safeIpConfig);
@@ -22251,23 +23006,16 @@ app.post("/api/settings", async (req, res) => {
     updates.inverterPollConfig = JSON.stringify(sanitizePollConfig(inverterPollConfig));
   }
 
-  const effectiveMode = sanitizeOperationMode(
-    updates.operationMode !== undefined ? updates.operationMode : modeBefore,
-    modeBefore,
-  );
   const effectiveRemoteGatewayUrl = String(
     updates.remoteGatewayUrl !== undefined
       ? updates.remoteGatewayUrl
       : remoteGatewayBefore,
   ).trim();
+  const effectiveMode = effectiveRemoteGatewayUrl ? "remote" : "gateway";
+  // Do not accept a separate, contradictory mode selection. Persist the
+  // derived value so all existing remote/gateway safeguards see one truth.
+  updates.operationMode = effectiveMode;
   if (effectiveMode === "remote") {
-    if (!effectiveRemoteGatewayUrl) {
-      return res.status(400).json({
-        ok: false,
-        error:
-          "Remote mode requires a configured Remote Gateway URL. Enter the gateway address first, then save again.",
-      });
-    }
     if (isUnsafeRemoteLoop(effectiveRemoteGatewayUrl)) {
       return res.status(400).json({
         ok: false,
@@ -22362,28 +23110,34 @@ app.post("/api/settings", async (req, res) => {
     updates.crashGapRatio = String(r);
   }
 
+  const persistedUpdates = remoteClientSave
+    ? Object.fromEntries(
+      Object.entries(updates).filter(([key]) => REMOTE_CLIENT_LOCAL_SETTING_KEYS.has(key)),
+    )
+    : updates;
+
   db.transaction(() => {
-    Object.entries(updates).forEach(([k, v]) => setSetting(k, v));
+    Object.entries(persistedUpdates).forEach(([k, v]) => setSetting(k, v));
   })();
 
   // Audit log every applied settings change so gateway and remote viewers
   // share a unified history. Sensitive keys are redacted to avoid leaking
   // secrets into audit_log (which replicates to remote viewers).
-  if (Object.keys(updates).length > 0) {
+  if (Object.keys(persistedUpdates).length > 0) {
     const SENSITIVE_SETTING_KEYS = new Set([
       "remoteApiToken",
       "solcastApiKey",
       "solcastToolkitPassword",
       "solcastToolkitTotpSecret",
     ]);
-    const operatorName = String(
-      (req.body && req.body.operator) ||
-      req.headers["x-operator"] ||
+    const operatorName = resolveDashboardAuditOperator(
+      req,
+      req.body && req.body.operator,
       getSetting("operatorName", "OPERATOR"),
-    ).slice(0, 64);
+    );
     const auditTs = Date.now();
     const reqIp = String(req.ip || req.connection?.remoteAddress || "").slice(0, 64);
-    Object.entries(updates).forEach(([k, v]) => {
+    Object.entries(persistedUpdates).forEach(([k, v]) => {
       const display = SENSITIVE_SETTING_KEYS.has(k)
         ? (v ? "<redacted>" : "<cleared>")
         : (typeof v === "string" && v.length > 200 ? v.slice(0, 200) + "…" : String(v));
@@ -22403,13 +23157,13 @@ app.post("/api/settings", async (req, res) => {
     // /api/settings instead of waiting on the next replication tick. Mode/
     // gateway/token changes are still handled separately below with the
     // heavier `configChanged` event that triggers UI rebuild.
-    try { broadcastUpdate({ type: "settingsChanged", keys: Object.keys(updates) }); } catch (_) {}
+    try { broadcastUpdate({ type: "settingsChanged", keys: Object.keys(persistedUpdates) }); } catch (_) {}
   }
 
   // Reschedule the clock-sync cron if the schedule changed.
   if (
-    updates.inverterClockAutoSyncEnabled !== undefined ||
-    updates.inverterClockAutoSyncAt !== undefined
+    persistedUpdates.inverterClockAutoSyncEnabled !== undefined ||
+    persistedUpdates.inverterClockAutoSyncAt !== undefined
   ) {
     try { _scheduleNextClockSync(); } catch (_) { /* non-fatal */ }
   }
@@ -22435,18 +23189,18 @@ app.post("/api/settings", async (req, res) => {
     }
   }
   if (
-    updates.inverterCount !== undefined ||
-    updates.nodeCount !== undefined
+    persistedUpdates.inverterCount !== undefined ||
+    persistedUpdates.nodeCount !== undefined
   ) {
     pastDailyReportCache.clear();
     pastReportSummaryCache.clear();
   }
-  if (updates.remoteAutoSync === "0") {
+  if (persistedUpdates.remoteAutoSync === "0") {
     remoteBridgeState.autoSyncAttempted = false;
   }
   let retentionScheduled = false;
-  if (updates.retainDays !== undefined) {
-    const retainDaysAfter = Math.max(1, Number(updates.retainDays || retainDaysBefore));
+  if (persistedUpdates.retainDays !== undefined) {
+    const retainDaysAfter = Math.max(1, Number(persistedUpdates.retainDays || retainDaysBefore));
     if (retainDaysAfter !== retainDaysBefore) {
       retentionScheduled = true;
       // Fire-and-forget: pruneOldData is async and yields between batches to avoid
@@ -22456,7 +23210,9 @@ app.post("/api/settings", async (req, res) => {
       });
     }
   }
-  const snapshot = buildSettingsSnapshot();
+  const snapshot = remoteClientSave
+    ? mergeRemoteSettingsForClient(remoteSaveResult?.response?.settings)
+    : buildSettingsSnapshot();
   res.json({
     ok: true,
     csvSavePath: exportDirResolved || getSetting("csvSavePath", "C:\\Logs\\Inverter-Dashboard"),
@@ -23421,6 +24177,8 @@ app.get("/api/weather/hourly-today", async (req, res) => {
 });
 
 app.post("/api/forecast/solcast/test", async (req, res) => {
+  // The gateway owns forecast credentials and test snapshots in Remote mode.
+  if (isRemoteMode()) return proxyToRemote(req, res);
   try {
     const cfg = buildSolcastConfigFromInput(req.body || {});
     if (!isHttpUrl(cfg.baseUrl)) {
@@ -23537,6 +24295,8 @@ app.post("/api/forecast/solcast/test", async (req, res) => {
 });
 
 app.post("/api/forecast/solcast/preview", async (req, res) => {
+  // A Remote client previews the gateway's authoritative forecast state.
+  if (isRemoteMode()) return proxyToRemote(req, res);
   try {
     const cfg = buildSolcastConfigFromInput(req.body || {});
     if (!isHttpUrl(cfg.baseUrl)) {
@@ -23767,6 +24527,8 @@ app.post("/api/export/solcast-preview", async (req, res) => {
 // credentials, and the action only refreshes a local snapshot cache.
 // Do NOT add topology/bulk auth here without operator sign-off.
 app.post("/api/forecast/solcast/load-data", async (req, res) => {
+  // Never build a second Solcast cache on a Remote client.
+  if (isRemoteMode()) return proxyToRemote(req, res);
   try {
     if (!hasUsableSolcastConfig(getSolcastConfig())) {
       // No Toolkit credentials → report stored snapshots as the fallback.
@@ -23807,6 +24569,7 @@ app.post("/api/forecast/solcast/load-data", async (req, res) => {
 });
 
 app.get("/api/solcast/snapshot-dates", (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
   try {
     const rows = db.prepare(
       `SELECT DISTINCT forecast_day FROM solcast_snapshots ORDER BY forecast_day DESC`
@@ -23829,6 +24592,7 @@ app.get("/api/analytics/forecast-dates", (req, res) => {
 });
 
 app.get("/api/solcast/week-ahead", (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
   try {
     const tz = getSolcastConfig()?.timeZone || "Asia/Manila";
     const baseDate = localDateStrInTz(Date.now(), tz);
@@ -24383,6 +25147,7 @@ app.get("/api/forecast/qa-history", (req, res) => {
     // not yet in the QA table. Previously this fallback only ran when the QA table was
     // completely empty, so a single QA row suppressed all historical preview data.
     const coveredDates = new Set(rows.map((r) => r.target_date));
+    const todayDate = localDateStr(Date.now());
     const fallbackRows = db
       .prepare(
         `SELECT fra.target_date,
@@ -24395,9 +25160,9 @@ app.get("/api/forecast/qa-history", (req, res) => {
                 NULL                                  AS total_forecast_lo_kwh,
                 NULL                                  AS total_forecast_hi_kwh,
                 dr.actual_kwh                         AS total_actual_kwh,
-                CASE WHEN dr.actual_kwh > 0 AND fra.final_forecast_total_kwh IS NOT NULL
+                CASE WHEN fra.target_date < ? AND dr.actual_kwh > 0 AND fra.final_forecast_total_kwh IS NOT NULL
                      THEN ABS(fra.final_forecast_total_kwh - dr.actual_kwh) END AS total_abs_error_kwh,
-                CASE WHEN dr.actual_kwh > 0 AND fra.final_forecast_total_kwh IS NOT NULL
+                CASE WHEN fra.target_date < ? AND dr.actual_kwh > 0 AND fra.final_forecast_total_kwh IS NOT NULL
                      THEN ROUND(ABS(fra.final_forecast_total_kwh - dr.actual_kwh) / dr.actual_kwh * 100, 2) END AS daily_wape_pct,
                 NULL AS daily_mape_pct,
                 NULL AS usable_slot_count,
@@ -24418,7 +25183,7 @@ app.get("/api/forecast/qa-history", (req, res) => {
          WHERE fra.target_date >= ?
          ORDER BY fra.target_date DESC`,
       )
-      .all(cutoff);
+      .all(todayDate, todayDate, cutoff);
     const gapRows = fallbackRows.filter((r) => !coveredDates.has(r.target_date));
     if (gapRows.length > 0) {
       rows = [...rows, ...gapRows];
@@ -25191,10 +25956,16 @@ function exportTouchesCurrentDay(payload = {}) {
 }
 
 function getConfiguredExportRoot() {
+  const isWin = process.platform === "win32";
+  const defaultBase = isWin ? "C:\\Logs\\Inverter-Dashboard" : path.join(path.dirname(DATA_DIR), "exports");
   const configured = String(
-    getSetting("csvSavePath", "C:\\Logs\\Inverter-Dashboard") || "",
+    getSetting("csvSavePath", defaultBase) || "",
   ).trim();
-  return path.resolve(configured || "C:\\Logs\\Inverter-Dashboard");
+
+  if (!isWin && (/^[A-Za-z]:[\\/]/.test(configured) || configured.includes("\\"))) {
+    return path.resolve(defaultBase);
+  }
+  return path.resolve(configured || defaultBase);
 }
 
 function isPathInsideBase(baseDir, targetPath) {
@@ -25429,16 +26200,20 @@ app.post("/api/energy/summary-source", async (req, res) => {
   }
 });
 
-app.post("/api/export/artifact", async (req, res) => {
+app.all(["/api/export/artifact", "/api/export/download"], async (req, res) => {
   if (isRemoteMode()) {
     return proxyToRemote(req, res);
   }
   try {
-    const relativePath = normalizeExportRelativePath(
-      req?.body?.relativePath,
-      req?.body?.path,
-    );
-    const filePath = resolveLocalExportPath(relativePath, req?.body?.path);
+    const rawRel =
+      req.query?.relativePath ||
+      req.query?.file ||
+      req.body?.relativePath ||
+      req.body?.file ||
+      "";
+    const rawPath = req.query?.path || req.body?.path || "";
+    const relativePath = normalizeExportRelativePath(rawRel, rawPath);
+    const filePath = resolveLocalExportPath(relativePath, rawPath);
     const stat = await fs.promises.stat(filePath);
     if (!stat.isFile()) {
       return res.status(404).json({ ok: false, error: "Export file not found." });
@@ -26116,6 +26891,12 @@ const httpServer = app.listen(PORT, () => {
   // shorter than the client's keepAliveMsecs (15 s), causing spurious ECONNRESET.
   httpServer.keepAliveTimeout = 30000;   // 30 s — well above client keepAlive
   httpServer.headersTimeout = 35000;     // must be > keepAliveTimeout per Node docs
+  httpServer.on("connection", (socket) => {
+    try {
+      socket.setKeepAlive(true, 10000); // Send TCP keepalive probes every 10s to keep NAT/VPN routes alive
+      socket.setNoDelay(true); // Disable Nagle algorithm for real-time telemetry dispatch
+    } catch (_) {}
+  });
   console.log(`[Inverter] Server on http://localhost:${PORT}`);
   // MD-007 — warn if the server's local timezone is not consistent with the
   // plant's timezone (Asia/Manila → UTC+8 = -480 minutes).  Day-rollover,
@@ -27357,6 +28138,7 @@ setTimeout(_repairBackupStalledEnergyHistoryOnce, 35 * 1000).unref();
 // Operator-tunable via the `stopReasonsRetainDays` / `stopHistogramRetainDays`
 // settings.  Runs every 6 h to keep growth bounded without a startup spike.
 async function _prunStopReasonRetention() {
+  if (!db || !db.open) return;
   try {
     // v2.11.1 — floor bumped 7 → 90 d. The stop_reasons rows are joined with
     // `alarms.stop_reason_id` for the alarm-drilldown's "Captured at the moment
@@ -27398,6 +28180,7 @@ try {
   console.warn("[dailyAgg] init failed:", err?.message || err);
 }
 async function _prunDailyParamRetention() {
+  if (!db || !db.open) return;
   try {
     const days = Math.max(7, Number(getSetting("paramRetainDays", 365)) || 365);
     // v2.11.2 — injection turns this from DELETE-only into archive-then-delete.
@@ -27419,6 +28202,7 @@ setInterval(_prunDailyParamRetention, 6 * 60 * 60 * 1000).unref();      // every
 // the gateway remains the only writer and owner of the authoritative history.
 function _pruneForecastIntradayAuditRetention() {
   if (isRemoteMode()) return;
+  if (!db || !db.open) return;
   try {
     const cutoffTs = Date.now() - (30 * 24 * 60 * 60 * 1000);
     const result = stmts.pruneForecastIntradayRunAuditBeforeTs.run(cutoffTs);
@@ -27451,6 +28235,7 @@ const _igbtSnapshotDeleteOld = db.prepare(`
 
 function _captureIgbtHealthSnapshots() {
   if (isRemoteMode()) return;            // gateway-only
+  if (!db || !db.open) return;
   try {
     const tsMs = Date.now();
     // Use a fixed 90-day window for the score inputs — mirrors what the
@@ -27481,6 +28266,7 @@ function _captureIgbtHealthSnapshots() {
 
 function _pruneIgbtHealthSnapshots() {
   if (isRemoteMode()) return;
+  if (!db || !db.open) return;
   try {
     const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
     const info = _igbtSnapshotDeleteOld.run(cutoff);
@@ -27595,6 +28381,7 @@ let _critBlockTickQueued   = false;
 
 async function _runCriticalPatternEnforcerTick() {
   if (isRemoteMode()) return;       // gateway-only loop
+  if (!db || !db.open) return;
   if (_critBlockTickInFlight) {
     // Coalesce: if a tick is in flight, just remember another fire was
     // requested and let the current tick complete. Avoids unbounded

@@ -17267,11 +17267,10 @@ app.get("/api/inverter-health/:inverter/passport.xlsx", async (req, res) => {
     const buf = await inverterHealthXlsx.buildSingleInverterPassportXlsx(passport, {
       plantName: getSetting("plantName", "ADSI Solar Plant"),
     });
-    const dateStr = new Date().toISOString().split("T")[0];
-    const invTag = `INV${String(inv).padStart(2, "0")}`;
+    const fileName = inverterHealthXlsx.formatUnitAssessmentFilename(inv, passport.generated_at_ms);
     res.set({
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "Content-Disposition": `attachment; filename="adsi-health-passport-${invTag}-${dateStr}.xlsx"`,
+      "Content-Disposition": `attachment; filename="${fileName}"`,
     });
     res.send(buf);
   } catch (err) {

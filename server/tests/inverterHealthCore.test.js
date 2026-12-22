@@ -153,29 +153,37 @@ test("classifyCriticalAlarms excludes external DC field/comms bits, remotely-res
   assert.strictEqual(res.by_bit[8].episodes, 0, "Grid-coupled, manual-stop, and plant-wide 0x0100 must be excluded");
 });
 
-test("Long-window rate normalization (>90d) prevents All History from saturating occasional hardware faults", () => {
+test("Time-based fault weighting: 6 recent faults outrank 6 older faults with zero artificial window dilution", () => {
   const now = Date.UTC(2026, 6, 15, 4, 0, 0);
-  const mkNodeWithAcProt = (count) => {
+  const mkNodeWithAcProt = (agesDays) => {
     const n = makeHealthyNode(1, now);
-    const alarmRows = Array.from({ length: count }, (_, i) => ({
-      ts: now - (i + 1) * 86_400_000,
-      cleared_ts: now - (i + 1) * 86_400_000 + 600_000, // 10 min long downtime
+    const alarmRows = agesDays.map((d) => ({
+      ts: now - d * 86_400_000,
+      cleared_ts: now - d * 86_400_000 + 600_000, // 10 min long downtime
       alarm_value: 0x0100,
     }));
-    n.critical_alarms = ih.classifyCriticalAlarms(alarmRows);
+    n.critical_alarms = ih.classifyCriticalAlarms(alarmRows, { now });
     return n;
   };
+  const recent6 = mkNodeWithAcProt([1, 2, 3, 4, 5, 6]);
+  const spread6 = mkNodeWithAcProt([30, 80, 130, 180, 240, 320]);
   const r90 = ih.computeInverterHealth({
     inverter: 2, ip: "192.168.1.102", configured_slaves: [1, 2, 3, 4],
-    nodes: [mkNodeWithAcProt(6), makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    nodes: [recent6, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
     effective_window_days: 90, now,
   });
-  const r360 = ih.computeInverterHealth({
+  const r360Same = ih.computeInverterHealth({
     inverter: 2, ip: "192.168.1.102", configured_slaves: [1, 2, 3, 4],
-    nodes: [mkNodeWithAcProt(6), makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    nodes: [recent6, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
     effective_window_days: 360, now,
   });
-  assert.ok(r90.risk_score > r360.risk_score, `6 faults in 90d (${r90.risk_score}) must outrank 6 faults spread over 360d (${r360.risk_score})`);
+  const rSpread = ih.computeInverterHealth({
+    inverter: 2, ip: "192.168.1.102", configured_slaves: [1, 2, 3, 4],
+    nodes: [spread6, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    effective_window_days: 360, now,
+  });
+  assert.strictEqual(r90.risk_score, r360Same.risk_score, "Same 6 recent faults must score identically across 90d vs 360d windows");
+  assert.ok(r90.risk_score > rSpread.risk_score, `6 recent faults (${r90.risk_score}) must outrank 6 older faults spread over 30-320d (${rSpread.risk_score})`);
 });
 
 test("classifyCriticalAlarms applies 15-min per-bit flap dedup and retains live alarms across cutoff", () => {
@@ -437,17 +445,22 @@ test("Clipping headroom & Ingeteam DIGOS 226.73kW/78C spec keep Pmax-clipping <4
   assert.ok(res.pillars.cooling.risk <= 22, `Passive clipping heat must stay Healthy (<=22 risk), got ${res.pillars.cooling.risk}`);
 });
 
-test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved faults decay to Healthy/info and missing nodes never decay", () => {
+test("Time-decayed fault scoring: <=15d faults score 100% while >15d unreplaced faults retain gentle decaying wear memory & missing nodes never decay", () => {
   const now = Date.UTC(2026, 11, 11, 4, 0, 0);
-  // Verify recency factor bands
-  assert.strictEqual(ih.computeFaultRecencyFactor(now - 3 * 86_400_000, now).band, "active");
-  assert.strictEqual(ih.computeFaultRecencyFactor(now - 3 * 86_400_000, now).factor, 1.0);
-  assert.strictEqual(ih.computeFaultRecencyFactor(now - 22 * 86_400_000, now).band, "monitoring");
-  assert.strictEqual(ih.computeFaultRecencyFactor(now - 22 * 86_400_000, now).factor, 0.60);
-  assert.strictEqual(ih.computeFaultRecencyFactor(now - 45 * 86_400_000, now).band, "stabilizing");
-  assert.strictEqual(ih.computeFaultRecencyFactor(now - 45 * 86_400_000, now).factor, 0.35);
-  assert.strictEqual(ih.computeFaultRecencyFactor(now - 90 * 86_400_000, now).band, "historical");
-  assert.strictEqual(ih.computeFaultRecencyFactor(now - 90 * 86_400_000, now).factor, 0.18);
+  // Verify exponential time-decay recency factor w(t) = 0.04 + 0.31 * exp(-(t-15)/30)
+  const f3  = ih.computeFaultRecencyFactor(now - 3 * 86_400_000, now);
+  const f22 = ih.computeFaultRecencyFactor(now - 22 * 86_400_000, now);
+  const f45 = ih.computeFaultRecencyFactor(now - 45 * 86_400_000, now);
+  const f90 = ih.computeFaultRecencyFactor(now - 90 * 86_400_000, now);
+  assert.strictEqual(f3.band, "active");
+  assert.strictEqual(f3.factor, 1.0);
+  assert.strictEqual(f22.band, "monitoring");
+  assert.ok(f22.factor > 0.20 && f22.factor < 0.35, `Expected w(22d) in (0.20, 0.35), got ${f22.factor}`);
+  assert.strictEqual(f45.band, "stabilizing");
+  assert.ok(f45.factor > 0.10 && f45.factor < 0.20, `Expected w(45d) in (0.10, 0.20), got ${f45.factor}`);
+  assert.strictEqual(f90.band, "historical");
+  assert.ok(f90.factor > 0.04 && f90.factor < 0.10, `Expected w(90d) in (0.04, 0.10), got ${f90.factor}`);
+  assert.ok(f22.factor > f45.factor && f45.factor > f90.factor && f90.factor >= 0.04, "Decay must be strictly monotone decreasing toward >=0.04 floor");
 
   // Active fault (3 days ago) on 4-node inverter -> Degraded
   const activeN1 = makeHealthyNode(1, now);
@@ -462,7 +475,7 @@ test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved
   assert.ok(activeRes.pillars.igbt.risk >= 50, `Active 3d-old fault must keep inverter IGBT pillar Degraded (>=50), got ${activeRes.pillars.igbt.risk}`);
   assert.strictEqual(activeRes.top_findings[0].severity, "degraded");
 
-  // Same fault count, but last occurred 80 days ago (quiet for 80d -> resolved) -> Healthy & info severity
+  // Same fault count, but last occurred 80 days ago (unreplaced -> gentle residual wear memory, NOT 100%, yet Healthy)
   const staleN1 = makeHealthyNode(1, now);
   staleN1.stop_counts.iac_inst = 4;
   staleN1.stop_last_ts = { iac_inst: now - 80 * 86_400_000 };
@@ -471,7 +484,8 @@ test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved
     nodes: [staleN1, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
     now,
   });
-  assert.ok(staleRes.pillars.igbt.risk < 25, `80d-clean resolved fault must decay below Watch (<25), got ${staleRes.pillars.igbt.risk}`);
+  assert.ok(staleRes.pillars.igbt.risk > 0 && staleRes.pillars.igbt.risk <= 12, `80d-clean unreplaced fault must retain gentle wear risk in (0, 12], got ${staleRes.pillars.igbt.risk}`);
+  assert.ok(staleRes.pillars.igbt.health_pct >= 88 && staleRes.pillars.igbt.health_pct < 100, `80d-clean unreplaced IGBT must stay Healthy <100%, got ${staleRes.pillars.igbt.health_pct}`);
   assert.strictEqual(staleRes.tier, "healthy", `4-node inverter clean for 80d must be Healthy, got ${staleRes.tier}`);
   assert.strictEqual(staleRes.top_findings[0].severity, "info");
   assert.ok(/Resolved:.*80d fault-free/i.test(staleRes.top_findings[0].text), `Expected resolved recency tag, got: ${staleRes.top_findings[0].text}`);
@@ -486,13 +500,13 @@ test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved
     now,
   });
   assert.strictEqual(capRes.pillars.capacity_redundancy.risk, 50, "Missing 2/4 nodes linear physical capacity risk must be 50 (50% active)");
-  assert.ok(capRes.risk_score >= 50, "2/4 missing-node multiplicative score must prioritize in Degraded band");
-  assert.ok(capRes.health_pct <= 50, "2/4 inverter health must be <=50%");
+  assert.ok(capRes.pillars.igbt.health_pct >= 94 && capRes.pillars.igbt.health_pct < 100, `90d-old unreplaced fault must retain gentle wear memory, got ${capRes.pillars.igbt.health_pct}`);
+  assert.ok(capRes.health_pct > 45 && capRes.health_pct < 50, `2/4 inverter with 90d-old unreplaced fault must score in (45, 50), got ${capRes.health_pct}`);
   assert.ok(/2\/4 active nodes/i.test(capRes.top_findings[0].text), `Missing nodes must outrank 90d-old resolved fault, got: ${capRes.top_findings[0].text}`);
   assert.ok(/Install 2 replacement Power Blocks/i.test(capRes.recommended_actions[0].action), "Missing Power Block installation must be top action");
   assert.strictEqual(capRes.recommended_actions.length, 1, "90d-old resolved fault must NOT emit stale reactive repair actions");
 
-  // Monitoring window (22d ago, 0 in last 15d) on 4/4 inverter: calm monitoring action & no urgent reactive repairs
+  // Monitoring window (22d ago, 0 in last 15d) on 4/4 inverter: decayed wear > 80d wear, still Healthy, calm monitoring action
   const monN1 = makeHealthyNode(1, now);
   monN1.stop_counts.iac_inst = 4;
   monN1.stop_last_ts = { iac_inst: now - 22 * 86_400_000 };
@@ -501,23 +515,71 @@ test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved
     nodes: [monN1, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
     now,
   });
+  assert.ok(monRes.pillars.igbt.risk > 0 && monRes.pillars.igbt.risk <= 12, `22d-clean unreplaced fault must have gentle wear risk in (0, 12], got ${monRes.pillars.igbt.risk}`);
+  assert.ok(monRes.pillars.igbt.risk > staleRes.pillars.igbt.risk, `22d wear (${monRes.pillars.igbt.risk}) must exceed 80d wear (${staleRes.pillars.igbt.risk})`);
+  assert.strictEqual(monRes.tier, "healthy");
+  assert.strictEqual(monRes.top_findings[0].severity, "info");
   assert.ok(/22d fault-free.*monitoring/i.test(monRes.top_findings[0].text), `Expected 15-day fault-free monitoring text, got: ${monRes.top_findings[0].text}`);
   assert.strictEqual(monRes.recommended_actions.length, 1, "Expected 1 calm 15-day fault-free monitoring action");
   assert.ok(/(No critical faults|0 faults) in (the )?last 15 days/i.test(monRes.recommended_actions[0].action), `Expected 15-day monitoring action, got: ${monRes.recommended_actions[0].action}`);
   assert.ok(!/Isolate AC/i.test(monRes.recommended_actions.map((a) => a.action).join(" ")), "Must NOT emit stale Isolate AC command after >15d fault-free");
 
-  // 2/4 inverter with 29d-old monitoring Fatal Error: missing nodes MUST outrank monitoring fault and only emit Power Block install
+  // INV 27 scenario: 2/4 inverter with 36d-old Fatal Error (0x7FFF) -> remembers unreplaced wear (94-99% IGBT), NOT crushed to 39.2%
   const inv27N4 = makeHealthyNode(4, now);
   inv27N4.stop_counts.error_fatal = 1;
-  inv27N4.stop_last_ts = { error_fatal: now - 29 * 86_400_000 };
+  inv27N4.stop_last_ts = { error_fatal: now - 36 * 86_400_000 };
   const inv27Res = ih.computeInverterHealth({
     inverter: 27, ip: "192.168.1.127", configured_slaves: [1, 4],
     nodes: [makeHealthyNode(1, now), inv27N4],
     now,
   });
-  assert.ok(/2\/4 active nodes/i.test(inv27Res.top_findings[0].text), `Structural 2/4 gap must outrank 29d monitoring fault, got: ${inv27Res.top_findings[0].text}`);
+  assert.ok(inv27Res.pillars.igbt.health_pct >= 94 && inv27Res.pillars.igbt.health_pct < 100, `36d-old unreplaced Fatal Error must keep gentle wear memory (94-99% IGBT), got ${inv27Res.pillars.igbt.health_pct}`);
+  assert.ok(inv27Res.health_pct > 45 && inv27Res.health_pct < 50, `INV 27 (2/4) with 36d-old Fatal Error must score in (45, 50), got ${inv27Res.health_pct}`);
+  assert.ok(/2\/4 active nodes/i.test(inv27Res.top_findings[0].text), `Structural 2/4 gap must outrank 36d fault, got: ${inv27Res.top_findings[0].text}`);
   assert.strictEqual(inv27Res.recommended_actions.length, 1, "Must only emit Power Block install when fault is >15d old");
   assert.ok(/Install 2 replacement Power Blocks/i.test(inv27Res.recommended_actions[0].action));
+});
+
+test("Mixed-age fault isolation & zero All-History dilution: only last 15d episodes trigger floors while >15d adds gentle wear", () => {
+  const now = Date.UTC(2026, 11, 22, 15, 59, 59, 999);
+  const oldDays = [45, 60, 75, 95, 120];
+  const alarmRows = [
+    ...oldDays.map((d) => {
+      const ts = now - d * 86_400_000 - 12 * 3600_000;
+      return { ts, cleared_ts: ts + 3_000, alarm_value: 0x0080 };
+    }),
+    // 1 recent episode 3 days ago
+    (() => {
+      const ts = now - 3 * 86_400_000 - 12 * 3600_000;
+      return { ts, cleared_ts: ts + 3_000, alarm_value: 0x0080 };
+    })(),
+  ];
+  const classified = ih.classifyCriticalAlarms(alarmRows, { now });
+  assert.strictEqual(classified.total_episodes, 6, "All-Time tracked count must be 6");
+  assert.strictEqual(classified.total_episodes_15d, 1, "Strict 15d active count must be 1");
+  assert.ok(classified.by_bit[7].episodes_wear > 0, "Old >15d episodes must accumulate positive episodes_wear");
+
+  const buildWithWindow = (effDays) => {
+    const n1 = makeHealthyNode(1, now);
+    n1.critical_alarms = classified;
+    return ih.computeInverterHealth({
+      inverter: 5, ip: "192.168.1.105", configured_slaves: [1, 2, 3, 4],
+      nodes: [n1, makeHealthyNode(2, now), makeHealthyNode(3, now), makeHealthyNode(4, now)],
+      effective_window_days: effDays,
+      now,
+    });
+  };
+  const resAll = buildWithWindow(700);
+  const res15 = buildWithWindow(15);
+  assert.strictEqual(resAll.critical_alarms.total_episodes, 6, "Must preserve true All-Time episode count (6)");
+  assert.strictEqual(resAll.critical_alarms.episodes_15d, 1, "Must expose exact 15d episode count (1)");
+  assert.strictEqual(resAll.critical_alarms.breakdown[0].episodes, 6);
+  assert.strictEqual(resAll.critical_alarms.breakdown[0].episodes_15d, 1);
+  // Single-fault floor (35) + gentle decayed wear from 5 old trips (<=47), NOT recurring >=2 floor (68)
+  assert.ok(resAll.nodes[0].igbt_risk > 35 && resAll.nodes[0].igbt_risk <= 47, `1 recent + 5 old 0x0080 must score in (35, 47], got ${resAll.nodes[0].igbt_risk}`);
+  // Zero All-History rate dilution: identical health_pct regardless of effective_window_days
+  assert.strictEqual(resAll.health_pct, res15.health_pct, `All History (${resAll.health_pct}%) must match 15d (${res15.health_pct}%) with zero rate dilution`);
+  assert.strictEqual(resAll.pillars.igbt.health_pct, res15.pillars.igbt.health_pct);
 });
 
 test("Worst-pillar dominance prevents 3 healthy stages from masking 1 dying IGBT stage", () => {
@@ -875,6 +937,21 @@ test("Confirmed alarm counts are never inflated by stop-log counts and monitorin
   // Newest monitoring event (19d K1 trip) must appear first and match Recommended Action (19d)
   assert.ok(/19d fault-free/.test(res.top_findings[0].text), `Expected 19d finding first, got: ${res.top_findings[0].text}`);
   assert.ok(/0 faults in last 15 days.*19d ago/i.test(res.recommended_actions[0].action), `Action must match newest 19d age: ${res.recommended_actions[0].action}`);
+});
+
+test("AHI_METHODOLOGY_REFERENCE is frozen and cites all 5 standards and v5b formulas", () => {
+  const ref = ih.AHI_METHODOLOGY_REFERENCE;
+  assert.ok(ref && Object.isFrozen(ref), "AHI_METHODOLOGY_REFERENCE must be frozen");
+  assert.strictEqual(ref.model_version, "5b");
+  assert.ok(Object.isFrozen(ref.standards) && ref.standards.length === 5);
+  const codes = ref.standards.map((s) => s.code).join(" | ");
+  for (const needle of ["ISO 55000", "CIGRE TB 761", "CNAIM", "IEC 61724-1", "AAV2013IQE01_"]) {
+    assert.ok(codes.includes(needle), `Missing standard citation: ${needle}`);
+  }
+  assert.ok(ref.formulas && Object.isFrozen(ref.formulas));
+  assert.ok(String(ref.formulas.overall).includes("Active Nodes / 4"));
+  assert.ok(String(ref.formulas.subsystem).includes("0.40"));
+  assert.ok(String(ref.formulas.time_weighting).includes("exp"));
 });
 
 console.log(`\n[inverterHealthCore.test.js] ${passed} passed, ${failed} failed\n`);

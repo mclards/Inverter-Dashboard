@@ -630,6 +630,8 @@ const REMOTE_ENERGY_POLL_INTERVAL_MS = 30000; // today-energy endpoint is rate-l
 const REMOTE_DB_MIN_PERSIST_MS = 1000;
 const REMOTE_DB_PAC_DELTA_PERSIST_W = 250;
 const REMOTE_FETCH_TIMEOUT_MS = 5000;
+const REMOTE_PROXY_DEFAULT_TIMEOUT_MS = 15000;
+const REMOTE_PROXY_EXPORT_MIN_TIMEOUT_MS = 180000;
 const REMOTE_LIVE_FETCH_RETRIES = 2;
 const REMOTE_LIVE_FETCH_RETRY_BASE_MS = 350;
 const REMOTE_LIVE_FAILURES_BEFORE_OFFLINE = 6;
@@ -6039,7 +6041,23 @@ const PROXY_TIMEOUT_RULES = [
   // partial data (which the operator perceived as "missing data on
   // remote"). 60 s is the same ceiling we give /api/replication.
   ["/api/analytics/",      60000],  // 60 s  — analytics queries
-  ["/api/energy/5min",     60000],  // 60 s  — energy range queries
+  ["/api/energy/",         60000],  // 60 s  — energy 5min/daily range queries
+  // Whole-inverter health, IGBT, and AC Contactor assessments can scan
+  // multi-month SQLite archive shards on a cold cache miss and build
+  // multi-sheet ExcelJS workbooks; 5 s was aborting desktop Remote clients.
+  ["/api/inverter-health/",   90000],  // 90 s  — cold all-history fleet / passport / maintenance
+  ["/api/igbt/",              90000],  // 90 s  — cold all-history IGBT fleet / node history
+  ["/api/contactor/",         90000],  // 90 s  — cold all-history contactor fleet / node
+  ["/api/stop-reasons/",      45000],  // 45 s  — archive-aware stop-reason scans
+  ["/api/params/",            45000],  // 45 s  — parameter diagnostics / coverage
+  ["/api/critical-blocks",    45000],  // 45 s  — critical block history / inspection guide
+  ["/api/maintenance",        30000],  // 30 s  — maintenance records
+  ["/api/apc/",               30000],  // 30 s  — APC verification status
+  ["/api/grid-code/",         30000],  // 30 s  — live grid code state
+  ["/api/counter-state/",     20000],  // 20 s  — counter health scans
+  ["/api/counter-baseline/",  20000],  // 20 s  — counter baselines
+  ["/api/clock-sync-log",     20000],  // 20 s  — clock sync history
+  ["/api/weather/",           20000],  // 20 s  — weather queries
   ["/api/alarms",          20000],  // 20 s  — alarm queries
   ["/api/audit",           20000],  // 20 s  — audit queries
   ["/api/backup/",         60000],  // 60 s  — cloud backup operations
@@ -6092,15 +6110,25 @@ const PROXY_TIMEOUT_RULES = [
 ];
 
 function resolveProxyTimeout(targetUrl) {
+  let resolved = REMOTE_PROXY_DEFAULT_TIMEOUT_MS;
   try {
     const p = String(new URL(String(targetUrl || "")).pathname || "").toLowerCase();
     for (const [prefix, ms] of PROXY_TIMEOUT_RULES) {
-      if (p.startsWith(prefix)) return Math.max(REMOTE_FETCH_TIMEOUT_MS, ms);
+      if (p.startsWith(prefix)) {
+        resolved = Math.max(resolved, ms);
+        break;
+      }
+    }
+    // Any spreadsheet / CSV / PDF export over Remote mode (e.g.
+    // /api/inverter-health/fleet.xlsx, /:inv/passport.xlsx, /api/igbt/fleet.xlsx,
+    // /api/contactor/fleet.xlsx) gets at least 3 min automatically.
+    if (/\.(?:xlsx|csv|pdf)$/i.test(p)) {
+      resolved = Math.max(resolved, REMOTE_PROXY_EXPORT_MIN_TIMEOUT_MS);
     }
   } catch (_) {
     // Malformed URL — fall through to default.
   }
-  return REMOTE_FETCH_TIMEOUT_MS;
+  return Math.max(REMOTE_FETCH_TIMEOUT_MS, resolved);
 }
 
 // Headers an operator-driven action carries from the remote viewer through to
@@ -29042,6 +29070,7 @@ if (process.env.NODE_ENV === "test") {
   };
   // Hooks for the Day-Ahead "Load Data" / freshest-N snapshot feature.
   global.__adsiTestHooks.shouldProxyApiPath = shouldProxyApiPath;
+  global.__adsiTestHooks.resolveProxyTimeout = resolveProxyTimeout;
   global.__adsiTestHooks.ensureFreshestDayAheadSnapshots =
     ensureFreshestDayAheadSnapshots;
 }

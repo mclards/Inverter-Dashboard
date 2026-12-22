@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "4l"; // v4l: Filtered K1/solar-window stops, aligned alarms_daily Raw>=Confirmed invariant, and All-History snapshot parity
+const HEALTH_MODEL_VERSION = "5a"; // v5a: Option A multiplicative Overall Health % = (Active/4) × Hardware Subsystem Health % (40/32/28, worst-subsystem guarded)
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000;      // inverter_5min_param updates every 5 min
 const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;          // 2-min TTL for short rolling fleet windows
 const FLEET_ALL_CACHE_TTL_MS = 10 * 60 * 1000;     // 10-min TTL for All-History archive assessments
@@ -2029,9 +2029,6 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         else if (avail < 80) risk = Math.max(risk, 55);
         else if (avail < 95) risk = Math.max(risk, 30);
 
-        if (effStages <= 2) risk = Math.max(risk, 50);
-        else if (effStages === 3) risk = Math.max(risk, 28);
-
         if (dtMin >= 120) risk = Math.max(risk, 80);
         else if (dtMin >= 30) risk = Math.max(risk, 55);
         else if (dtMin >= 5) risk = Math.max(risk, 28);
@@ -2043,8 +2040,12 @@ function computeFleetInverterHealth(ctx, opts = {}) {
           const snapRisk = Math.max(0, Math.min(100, 100 - Number(lastSnap.health_pct)));
           risk = Math.max(risk, snapRisk);
         }
-        const tier = inverterHealth.tierForRisk(risk);
-        invCells[dStr] = { tier, health_pct: Math.round((100 - risk) * 10) / 10 };
+        const subHealth = Math.max(0, 100 - risk);
+        const capFactor = Math.min(4, Math.max(0, effStages)) / 4;
+        const hp = Math.round((capFactor * subHealth) * 10) / 10;
+        const effRisk = Math.round((100 - hp) * 10) / 10;
+        const tier = inverterHealth.tierForRisk(effRisk);
+        invCells[dStr] = { tier, health_pct: hp };
       }
       matrixCells[inv] = invCells;
     }
@@ -3066,7 +3067,19 @@ function getInverterHealthBadgesFast(ctx = {}) {
   const now = Date.now();
   if (db) {
     const dbMap = _fleetResultCache.get(db);
-    const cached = dbMap?.get("all|std") || dbMap?.get("all|exp") || dbMap?.get("90|std");
+    let cached = null;
+    if (dbMap) {
+      const prefixes = ["all|std|", "all|exp|", "90|std|"];
+      for (const prefix of prefixes) {
+        let best = null;
+        for (const [k, v] of dbMap.entries()) {
+          if ((k === prefix.slice(0, -1) || k.startsWith(prefix)) && (!best || Number(v?.ts || 0) > Number(best.ts || 0))) {
+            best = v;
+          }
+        }
+        if (best) { cached = best; break; }
+      }
+    }
     if (cached && (now - cached.ts) < ARCHIVE_BULK_CACHE_TTL_MS && Array.isArray(cached.result?.inverters)) {
       return {
         ok: true,

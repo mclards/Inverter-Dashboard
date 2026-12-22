@@ -486,7 +486,8 @@ test("Fault recency decay: active <=15d faults stay Degraded while >60d resolved
     now,
   });
   assert.strictEqual(capRes.pillars.capacity_redundancy.risk, 50, "Missing 2/4 nodes linear physical capacity risk must be 50 (50% active)");
-  assert.ok(capRes.risk_score >= 51, "2/4 missing-node tier floor must prioritize in Degraded band");
+  assert.ok(capRes.risk_score >= 50, "2/4 missing-node multiplicative score must prioritize in Degraded band");
+  assert.ok(capRes.health_pct <= 50, "2/4 inverter health must be <=50%");
   assert.ok(/2\/4 active nodes/i.test(capRes.top_findings[0].text), `Missing nodes must outrank 90d-old resolved fault, got: ${capRes.top_findings[0].text}`);
   assert.ok(/Install 2 replacement Power Blocks/i.test(capRes.recommended_actions[0].action), "Missing Power Block installation must be top action");
   assert.strictEqual(capRes.recommended_actions.length, 1, "90d-old resolved fault must NOT emit stale reactive repair actions");
@@ -586,7 +587,8 @@ test("Missing stage bays (2/4 active) elevate Capacity pillar and track lost kW 
   assert.strictEqual(res.pillars.capacity_redundancy.metrics.missing_bays, 2);
   assert.ok(res.future_proofing.lost_capacity_kw > 490);
   assert.strictEqual(res.pillars.capacity_redundancy.risk, 50);
-  assert.ok(res.risk_score >= 51);
+  assert.ok(res.risk_score >= 50);
+  assert.ok(res.health_pct <= 50);
   assert.ok(res.tier !== "healthy", `2/4 inverter with zero redundancy must not be Healthy, got ${res.tier}`);
   assert.ok(res.future_proofing.spares_suggested.some((s) => s.includes("Power Block")));
   assert.ok(res.recommended_actions[0]?.action.includes("Install 2 replacement Power Blocks"), "Missing Power Block installation must be top recommendation");
@@ -734,16 +736,20 @@ test("Manual AAV2013IQE01 alignment: stripManualStopMask, 0800H Branch Fault (ig
   assert.ok(invRes.top_findings.some((f) => /Fatal Error.*0x7FFF/i.test(f.text)));
 });
 
-test("4-pillar hardware weights sum to 1.00 (30% Capacity, 28% IGBTs, 22% AC Contactors, 20% Cooling) with aligned labels", () => {
+test("Option A weights: 3 hardware subsystems sum to 1.00 (40/32/28) and Node Capacity Factor is multiplicative", () => {
+  const sw = ih.SUBSYSTEM_WEIGHTS;
+  assert.strictEqual(sw.igbt, 0.40);
+  assert.strictEqual(sw.ac_switchgear, 0.32);
+  assert.strictEqual(sw.cooling, 0.28);
+  assert.strictEqual(Math.round((sw.igbt + sw.ac_switchgear + sw.cooling) * 1000) / 1000, 1.0);
+
   const pw = ih.PILLAR_WEIGHTS;
-  assert.strictEqual(pw.capacity_redundancy, 0.30);
-  assert.strictEqual(pw.igbt, 0.28);
-  assert.strictEqual(pw.ac_switchgear, 0.22);
-  assert.strictEqual(pw.cooling, 0.20);
+  assert.strictEqual(pw.capacity_redundancy, 0.00);
+  assert.strictEqual(pw.igbt, 0.40);
+  assert.strictEqual(pw.ac_switchgear, 0.32);
+  assert.strictEqual(pw.cooling, 0.28);
   assert.strictEqual(pw.dc_insulation, 0.00);
   assert.strictEqual(pw.control_comms, 0.00);
-  const sum = Math.round((pw.capacity_redundancy + pw.igbt + pw.ac_switchgear + pw.cooling) * 1000) / 1000;
-  assert.strictEqual(sum, 1.0);
 
   const now = Date.UTC(2026, 6, 15, 4, 0, 0);
   const invRes = ih.computeInverterHealth({
@@ -751,10 +757,50 @@ test("4-pillar hardware weights sum to 1.00 (30% Capacity, 28% IGBTs, 22% AC Con
     nodes: [1, 2, 3, 4].map((s) => makeHealthyNode(s, now)),
     now,
   });
-  assert.strictEqual(invRes.pillars.capacity_redundancy.label, "Inverter Capacity");
+  assert.strictEqual(invRes.pillars.capacity_redundancy.label, "Node Capacity Factor");
   assert.strictEqual(invRes.pillars.igbt.label, "Power Module IGBTs");
   assert.strictEqual(invRes.pillars.ac_switchgear.label, "AC Contactors (K1)");
   assert.strictEqual(invRes.pillars.cooling.label, "Cooling & Thermal");
+});
+
+test("Option A differentiates incomplete 3/4 and 2/4 inverters by actual subsystem health", () => {
+  const now = Date.UTC(2026, 6, 15, 4, 0, 0);
+  const degNode = makeHealthyNode(1, now);
+  degNode.stop_counts.frama = 2;
+  degNode.stop_counts.thermal = 2;
+  degNode.peer.iac_imbalance_7d_pct = 6.5;
+
+  // 3/4 healthy vs 3/4 degraded subsystems
+  const inv3Clean = ih.computeInverterHealth({
+    inverter: 18, ip: "192.168.1.148", configured_slaves: [2, 3, 4],
+    nodes: [2, 3, 4].map((s) => makeHealthyNode(s, now)),
+    now,
+  });
+  const inv3Deg = ih.computeInverterHealth({
+    inverter: 13, ip: "192.168.1.143", configured_slaves: [1, 3, 4],
+    nodes: [degNode, makeHealthyNode(3, now), makeHealthyNode(4, now)],
+    now,
+  });
+  assert.strictEqual(inv3Clean.health_pct, 75.0);
+  assert.strictEqual(inv3Clean.tier, "watch");
+  assert.ok(inv3Clean.health_pct > inv3Deg.health_pct, `Expected clean 3/4 (${inv3Clean.health_pct}) > degraded 3/4 (${inv3Deg.health_pct})`);
+  assert.strictEqual(inv3Deg.health_pct, Math.round((0.75 * inv3Deg.subsystem_health_pct) * 10) / 10);
+
+  // 2/4 healthy vs 2/4 degraded subsystems
+  const inv2Clean = ih.computeInverterHealth({
+    inverter: 23, ip: "192.168.1.133", configured_slaves: [3, 4],
+    nodes: [3, 4].map((s) => makeHealthyNode(s, now)),
+    now,
+  });
+  const inv2Deg = ih.computeInverterHealth({
+    inverter: 27, ip: "192.168.1.127", configured_slaves: [1, 4],
+    nodes: [degNode, makeHealthyNode(4, now)],
+    now,
+  });
+  assert.strictEqual(inv2Clean.health_pct, 50.0);
+  assert.strictEqual(inv2Clean.tier, "aging");
+  assert.ok(inv2Clean.health_pct > inv2Deg.health_pct, `Expected clean 2/4 (${inv2Clean.health_pct}) > degraded 2/4 (${inv2Deg.health_pct})`);
+  assert.strictEqual(inv2Deg.health_pct, Math.round((0.5 * inv2Deg.subsystem_health_pct) * 10) / 10);
 });
 
 test("Daytime staged wake-up keeps physical Inverter Capacity intact and only flags full-inverter outages", () => {

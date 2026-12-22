@@ -1524,26 +1524,28 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const scRowByInv = new Map();
   invertersByUrgency.forEach((inv, idx) => scRowByInv.set(Number(inv.inverter), SC_DATA_START + idx));
 
-  const pw = inverterHealth.PILLAR_WEIGHTS || {};
-  const wPct = (k, fallback) => `${Math.round(Number(pw[k] ?? fallback) * 100)}%`;
+  const sw = inverterHealth.SUBSYSTEM_WEIGHTS || { igbt: 0.40, ac_switchgear: 0.32, cooling: 0.28 };
+  const wPct = (k, fallback) => `${Math.round(Number(sw[k] ?? fallback) * 100)}%`;
+  const fleetCapPct = totalBays > 0 ? Math.round((activeStages / totalBays) * 1000) / 10 : avgCap;
   const subEntries = [
     {
-      lbl: "Inverter Capacity", val: avgCap, formula: null, weight: wPct("capacity_redundancy", 0.30),
-      basis: "Physical active Power Nodes across all fleet units (4/4=100%, 3/4=75%, 2/4=50%, 0/4=0%; matches Active Nodes & Pnominal MWac).",
-    },
-    {
-      lbl: "Power Module IGBTs", val: avgIgbt, formula: `ROUND(M${SC_TOTAL_ROW},1)`, weight: wPct("igbt", 0.28),
+      lbl: "Power Module IGBTs", val: avgIgbt, formula: `ROUND(M${SC_TOTAL_ROW},1)`, weight: wPct("igbt", 0.40),
       basis: "Indirect Power Block bridge diagnostics: phase-branch trips (0800H / FRAMA1–3), overcurrent (0080H, 0010H), current saturation (0004H), fatal lockouts (7FFFH), & live 7d 3-phase current imbalance (Iac1–3); no direct silicon die probes.",
     },
     {
-      lbl: "AC Contactors (K1)", val: avgAc, formula: `ROUND(N${SC_TOTAL_ROW},1)`, weight: wPct("ac_switchgear", 0.22),
+      lbl: "AC Contactors (K1)", val: avgAc, formula: `ROUND(N${SC_TOTAL_ROW},1)`, weight: wPct("ac_switchgear", 0.32),
       basis: "AC protection & contactor trips (0100H, K1n/breakers/fuses/varistors), short-cycle chatter (<60 s), live 3-phase voltage/current imbalance (Vac1–3 / Iac1–3), & daily K1 switching rate (Conex).",
     },
     {
-      lbl: "Cooling & Thermal", val: avgCool, formula: `ROUND(O${SC_TOTAL_ROW},1)`, weight: wPct("cooling", 0.20),
+      lbl: "Cooling & Thermal", val: avgCool, formula: `ROUND(O${SC_TOTAL_ROW},1)`, weight: wPct("cooling", 0.28),
       basis: "Power Block heatsink (TempCI) & cabinet (TempInt) temperatures (clipping-adjusted for <4-node units), sustained thermal power derating, overtemperature trips (0020H >80 °C), & open NTC sensor faults.",
     },
+    {
+      lbl: "Node Capacity Factor", val: fleetCapPct, formula: `ROUND(${activeStages}/${totalBays}*100,1)`, weight: "× (Active/4)",
+      basis: "Multiplicative capacity factor applied to Hardware Subsystem Health: Overall Health % = (Active Nodes / 4) × Hardware Subsystem Health % (4/4 = ×1.00, 3/4 = ×0.75 Watch, 2/4 = ×0.50 Red Flag, 0/4 = ×0.00). Excluded from the Hardware Subsystem chart above.",
+    },
   ];
+  const HARDWARE_SUB_COUNT = 3; // First 3 rows are physical hardware subsystems; row 4 is the multiplicative factor.
 
   // ═══════════════════════════════════════════════════════════════════════════
   // SHEET 1: EXECUTIVE SUMMARY (Viewport-Calibrated 254-Width Boardroom View)
@@ -1861,13 +1863,13 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const basSecRow = curExecRow++;
   wsExec.mergeCells(basSecRow, 2, basSecRow, 18); wsExec.getRow(basSecRow).height = 19;
   for (let c = 2; c <= 18; c++) wsExec.getRow(basSecRow).getCell(c).border = { bottom: { style: "medium", color: { argb: EC.navyDeep } } };
-  wsExec.getRow(basSecRow).getCell(2).value = "SUBSYSTEM HEALTH BASIS — MONITORED SIGNALS & DATA SOURCES";
+  wsExec.getRow(basSecRow).getCell(2).value = "OVERALL HEALTH FORMULA & HARDWARE SUBSYSTEM BASIS";
   wsExec.getRow(basSecRow).getCell(2).font = _eFont(10.5, { bold: true, color: EC.navyDeep });
 
   const basColRow = curExecRow++; wsExec.getRow(basColRow).height = 20;
   wsExec.mergeCells(basColRow, 2, basColRow, 4); wsExec.mergeCells(basColRow, 6, basColRow, 7); wsExec.mergeCells(basColRow, 8, basColRow, 18);
   for (let c = 2; c <= 18; c++) { wsExec.getRow(basColRow).getCell(c).fill = _eFill(EC.slateGroup); wsExec.getRow(basColRow).getCell(c).border = E_BDR_THIN; }
-  [{ c: 2, lbl: "Subsystem", align: "left", indent: 1 }, { c: 5, lbl: "Weight", align: "center" }, { c: 6, lbl: "Fleet Avg", align: "center" }, { c: 8, lbl: "Monitored Signals & Telemetry Source", align: "left", indent: 1 }].forEach((bc) => {
+  [{ c: 2, lbl: "Component", align: "left", indent: 1 }, { c: 5, lbl: "Weight / Role", align: "center" }, { c: 6, lbl: "Fleet Avg", align: "center" }, { c: 8, lbl: "Monitored Signals & Calculation Basis", align: "left", indent: 1 }].forEach((bc) => {
     wsExec.getRow(basColRow).getCell(bc.c).value = bc.lbl; wsExec.getRow(basColRow).getCell(bc.c).font = _eFont(10, { bold: true, color: EC.navyDeep }); wsExec.getRow(basColRow).getCell(bc.c).alignment = { vertical: "middle", horizontal: bc.align, ...(bc.indent ? { indent: bc.indent } : {}) };
   });
 
@@ -1927,9 +1929,9 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   );
 
   _eWriteLegendBar(wsSc, 4, [
-    { label: "GREEN = 5-Yr Reliable (75–100%)", span: 3, fill: _eFill(EC.greenBadge),  font: _eFont(9.5, { bold: true, color: EC.white }), borderColor: EC.greenDeep },
-    { label: "YELLOW ALERT = Watch (50–74%)",   span: 3, fill: _eFill(EC.amberBadge),  font: _eFont(9.5, { bold: true, color: EC.white }), borderColor: EC.amberDeep },
-    { label: "RED FLAG = Priority / OOS (<50%)",span: 5, fill: _eFill(EC.redBadge),    font: _eFont(9.5, { bold: true, color: EC.white }), borderColor: EC.redDeep },
+    { label: "GREEN = 5-Yr Reliable (>75%)",     span: 3, fill: _eFill(EC.greenBadge),  font: _eFont(9.5, { bold: true, color: EC.white }), borderColor: EC.greenDeep },
+    { label: "YELLOW ALERT = Watch (50.1–75%)", span: 3, fill: _eFill(EC.amberBadge),  font: _eFont(9.5, { bold: true, color: EC.white }), borderColor: EC.amberDeep },
+    { label: "RED FLAG = Priority / OOS (≤50%)",span: 5, fill: _eFill(EC.redBadge),    font: _eFont(9.5, { bold: true, color: EC.white }), borderColor: EC.redDeep },
     { label: "Out of Service / Missing Node",   span: 4, fill: _eFill(EC.oosFill),     font: _eFont(9.5, { bold: true, color: EC.oosText }), borderColor: EC.borderDark },
     { label: "+% Improving / -% Worsening (7d)",span: 4, fill: _eFill(EC.canvasSoft),  font: _eFont(9.5, { bold: true, color: EC.navyMid }), borderColor: EC.borderMed },
     { label: "Live-linked to detail tabs",      span: 3, fill: _eFill(EC.canvasSoft),  font: _eFont(9.5, { color: EC.inkMuted }), borderColor: EC.borderMed },
@@ -2002,9 +2004,30 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     }, { fill: aSt.fill, font: { ...aSt.font, size: 10, bold: false } });
 
     chart1Labels.push(invTag); chart1Colors.push(tSt.barHex);
+    const _cfgNodes = inv.future_proofing?.configured_stages ?? 0;
+    const _mVal = inv.pillars?.igbt?.health_pct;
+    const _nVal = inv.pillars?.ac_switchgear?.health_pct;
+    const _oVal = inv.pillars?.cooling?.health_pct;
+    const _allSubNum = [_mVal, _nVal, _oVal].every((v) => v != null && Number.isFinite(Number(v)));
     if (!isOff && inv.health_pct != null && Number.isFinite(Number(inv.health_pct))) {
       const hp = Math.round(Number(inv.health_pct) * 10) / 10;
-      setC(6, hp, { numFmt: '0.0"%"', font: _eFont(10, { color: tSt.font.color.argb }) });
+      let cellVal = hp;
+      if (_allSubNum && _cfgNodes > 0 && !inv.live_veto_active) {
+        const mR = Math.round(Number(_mVal) * 10) / 10;
+        const nR = Math.round(Number(_nVal) * 10) / 10;
+        const oR = Math.round(Number(_oVal) * 10) / 10;
+        const sortedSub = [mR, nR, oR].sort((a, b) => a - b);
+        const wSub = 0.4 * mR + 0.32 * nR + 0.28 * oR;
+        const dSub = 0.72 * sortedSub[0] + 0.28 * sortedSub[1];
+        const est = Math.round(((_cfgNodes / 4) * Math.min(wSub, dSub)) * 10) / 10;
+        if (Math.abs(est - hp) <= 0.15) {
+          cellVal = {
+            formula: `ROUND((VALUE(LEFT(H${rNum},FIND("/",H${rNum})-1))/4)*MIN(0.4*M${rNum}+0.32*N${rNum}+0.28*O${rNum},0.72*MIN(M${rNum}:O${rNum})+0.28*MEDIAN(M${rNum}:O${rNum})),1)`,
+            result: hp,
+          };
+        }
+      }
+      setC(6, cellVal, { numFmt: '0.0"%"', font: _eFont(10, { color: tSt.font.color.argb }) });
       chart1Values.push(hp);
     } else if (!isDecomm) {
       setC(6, 0, { numFmt: '0.0"%"', font: _eFont(10, { color: EC.redDeep }) });
@@ -2108,15 +2131,15 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   wsSc.getRow(SC_TOTAL_ROW + 1).height = 10;
   wsSc.getRow(SC_TOTAL_ROW + 2).height = 20;
   wsSc.mergeCells(SC_TOTAL_ROW + 2, 2, SC_TOTAL_ROW + 2, 23);
-  wsSc.getRow(SC_TOTAL_ROW + 2).getCell(2).value = "FLEET SUBSYSTEM HEALTH SUMMARY & DATA BASIS";
+  wsSc.getRow(SC_TOTAL_ROW + 2).getCell(2).value = "OVERALL HEALTH FORMULA & FLEET SUBSYSTEM SUMMARY";
   wsSc.getRow(SC_TOTAL_ROW + 2).getCell(2).font = _eFont(10.5, { bold: true, color: EC.navyDeep });
 
   wsSc.getRow(subHdrRow).height = 22;
   wsSc.mergeCells(subHdrRow, 2, subHdrRow, 5); wsSc.mergeCells(subHdrRow, 8, subHdrRow, 23);
-  wsSc.getRow(subHdrRow).getCell(2).value = "Hardware Subsystem";
+  wsSc.getRow(subHdrRow).getCell(2).value = "Component";
   wsSc.getRow(subHdrRow).getCell(6).value = "Fleet Avg %";
-  wsSc.getRow(subHdrRow).getCell(7).value = "Weight";
-  wsSc.getRow(subHdrRow).getCell(8).value = "Monitored Signals & Telemetry Source";
+  wsSc.getRow(subHdrRow).getCell(7).value = "Weight / Role";
+  wsSc.getRow(subHdrRow).getCell(8).value = "Monitored Signals & Calculation Basis";
   for (let c = 2; c <= 23; c++) {
     const cell = wsSc.getRow(subHdrRow).getCell(c); cell.fill = _eFill(EC.navyDeep); cell.font = _eFont(10, { bold: true, color: EC.white });
     cell.alignment = { vertical: "middle", horizontal: (c <= 5 || c >= 8) ? "left" : "center", ...((c <= 5 || c >= 8) ? { indent: 1 } : {}) }; cell.border = E_BDR_HDR;
@@ -2136,7 +2159,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     row.height = _eCalcRowHeight([{ text: se.basis, colW: 210, fontSize: 10, bold: false }], { minHeight: 22, maxHeight: 44, lineHeight: 14.0, pad: 6 });
 
     chart2Labels.push(se.lbl); chart2Values.push(se.val);
-    chart2Colors.push(se.val >= 75 ? "15803D" : (se.val >= 50 ? "D97706" : "EA580C"));
+    chart2Colors.push(se.val > 75 ? "15803D" : (se.val > 50 ? "D97706" : "EA580C"));
   });
 
   wsSc.views = [{ state: "frozen", xSplit: 2, ySplit: 8 }];
@@ -3093,11 +3116,13 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         {
           name: "SubsystemHealthChart", fromCol: 13, fromRow: 8, toCol: 18, toRow: 23,
           chartXml: _buildExecSubsystemBarChartXml({
-            title: "Fleet Average Subsystem Health",
+            title: "Fleet Average Hardware Subsystem Health",
             sheetName: "Fleet Scorecard",
-            startRow: SC_SUB_START, endRow: SC_SUB_START + subEntries.length - 1,
+            startRow: SC_SUB_START, endRow: SC_SUB_START + HARDWARE_SUB_COUNT - 1,
             catCol: "B", valCol: "F",
-            labels: chart2Labels, values: chart2Values, colors: chart2Colors,
+            labels: chart2Labels.slice(0, HARDWARE_SUB_COUNT),
+            values: chart2Values.slice(0, HARDWARE_SUB_COUNT),
+            colors: chart2Colors.slice(0, HARDWARE_SUB_COUNT),
           }),
         },
       ],
@@ -3519,7 +3544,10 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   const generatedMs = passportData?.generated_at_ms || Date.now();
   const generatedPht = _fmtManilaTs(generatedMs);
   const todayPht = _fmtManilaDate(generatedMs);
-  const pillars = Object.values(inv.pillars || {});
+  const _hwSubKeys = new Set(["igbt", "ac_switchgear", "cooling"]);
+  const pillars = Object.entries(inv.pillars || {})
+    .filter(([k]) => _hwSubKeys.has(k))
+    .map(([, p]) => p);
   const hc = inv.historical_context || {};
   const fp = inv.future_proofing || {};
   const isPassDecomm = inv.tier === "decommissioned" || Boolean(fp.is_decommissioned);
@@ -3557,7 +3585,7 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
       igbt_risk: inv.pillars?.igbt?.risk != null ? Math.round(Number(inv.pillars.igbt.risk) * 10) / 10 : 0,
       ac_risk: inv.pillars?.ac_switchgear?.risk != null ? Math.round(Number(inv.pillars.ac_switchgear.risk) * 10) / 10 : 0,
       cooling_risk: inv.pillars?.cooling?.risk != null ? Math.round(Number(inv.pillars.cooling.risk) * 10) / 10 : 0,
-      capacity_risk: inv.pillars?.capacity?.risk != null ? Math.round(Number(inv.pillars.capacity.risk) * 10) / 10 : 0,
+      capacity_risk: inv.pillars?.capacity_redundancy?.risk != null ? Math.round(Number(inv.pillars.capacity_redundancy.risk) * 10) / 10 : 0,
       active_stages: fp.configured_stages ?? null,
       status: inv.tier_label || "Healthy",
     });
@@ -3577,11 +3605,16 @@ async function buildSingleInverterPassportXlsx(passportData, opts = {}) {
   sumColWidths.forEach((w, idx) => { wsSum.getColumn(idx + 1).width = w; });
   const totalCols = sumColWidths.length;
 
+  const _passCfg = fp.configured_stages ?? 0;
+  const _passCapPct = Math.round((_passCfg / 4) * 100);
+  const _passSubHp = inv.subsystem_health_pct != null && Number.isFinite(Number(inv.subsystem_health_pct))
+    ? Math.round(Number(inv.subsystem_health_pct) * 10) / 10
+    : null;
   const passStatusSub = isPassDecomm
     ? `Decommissioned (${fp.decommissioned_reason || "Retired"}, ${fp.decommissioned_since || "-"})`
     : (isPassOos
         ? `Out of Service (${fp.out_of_service_reason || "Incident"}, ${fp.out_of_service_since || "-"})`
-        : `Active Nodes: ${fp.configured_stages ?? 0}/4 | Lost Capacity: ${fp.lost_capacity_kw ?? 0} kW max`);
+        : `Active Nodes: ${_passCfg}/4 (${_passCapPct}% Capacity)${_passSubHp != null ? ` | Subsystems: ${_passSubHp.toFixed(1)}%` : ""} | Lost Capacity: ${fp.lost_capacity_kw ?? 0} kW max`);
 
   _writeSheetTitleBlock(
     wsSum,

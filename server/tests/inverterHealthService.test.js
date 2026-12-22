@@ -499,9 +499,9 @@ async function run() {
       assert.strictEqual(execWs.getCell(5, 13).value, "UNITS NEEDING ACTION");
       assert.strictEqual(execWs.getCell(5, 15).value, "CRITICAL INVERTER FAULTS");
       assert.strictEqual(execWs.getCell(5, 17).value, "TOTAL DOWNTIME");
-      // Last row of Executive Summary must be Cooling & Thermal basis row (NO confidential footer below)
-      assert.strictEqual(String(execWs.getRow(execWs.rowCount).getCell(2).value).trim(), "Cooling & Thermal");
-      assert.strictEqual(String(execWs.getRow(execWs.rowCount).getCell(5).value).trim(), "20%");
+      // Last row of Executive Summary must be Node Capacity Factor basis row (NO confidential footer below)
+      assert.strictEqual(String(execWs.getRow(execWs.rowCount).getCell(2).value).trim(), "Node Capacity Factor");
+      assert.strictEqual(String(execWs.getRow(execWs.rowCount).getCell(5).value).trim(), "× (Active/4)");
 
       // Verify 4 native OOXML charts embedded cleanly (2 on Executive Summary, 2 on Critical Alarms Trend) with zero empty folder entries
       const fleetZip = await JSZip.loadAsync(fleetBuf);
@@ -515,7 +515,9 @@ async function run() {
       const fChart3Xml = await fleetZip.file("xl/charts/chart3.xml").async("string");
       const fChart4Xml = await fleetZip.file("xl/charts/chart4.xml").async("string");
       assert.ok(fChart1Xml.includes("Fleet Health Score by Inverter (Lowest to Highest Health)"));
-      assert.ok(fChart2Xml.includes("Inverter Capacity") && fChart2Xml.includes("Power Module IGBTs") && fChart2Xml.includes("AC Contactors (K1)") && fChart2Xml.includes("Cooling &amp; Thermal"));
+      assert.ok(fChart2Xml.includes("Fleet Average Hardware Subsystem Health"));
+      assert.ok(fChart2Xml.includes("Power Module IGBTs") && fChart2Xml.includes("AC Contactors (K1)") && fChart2Xml.includes("Cooling &amp; Thermal"));
+      assert.ok(!fChart2Xml.includes("Inverter Capacity") && !fChart2Xml.includes("Node Capacity Factor"), "Capacity factor must NOT appear inside the Hardware Subsystem chart");
       assert.ok(fChart3Xml.includes("Fleet Monthly Confirmed Critical Faults"));
       assert.ok(fChart4Xml.includes("Prior 75d vs. Last 15d"));
 
@@ -546,15 +548,15 @@ async function run() {
       assert.strictEqual(uiWs.getCell(8, 21).value, "Recommended Spares");
       assert.strictEqual(uiWs.getCell(8, 22).value, "Primary Issue");
       assert.strictEqual(uiWs.getCell(8, 23).value, "Recommended Action");
-      // Subsystem Summary & Basis weights (30/28/22/20)
-      assert.strictEqual(uiWs.getCell(scSubStart, 2).value, "Inverter Capacity");
-      assert.strictEqual(uiWs.getCell(scSubStart, 7).value, "30%");
-      assert.strictEqual(uiWs.getCell(scSubStart + 1, 2).value, "Power Module IGBTs");
-      assert.strictEqual(uiWs.getCell(scSubStart + 1, 7).value, "28%");
-      assert.strictEqual(uiWs.getCell(scSubStart + 2, 2).value, "AC Contactors (K1)");
-      assert.strictEqual(uiWs.getCell(scSubStart + 2, 7).value, "22%");
-      assert.strictEqual(uiWs.getCell(scSubStart + 3, 2).value, "Cooling & Thermal");
-      assert.strictEqual(uiWs.getCell(scSubStart + 3, 7).value, "20%");
+      // Option A Subsystem Summary & Basis weights (40/32/28 + multiplicative Node Capacity Factor)
+      assert.strictEqual(uiWs.getCell(scSubStart, 2).value, "Power Module IGBTs");
+      assert.strictEqual(uiWs.getCell(scSubStart, 7).value, "40%");
+      assert.strictEqual(uiWs.getCell(scSubStart + 1, 2).value, "AC Contactors (K1)");
+      assert.strictEqual(uiWs.getCell(scSubStart + 1, 7).value, "32%");
+      assert.strictEqual(uiWs.getCell(scSubStart + 2, 2).value, "Cooling & Thermal");
+      assert.strictEqual(uiWs.getCell(scSubStart + 2, 7).value, "28%");
+      assert.strictEqual(uiWs.getCell(scSubStart + 3, 2).value, "Node Capacity Factor");
+      assert.strictEqual(uiWs.getCell(scSubStart + 3, 7).value, "× (Active/4)");
 
       // Cross-sheet formula links, uniform '- ' bullets (even single-line!), & zero-clip text wrapping
       assert.ok(String(uiWs.getCell(9, 16).value?.formula || "").startsWith("'Alarms History'!"), "Critical Faults must link to Alarms History");

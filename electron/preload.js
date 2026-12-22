@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // File/folder operations
   pickFolder: (startPath) => ipcRenderer.invoke("pick-folder", startPath),
   openFolder: (folder) => ipcRenderer.invoke("open-folder", folder),
+  showItemInFolder: (filePath) => ipcRenderer.invoke("show-item-in-folder", filePath),
   saveTextFile: (options) => ipcRenderer.invoke("save-text-file", options),
   openTextFile: (options) => ipcRenderer.invoke("open-text-file", options),
   downloadUserGuidePdf: () => ipcRenderer.invoke("download-user-guide-pdf"),

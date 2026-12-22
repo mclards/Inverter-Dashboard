@@ -11,7 +11,7 @@
  */
 
 // ── A1. Survival boot — core only, zero third-party requires ──────────────────
-const { app, BrowserWindow, ipcMain, shell, globalShortcut, dialog, Menu, Tray } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, globalShortcut, dialog, Menu, Tray, session } = require("electron");
 const path = require("path");
 const http = require("http");
 const https = require("https");
@@ -2520,8 +2520,35 @@ function requestAppShutdown(options = {}) {
   return appShutdownPromise;
 }
 
+function installDownloadRevealHook() {
+  try {
+    const ses = session?.defaultSession;
+    if (!ses || ses.__adsiDownloadRevealInstalled) return;
+    ses.__adsiDownloadRevealInstalled = true;
+    ses.on("will-download", (_event, item) => {
+      if (!item || typeof item.once !== "function") return;
+      item.once("done", (_doneEv, state) => {
+        if (state !== "completed") return;
+        try {
+          const savePath = typeof item.getSavePath === "function"
+            ? String(item.getSavePath() || "").trim()
+            : "";
+          if (savePath && fs.existsSync(savePath)) {
+            shell.showItemInFolder(savePath);
+          }
+        } catch (err) {
+          console.warn("[main] showItemInFolder after download failed:", err?.message || err);
+        }
+      });
+    });
+  } catch (err) {
+    console.warn("[main] installDownloadRevealHook failed:", err?.message || err);
+  }
+}
+
 // ─── App Lifecycle ────────────────────────────────────────────────────────────
 app.whenReady().then(async () => {
+  installDownloadRevealHook();
   // Standalone Field Calibrator: skip the entire dashboard boot (license,
   // login, Express :3500, Python :9000, fleet UI) and bring up ONLY the
   // calibrator stack. Returns early so none of the dashboard lifecycle runs.
@@ -7163,6 +7190,7 @@ ipcMain.handle("save-text-file", async (_, options = {}) => {
     });
     if (result.canceled || !result.filePath) return null;
     fs.writeFileSync(result.filePath, String(options.content ?? ""), "utf8");
+    shell.showItemInFolder(result.filePath);
     return result.filePath;
   } catch (err) {
     console.error("[main] save-text-file failed:", err.message);
@@ -7377,6 +7405,25 @@ ipcMain.handle("open-folder", async (_, folder) => {
     return !err;
   } catch (e) {
     console.error("[main] open-folder failed:", e.message);
+    return false;
+  }
+});
+ipcMain.handle("show-item-in-folder", async (_, filePath) => {
+  try {
+    const target = String(filePath || "").trim();
+    if (!target) return false;
+    if (fs.existsSync(target)) {
+      shell.showItemInFolder(target);
+      return true;
+    }
+    const parent = path.dirname(target);
+    if (parent && fs.existsSync(parent)) {
+      const err = await shell.openPath(parent);
+      return !err;
+    }
+    return false;
+  } catch (e) {
+    console.error("[main] show-item-in-folder failed:", e.message);
     return false;
   }
 });

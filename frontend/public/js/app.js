@@ -18482,20 +18482,54 @@ function showToast(html, severity = "fault", ttlMs = 8000) {
   const toast = $("alarmToast");
   if (!toast) return;
 
+  // Backward-compatible support for legacy 2-arg calls: showToast(msg, ttlMs)
+  if (typeof severity === "number") {
+    ttlMs = severity;
+    const plain = String(html || "").replace(/<[^>]*>/g, "").trim();
+    if (ttlMs === 0 || /^(?:loading|generating|exporting|refreshing|scanning)\b/i.test(plain)) {
+      severity = "info";
+    } else if (/^(?:error\b|failed\b|unable\b)/i.test(plain)) {
+      severity = "error";
+    } else {
+      severity = "info";
+    }
+  }
+
+  const sevAlias = {
+    ok: "success",
+    success: "success",
+    warn: "warning",
+    warning: "warning",
+    err: "error",
+    error: "error",
+    info: "info",
+    loading: "info",
+    fault: "fault",
+    critical: "critical",
+  };
+  const normSev = sevAlias[String(severity || "").trim().toLowerCase()] || "fault";
+  const isStickyLoading = Number(ttlMs) === 0;
+
+  if (isStickyLoading) {
+    toast.querySelectorAll(".toast-item.toast-loading").forEach((n) => n.remove());
+  }
+
   // Keep the transient stack small so it never blocks the card grid; the
   // durable surface is the right-side panel, not the toast pop-ins.
   const maxStack = 3;
   _evictOldestToastItem(toast, maxStack);
 
-  const item = el("div", `toast-item sev-${severity}`);
+  const item = el("div", `toast-item sev-${normSev}${isStickyLoading ? " toast-loading" : ""}`);
+  if (isStickyLoading) item.dataset.toastLoading = "1";
   const sevLabel =
     {
       success: "🟢 SUCCESS",
       critical: "🔴 CRITICAL",
+      error: "🔴 ERROR",
       fault: "🟠 FAULT",
       warning: "🟡 WARNING",
       info: "🔵 INFO",
-    }[severity] || "ALARM";
+    }[normSev] || "ALARM";
   item.innerHTML = `
     <div class="toast-hdr">
       <span class="toast-title">${sevLabel}</span>
@@ -18505,19 +18539,23 @@ function showToast(html, severity = "fault", ttlMs = 8000) {
     <div class="toast-time">${fmtDateTime(Date.now())}</div>`;
   toast.appendChild(item);
   _notifyToastAppended();
+  const autoDismissMs = isStickyLoading
+    ? 180000
+    : Math.max(800, Number(ttlMs) || 8000);
   setTimeout(
     () => {
       if (item.parentNode) item.remove();
       _renderToastSummary();
     },
-    Math.max(800, Number(ttlMs) || 8000),
+    autoDismissMs,
   );
 }
 
-function hideToast() {
+function hideToast(onlyLoading = true) {
   const toast = $("alarmToast");
   if (!toast) return;
-  const items = toast.querySelectorAll(".toast-item");
+  const selector = onlyLoading ? ".toast-item.toast-loading" : ".toast-item";
+  const items = toast.querySelectorAll(selector);
   items.forEach(item => item.remove());
   if (typeof _renderToastSummary === "function") {
     _renderToastSummary();
@@ -24723,10 +24761,14 @@ function triggerBrowserFileDownload(url, fileName) {
 }
 
 async function openExportPathFolder(filePath) {
-  const dir = dirFromFilePath(filePath);
-  if (!dir) return;
+  const raw = String(filePath || "").trim();
+  const dir = dirFromFilePath(raw);
   try {
-    if (window.electronAPI?.openFolder) {
+    if (raw && window.electronAPI?.showItemInFolder) {
+      const shown = await window.electronAPI.showItemInFolder(raw);
+      if (shown) return;
+    }
+    if (dir && window.electronAPI?.openFolder) {
       await window.electronAPI.openFolder(dir);
     }
   } catch (err) {
@@ -30213,13 +30255,15 @@ function renderCriticalAlarmsTrendWorkspace(data) {
 }
 
 async function loadAndRenderCriticalAlarmsTrendTab() {
+  let showedLoading = false;
   try {
     const winParam = getInverterHealthWindowParam();
     if (_invHealthFleetCache?.critical_alarms_trend && String(_invHealthFleetCache._reqWin ?? "") === String(winParam)) {
       renderCriticalAlarmsTrendWorkspace(_invHealthFleetCache);
       return;
     }
-    showToast("Loading critical alarms trend...", 0);
+    showToast("Loading critical alarms trend...", "info", 0);
+    showedLoading = true;
     const res = await fetch(`/api/inverter-health/fleet?days=${encodeURIComponent(winParam)}&_t=${Date.now()}`);
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Failed to load alarms trend");
@@ -30230,10 +30274,12 @@ async function loadAndRenderCriticalAlarmsTrendTab() {
       computedAtEl.textContent = new Date(data.generated_at_ms).toLocaleString();
     }
     renderCriticalAlarmsTrendWorkspace(data);
-    hideToast();
   } catch (err) {
     console.error("[alarms-trend] load failed:", err);
-    showToast("Error: " + (err?.message || "Failed to load alarms trend"), 5000);
+    if (showedLoading) hideToast();
+    showToast("Error: " + (err?.message || "Failed to load alarms trend"), "error", 6000);
+  } finally {
+    if (showedLoading) hideToast();
   }
 }
 
@@ -30241,7 +30287,7 @@ async function loadAndRenderCriticalAlarmsTrendTab() {
 
 async function loadAndRenderInverterHealthPage() {
   try {
-    showToast("Loading inverter health...", 0);
+    showToast("Loading inverter health...", "info", 0);
     const winParam = getInverterHealthWindowParam();
     const res = await fetch(`/api/inverter-health/fleet?days=${encodeURIComponent(winParam)}&_t=${Date.now()}`);
     const data = await res.json();
@@ -30257,10 +30303,12 @@ async function loadAndRenderInverterHealthPage() {
     renderInverterHealthKpiStrip(data);
     renderInverterHealthGrid(data);
     applyInverterCardHealthBadges(data.inverters || []);
-    hideToast();
   } catch (err) {
     console.error("[inv-health] load failed:", err);
-    showToast("Error: " + (err?.message || "Failed to load inverter health"), 5000);
+    hideToast();
+    showToast("Error: " + (err?.message || "Failed to load inverter health"), "error", 6000);
+  } finally {
+    hideToast();
   }
 }
 
@@ -30335,7 +30383,7 @@ function renderInverterHealthKpiStrip(data) {
   };
   const spanText = cov.earliest_date ? `Since ${cov.earliest_date}` : "";
   const summaryHtml = `
-    <span class="inv-htoolbar-item" title="Average health across all fleet inverters (including Out of Service)">Avg Health <b>${avgHealth}</b></span>
+    <span class="inv-htoolbar-item" title="Average Overall Health across all fleet inverters — Overall Health % = (Active Nodes / 4) × Hardware Subsystem Health % (40% IGBT, 32% AC K1, 28% Cooling)">Avg Health <b>${avgHealth}</b></span>
     <span class="inv-htoolbar-sep" aria-hidden="true"></span>
     <span class="inv-htoolbar-item" title="Active nodes out of ${s.total_bays || 108} total (${lostMw} MW max capacity unavailable)">Nodes <b>${s.total_active_stages || 0}/${s.total_bays || 108}</b> <span class="inv-htoolbar-note">(-${lostMw} MW max)</span></span>
     ${spanText ? `<span class="inv-htoolbar-sep" aria-hidden="true"></span><span class="inv-htoolbar-span" title="Plant history span">${escapeHtmlForPe(spanText)}</span>` : ""}
@@ -30438,7 +30486,7 @@ function renderInverterHealthGrid(data) {
         <th class="col-rank">#</th>
         <th class="col-inv">Inverter</th>
         <th class="col-status">Status</th>
-        <th class="col-health">Health</th>
+        <th class="col-health" title="Overall Health % = (Active Nodes / 4) × Hardware Subsystem Health % (40% IGBT, 32% AC K1, 28% Cooling, worst-subsystem guarded)">Health</th>
         <th class="col-stages">Nodes (N1–N4)</th>
         <th class="col-num" title="Power Nodes / IGBT health">IGBT</th>
         <th class="col-num" title="AC Switchgear / K1 health">AC/K1</th>
@@ -30472,8 +30520,22 @@ function renderInverterHealthGrid(data) {
     tr.dataset.inverter = inv.inverter;
     tr.dataset.tier = tier;
 
-    const healthVal = (!isDecomm && inv.health_pct != null) ? Math.max(0, Math.min(100, Math.round(inv.health_pct))) : null;
-    const healthStr = isDecomm ? "DECOMM" : (healthVal != null ? `${healthVal}%` : "—");
+    const healthRaw = (!isDecomm && inv.health_pct != null && Number.isFinite(Number(inv.health_pct)))
+      ? Math.max(0, Math.min(100, Number(inv.health_pct)))
+      : null;
+    const healthVal = healthRaw != null ? Math.round(healthRaw * 10) / 10 : null;
+    const healthStr = isDecomm ? "DECOMM" : (healthVal != null ? `${healthVal.toFixed(1)}%` : "—");
+    const cfgNodesForTip = inv.future_proofing?.configured_stages ?? 0;
+    const subHpForTip = inv.subsystem_health_pct != null && Number.isFinite(Number(inv.subsystem_health_pct))
+      ? Number(inv.subsystem_health_pct).toFixed(1)
+      : null;
+    const healthTip = isDecomm
+      ? "Decommissioned"
+      : isOos
+        ? "Out of Service"
+        : (healthVal != null && subHpForTip != null
+            ? `Overall ${healthVal.toFixed(1)}% = (${cfgNodesForTip}/4 nodes × ${subHpForTip}% subsystems)`
+            : `Overall Health: ${healthStr}`);
 
     const tDir = inv.trend?.direction || "stable";
     const d7 = inv.trend?.delta_7d;
@@ -30528,7 +30590,7 @@ function renderInverterHealthGrid(data) {
       <td class="col-status">
         <span class="inv-status-flat tier-${tier}"><span class="s-dot"></span>${escapeHtmlForPe(inv.tier_label || tier)}</span>
       </td>
-      <td class="col-health">
+      <td class="col-health" title="${escapeHtmlForPe(healthTip)}">
         <div class="inv-health-inline">
           <div class="inv-hbar"><div class="inv-hbar-fill tier-${tier}" style="width:${healthVal ?? 0}%"></div></div>
           <span class="inv-hpct tier-${tier}">${healthStr}</span>
@@ -30567,7 +30629,7 @@ async function renderInverterHealthPassport(invNum) {
   const panel = $("igbtDetailPanel");
   if (!panel) return;
   try {
-    showToast(`Loading Inverter ${invNum} Health Passport...`, 0);
+    showToast(`Loading Inverter ${invNum} Health Passport...`, "info", 0);
     const winParam = getInverterHealthWindowParam();
     const res = await fetch(`/api/inverter-health/${invNum}?days=${encodeURIComponent(winParam)}&_t=${Date.now()}`);
     const data = await res.json();
@@ -30579,18 +30641,21 @@ async function renderInverterHealthPassport(invNum) {
       headerLabel.textContent = `Inverter ${String(inv.inverter).padStart(2, "0")} · Health Passport`;
     }
 
-    const pillarsHtml = Object.values(inv.pillars || {}).map((p) => {
-      const w = Math.max(0, Math.min(100, Number(p.health_pct ?? 0)));
-      return `
-        <div class="ihp-pillar-bar-row">
-          <div class="ihp-pillar-bar-top">
-            <span>${escapeHtmlForPe(p.label)}</span>
-            <span>${p.health_pct != null ? p.health_pct.toFixed(1) + "%" : "—"} <small style="color:var(--text3)">(risk ${p.risk ?? "—"})</small></span>
+    const _hwSubKeys = new Set(["igbt", "ac_switchgear", "cooling"]);
+    const pillarsHtml = Object.entries(inv.pillars || {})
+      .filter(([k]) => _hwSubKeys.has(k))
+      .map(([, p]) => {
+        const w = Math.max(0, Math.min(100, Number(p.health_pct ?? 0)));
+        return `
+          <div class="ihp-pillar-bar-row">
+            <div class="ihp-pillar-bar-top">
+              <span>${escapeHtmlForPe(p.label)}</span>
+              <span>${p.health_pct != null ? p.health_pct.toFixed(1) + "%" : "—"} <small style="color:var(--text3)">(risk ${p.risk ?? "—"})</small></span>
+            </div>
+            <div class="ihp-bar-track"><div class="ihp-bar-fill tier-${p.tier}" style="width:${w}%"></div></div>
           </div>
-          <div class="ihp-bar-track"><div class="ihp-bar-fill tier-${p.tier}" style="width:${w}%"></div></div>
-        </div>
-      `;
-    }).join("");
+        `;
+      }).join("");
 
     const isPassDecomm = inv.tier === "decommissioned" || Boolean(inv.future_proofing?.is_decommissioned);
     const isPassOos = Boolean(inv.future_proofing?.is_out_of_service);
@@ -30729,7 +30794,7 @@ async function renderInverterHealthPassport(invNum) {
           <div style="font-size:11px;color:var(--text2);margin-top:4px;">
             ${isPassDecomm
               ? `Status: <b>Permanently Retired</b> · Retired Capacity: <b>${inv.future_proofing?.decommissioned_capacity_kw || 997.6} kW max (4 nodes)</b> · Since: <b>${escapeHtmlForPe(inv.future_proofing?.decommissioned_since || "2026-08-07")}</b>`
-              : `Risk Score: <b>${inv.risk_score ?? "—"}</b> · Active Nodes: <b>${inv.future_proofing.configured_stages}/4</b> · Lost Capacity: <b>${inv.future_proofing.lost_capacity_kw} kW max</b>`}
+              : `${inv.subsystem_health_pct != null && !isPassOos ? `Formula: <b>${inv.future_proofing.configured_stages}/4 nodes × ${Number(inv.subsystem_health_pct).toFixed(1)}% subsystems</b> · ` : ""}Risk Score: <b>${inv.risk_score ?? "—"}</b> · Lost Capacity: <b>${inv.future_proofing.lost_capacity_kw} kW max</b>`}
           </div>
           ${decommBannerHtml}
           <div class="ihp-header-actions">
@@ -31109,10 +31174,12 @@ async function renderInverterHealthPassport(invNum) {
     panel.style.display = "";
     panel.removeAttribute("hidden");
     renderInverterPassportChart(data.history || []);
-    hideToast();
   } catch (err) {
     console.error("[inv-health] passport failed:", err);
-    showToast("Error: " + (err?.message || "Failed to load passport"), 4000);
+    hideToast();
+    showToast("Error: " + (err?.message || "Failed to load passport"), "error", 6000);
+  } finally {
+    hideToast();
   }
 }
 
@@ -31237,7 +31304,7 @@ function printInverterHealthPassport(data) {
   const badgeColor = tierColor(isPassOos ? "out of service" : inv.tier);
   const metaLine = isPassDecomm
     ? `Status: <b>Permanently Retired</b> · Retired Capacity: <b>${esc(fp.decommissioned_capacity_kw || 997.6)} kW max (4 nodes)</b> · Since: <b>${esc(fp.decommissioned_since || "2026-08-07")}</b>`
-    : `Risk Score: <b>${esc(inv.risk_score ?? "—")}</b> · Active Nodes: <b>${esc(fp.configured_stages ?? 0)}/4</b> · Lost Capacity: <b>${esc(fp.lost_capacity_kw ?? 0)} kW max</b>`;
+    : `${inv.subsystem_health_pct != null && !isPassOos ? `Formula: <b>${esc(fp.configured_stages ?? 0)}/4 nodes × ${Number(inv.subsystem_health_pct).toFixed(1)}% subsystems</b> · ` : ""}Risk Score: <b>${esc(inv.risk_score ?? "—")}</b> · Lost Capacity: <b>${esc(fp.lost_capacity_kw ?? 0)} kW max</b>`;
 
   const incidentHtml = isPassDecomm
     ? `<div class="alert-box"><b>Decommissioned since ${esc(fp.decommissioned_since || "2026-08-07")}</b> — ${esc(fp.decommissioned_reason || "Fire incident")}. Electrically isolated and excluded from active fleet capacity &amp; ongoing PMS.</div>`
@@ -31245,7 +31312,10 @@ function printInverterHealthPassport(data) {
         ? `<div class="alert-box"><b>Out of Service since ${esc(fp.out_of_service_since || "2026-08-07")} (${esc(fp.out_of_service_reason || "Fire incident")}) — Not Yet Decommissioned.</b> Last log: ${esc(fp.out_of_service_last_log || "2026-08-07 12:10 PHT")}. Non-operating &amp; isolated — recommended for <b>full inverter unit replacement</b> or formal decommissioning.</div>`
         : "");
 
-  const pillarsRowsHtml = Object.values(inv.pillars || {}).map((p) => {
+  const _hwSubKeysPrint = new Set(["igbt", "ac_switchgear", "cooling"]);
+  const pillarsRowsHtml = Object.entries(inv.pillars || {})
+    .filter(([k]) => _hwSubKeysPrint.has(k))
+    .map(([, p]) => {
     const pct = p.health_pct != null && Number.isFinite(Number(p.health_pct)) ? Math.max(0, Math.min(100, Number(p.health_pct))) : 0;
     const col = tierColor(p.tier);
     return `
@@ -33087,20 +33157,48 @@ function applyInverterCardHealthBadges(inverters) {
         badgesWrap.insertBefore(pill, badgesWrap.firstChild);
       }
       pill.className = `inv-card-health-pill tier-${tier}`;
+      pill.textContent = "";
+      const dot = document.createElement("span");
+      dot.className = "inv-hp-dot";
+      dot.setAttribute("aria-hidden", "true");
+      pill.appendChild(dot);
       if (tier === "decommissioned") {
-        pill.textContent = "Decomm.";
+        const lbl = document.createElement("span");
+        lbl.className = "inv-hp-label";
+        lbl.textContent = "Decomm.";
+        const shortLbl = document.createElement("span");
+        shortLbl.className = "inv-hp-short";
+        shortLbl.textContent = "DEC";
+        pill.appendChild(lbl);
+        pill.appendChild(shortLbl);
         const topReason = inv.top_findings?.[0]?.text || "Decommissioned — click to open Passport";
         pill.title = `Inverter ${inv.inverter}: ${topReason}`;
       } else if (isCardOos) {
-        pill.textContent = "Out of Service";
+        const lbl = document.createElement("span");
+        lbl.className = "inv-hp-label";
+        lbl.textContent = "Out of Service";
+        const shortLbl = document.createElement("span");
+        shortLbl.className = "inv-hp-short";
+        shortLbl.textContent = "OOS";
+        pill.appendChild(lbl);
+        pill.appendChild(shortLbl);
         const topReason = inv.top_findings?.[0]?.text || "Out of service — click to open Passport";
         pill.title = `Inverter ${inv.inverter}: ${topReason}`;
       } else {
-        const pctStr = inv.health_pct != null ? ` ${Math.round(inv.health_pct)}%` : "";
-        pill.textContent = `${inv.tier_label || tier}${pctStr}`;
+        const lbl = document.createElement("span");
+        lbl.className = "inv-hp-label";
+        lbl.textContent = inv.tier_label || tier;
+        pill.appendChild(lbl);
+        if (inv.health_pct != null) {
+          const pct = document.createElement("span");
+          pct.className = "inv-hp-pct";
+          pct.textContent = `${Math.round(inv.health_pct)}%`;
+          pill.appendChild(pct);
+        }
         const topReason = inv.top_findings?.[0]?.text || "Click to open Inverter Health Passport";
         pill.title = `Inverter Health: ${inv.tier_label} (${inv.health_pct ?? "—"}%) — ${topReason}`;
       }
+      pill.setAttribute("aria-label", pill.title);
     } else if (pill) {
       pill.remove();
     }
@@ -33109,7 +33207,7 @@ function applyInverterCardHealthBadges(inverters) {
 
 async function loadAndRenderIgbtHealthPage() {
   try {
-    showToast("Loading IGBT health data...", 0);
+    showToast("Loading IGBT health data...", "info", 0);
 
     const days = getIgbtWindowDays();
     const response = await fetch(`/api/igbt/fleet?days=${days}&_t=${Date.now()}`);
@@ -33131,11 +33229,12 @@ async function loadAndRenderIgbtHealthPage() {
 
     // Attach row click listeners
     attachFleetGridClickListeners();
-
-    hideToast();
   } catch (err) {
     console.error("[igbt] loadAndRenderIgbtHealthPage failed:", err);
-    showToast("Error: " + (err?.message || "Unknown error"), 5000);
+    hideToast();
+    showToast("Error: " + (err?.message || "Unknown error"), "error", 6000);
+  } finally {
+    hideToast();
   }
 }
 
@@ -33366,7 +33465,7 @@ async function renderDrilldownPanel(inverter, slave) {
   if (!panel) return;
 
   try {
-    showToast("Loading node details...", 0);
+    showToast("Loading node details...", "info", 0);
 
     const days = getIgbtWindowDays();
     const [response, histResponse] = await Promise.all([
@@ -33560,11 +33659,12 @@ async function renderDrilldownPanel(inverter, slave) {
     if (histData.ok && histData.data) {
       renderIgbtHistoryChart(histData.data);
     }
-
-    hideToast();
   } catch (err) {
     console.error("[igbt] renderDrilldownPanel failed:", err);
-    showToast("Error: " + (err?.message || "Unknown error"), 5000);
+    hideToast();
+    showToast("Error: " + (err?.message || "Unknown error"), "error", 6000);
+  } finally {
+    hideToast();
   }
 }
 
@@ -33687,7 +33787,7 @@ function renderIgbtHistoryChart(historyData) {
 
 async function loadAndRenderContactorPage() {
   try {
-    showToast("Loading contactor health data...", 0);
+    showToast("Loading contactor health data...", "info", 0);
     const days = getIgbtWindowDays();
     const response = await fetch(`/api/contactor/fleet?days=${days}&_t=${Date.now()}`);
     const data = await response.json();
@@ -33699,10 +33799,12 @@ async function loadAndRenderContactorPage() {
     }
     renderContactorFleetGrid(data.nodes || []);
     attachContactorGridClickListeners();
-    hideToast();
   } catch (err) {
     console.error("[contactor] loadAndRenderContactorPage failed:", err);
-    showToast("Error: " + (err?.message || "Unknown error"), 5000);
+    hideToast();
+    showToast("Error: " + (err?.message || "Unknown error"), "error", 6000);
+  } finally {
+    hideToast();
   }
 }
 
@@ -33870,7 +33972,7 @@ async function renderContactorDrilldown(inverter, slave) {
   const panel = $("igbtDetailPanel");
   if (!panel) return;
   try {
-    showToast("Loading node details...", 0);
+    showToast("Loading node details...", "info", 0);
     const days = getIgbtWindowDays();
     const response = await fetch(`/api/contactor/node/${inverter}/${slave}?days=${days}&_t=${Date.now()}`);
     const data = await response.json();
@@ -34024,10 +34126,12 @@ async function renderContactorDrilldown(inverter, slave) {
 
     panel.style.display = "";
     panel.removeAttribute("hidden");
-    hideToast();
   } catch (err) {
     console.error("[contactor] renderContactorDrilldown failed:", err);
-    showToast("Error: " + (err?.message || "Unknown error"), 5000);
+    hideToast();
+    showToast("Error: " + (err?.message || "Unknown error"), "error", 6000);
+  } finally {
+    hideToast();
   }
 }
 
@@ -34715,7 +34819,7 @@ async function triggerHealthXlsxDownload(btn, endpointUrl, fallbackFilename, res
     btn.disabled = true;
     const busyText = isCsv ? "Generating CSV export…" : "Generating Excel workbook…";
     if (resultEl) { resultEl.textContent = busyText; resultEl.className = "exp-result"; }
-    else showToast(busyText, 0);
+    else showToast(busyText, "info", 0);
 
     const response = await fetch(endpointUrl, { signal: ctrl.signal });
     if (!response.ok) {
@@ -34742,17 +34846,18 @@ async function triggerHealthXlsxDownload(btn, endpointUrl, fallbackFilename, res
     URL.revokeObjectURL(url);
 
     if (resultEl) { resultEl.textContent = `✓ Saved ${filename}`; resultEl.className = "exp-result success"; }
-    else showToast(`Saved ${filename}`, "success", 3200);
+    else { hideToast(); showToast(`Saved ${filename}`, "success", 3200); }
   } catch (err) {
     if (err?.name === "AbortError") {
       if (resultEl) { resultEl.textContent = "Export cancelled."; resultEl.className = "exp-result"; }
-      else showToast("Export cancelled", 2200);
+      else { hideToast(); showToast("Export cancelled", "info", 2200); }
     } else {
       console.error("[health-xlsx] export failed:", err);
       if (resultEl) { resultEl.textContent = `✗ ${err?.message || "Export failed"}`; resultEl.className = "exp-result error"; }
-      else showToast("Error: " + (err?.message || "Export failed"), 5000);
+      else { hideToast(); showToast("Error: " + (err?.message || "Export failed"), "error", 6000); }
     }
   } finally {
+    if (!resultEl) hideToast();
     if (_healthExportAbort === ctrl) _healthExportAbort = null;
     btn.disabled = false;
     if (cancelBtn) {
@@ -34768,7 +34873,7 @@ async function triggerIgbtFleetCsvExport(btn) {
   try {
     btn.disabled = true;
     if (resultEl) { resultEl.textContent = "Exporting…"; resultEl.className = "exp-result"; }
-    else showToast("Exporting CSV...", 0);
+    else showToast("Exporting CSV...", "info", 0);
 
     const days = getIgbtWindowDays();
     const response = await fetch(`/api/igbt/fleet.csv?days=${days}`);
@@ -34786,12 +34891,13 @@ async function triggerIgbtFleetCsvExport(btn) {
     URL.revokeObjectURL(url);
 
     if (resultEl) { resultEl.textContent = `✓ Saved adsi-igbt-fleet-${today}.csv`; resultEl.className = "exp-result success"; }
-    else hideToast();
+    else { hideToast(); showToast(`Saved adsi-igbt-fleet-${today}.csv`, "success", 3200); }
   } catch (err) {
     console.error("[igbt] CSV export failed:", err);
     if (resultEl) { resultEl.textContent = `✗ ${err?.message || "Export failed"}`; resultEl.className = "exp-result error"; }
-    else showToast("Error: " + (err?.message || "Export failed"), 5000);
+    else { hideToast(); showToast("Error: " + (err?.message || "Export failed"), "error", 6000); }
   } finally {
+    if (!resultEl) hideToast();
     btn.disabled = false;
   }
 }

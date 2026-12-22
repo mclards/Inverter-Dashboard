@@ -272,8 +272,16 @@ const PWR_RED_BIT_PVSV            = 0x40; // bit 6: P-vs-V reduction
 const PWR_RED_BIT_HIGH_TEMP_BOARD = 0x80; // bit 7: high-temp electronic/control board derating
 const PWR_RED_BIT_FANS            = 0x0400; // bit 10: cooling-fan power limitation
 
-// Whole-inverter composite weights across the 4 pure Inverter Hardware pillars (sum = 1.00).
+// Whole-inverter composite weights across the 3 pure physical Hardware Subsystems (sum = 1.00).
+// Node Capacity Factor (Active Nodes / 4) is applied multiplicatively:
+//   Overall Health % = (Active Nodes / 4) × Hardware Subsystem Health %
 // DC Field & Insulation and Control/Commboard are 0% weight (diagnostic info only in Passport).
+const HARDWARE_SUBSYSTEM_KEYS = Object.freeze([
+  "igbt",
+  "ac_switchgear",
+  "cooling",
+]);
+
 const HARDWARE_PILLAR_KEYS = Object.freeze([
   "igbt",
   "ac_switchgear",
@@ -281,11 +289,17 @@ const HARDWARE_PILLAR_KEYS = Object.freeze([
   "capacity_redundancy",
 ]);
 
+const SUBSYSTEM_WEIGHTS = Object.freeze({
+  igbt:          0.40,
+  ac_switchgear: 0.32,
+  cooling:       0.28,
+});
+
 const PILLAR_WEIGHTS = Object.freeze({
-  capacity_redundancy: 0.30,
-  igbt:                0.28,
-  ac_switchgear:       0.22,
-  cooling:             0.20,
+  igbt:                0.40,
+  ac_switchgear:       0.32,
+  cooling:             0.28,
+  capacity_redundancy: 0.00, // applied multiplicatively as Node Capacity Factor (Active Nodes / 4)
   dc_insulation:       0.00,
   control_comms:       0.00,
 });
@@ -1813,17 +1827,14 @@ function computeInverterHealth(inputs = {}) {
     ));
   }
 
-  // ── Pillar 4: Capacity & Node Redundancy (4 physical nodes — weighted heavily when incomplete) ──
+  // ── Node Capacity Factor (4 physical nodes — applied multiplicatively to Subsystem Health) ──
   const configuredCount = configuredSlaves.length;
   const totalBaysForAsset = TOTAL_STAGE_BAYS_PER_INVERTER;
   const missingBays = Math.max(0, TOTAL_STAGE_BAYS_PER_INVERTER - configuredCount);
   const lostCapacityKw = _round1(missingBays * ratedKw);
-  let capacityPillarRisk = _clamp(Math.round((missingBays / TOTAL_STAGE_BAYS_PER_INVERTER) * 100));
-  if (!isOutOfService && configuredCount > 0) {
-    if (missingBays >= 3) hardVetoFloor = Math.max(hardVetoFloor, 75);
-    else if (missingBays === 2) hardVetoFloor = Math.max(hardVetoFloor, 51);
-    else if (missingBays === 1) hardVetoFloor = Math.max(hardVetoFloor, 26);
-  }
+  const capacityFactor = configuredCount / TOTAL_STAGE_BAYS_PER_INVERTER;
+  const capacityFactorPct = _round1(capacityFactor * 100);
+  const capacityPillarRisk = _clamp(Math.round((missingBays / TOTAL_STAGE_BAYS_PER_INVERTER) * 100));
 
   // Live daytime full-inverter outage finding only when ALL configured nodes are offline while peers generate.
   // Physical Inverter Capacity (capacityPillarRisk) stays strictly linear configured_nodes / 4 at all hours,
@@ -1868,46 +1879,41 @@ function computeInverterHealth(inputs = {}) {
     ));
   }
 
-  // ── Pure 4-Pillar Inverter Hardware Composite Score (Worst-Pillar-Dominant + Breadth) ──
-  const pillarValues = {
-    igbt: isOutOfService ? 100 : _round1(igbtPillarRisk),
-    ac_switchgear: isOutOfService ? 100 : _round1(acPillarRisk),
-    cooling: isOutOfService ? 100 : _round1(coolPillarRisk),
-    capacity_redundancy: _round1(capacityPillarRisk),
-  };
+  // ── Option A Composite: Overall Health % = (Active Nodes / 4) × Hardware Subsystem Health % ──
+  // Hardware Subsystem Health combines ONLY the 3 physical subsystems (IGBT 40%, AC K1 32%, Cooling 28%),
+  // guarded by worst-subsystem dominance (72% worst + 28% 2nd worst) and live/fatal hardware fault veto floors.
+  const subsysValues = isOutOfService
+    ? [100, 100, 100]
+    : [_round1(igbtPillarRisk), _round1(acPillarRisk), _round1(coolPillarRisk)];
+  const subsysWeightedRisk =
+    SUBSYSTEM_WEIGHTS.igbt          * subsysValues[0] +
+    SUBSYSTEM_WEIGHTS.ac_switchgear * subsysValues[1] +
+    SUBSYSTEM_WEIGHTS.cooling       * subsysValues[2];
+  const sortedSubsys = [...subsysValues].sort((a, b) => b - a);
+  const subsysDominantRisk = 0.72 * (sortedSubsys[0] || 0) + 0.28 * (sortedSubsys[1] || 0);
+  const subsysBaseRisk = Math.max(subsysWeightedRisk, subsysDominantRisk);
+  const liveVetoActive = !isOutOfService && hardVetoFloor > subsysBaseRisk;
+  const subsysRisk = _clamp(Math.max(subsysBaseRisk, hardVetoFloor));
+  const subsystemHealthPct = (isOutOfService || configuredCount === 0)
+    ? 0
+    : _round1(100 - subsysRisk);
 
   // Detect completely silent/unconfigured inverter (don't falsely mark Healthy!)
   const isSilent = isOutOfService || configuredCount === 0 || (!anyOnlineStage && totalCriticalAlarms === 0 && lastParamTsMax == null);
 
   let compositeRisk;
   let overallTier;
+  let healthPct;
 
-  if (configuredCount === 0) {
+  if (configuredCount === 0 || isOutOfService) {
+    healthPct = 0;
     compositeRisk = 100;
     overallTier = "offline";
   } else {
-    const weightedRisk =
-      PILLAR_WEIGHTS.igbt                * igbtPillarRisk +
-      PILLAR_WEIGHTS.ac_switchgear       * acPillarRisk +
-      PILLAR_WEIGHTS.cooling             * coolPillarRisk +
-      PILLAR_WEIGHTS.capacity_redundancy * capacityPillarRisk;
-
-    const sortedPillars = Object.values(pillarValues).sort((a, b) => b - a);
-    const worstPillar = sortedPillars[0] || 0;
-    const secondWorst = sortedPillars[1] || 0;
-    // Count how many hardware pillars are elevated (>=25) to amplify multi-device degradation
-    const elevatedCount = sortedPillars.filter((v) => v >= 25).length;
-    const breadthBonus = elevatedCount >= 3 ? (elevatedCount - 2) * 4 : 0;
-
-    // Worst-pillar dominance: never average away a single dying inverter subsystem
-    const dominantRisk = 0.72 * worstPillar + 0.28 * secondWorst + breadthBonus;
-    compositeRisk = _clamp(Math.max(weightedRisk, dominantRisk, hardVetoFloor));
+    healthPct = _round1(_clamp(capacityFactor * subsystemHealthPct, 0, 100));
+    compositeRisk = _round1(_clamp(100 - healthPct, 0, 100));
     overallTier = isSilent && compositeRisk < 25 ? "offline" : tierForRisk(compositeRisk);
   }
-
-  const healthPct = overallTier === "offline" && configuredCount === 0
-    ? 0
-    : _round1(100 - compositeRisk);
 
   // Trend velocity vs 7 days ago
   let delta7d = null;
@@ -2031,6 +2037,9 @@ function computeInverterHealth(inputs = {}) {
     inverter: inv,
     ip,
     health_pct: healthPct,
+    subsystem_health_pct: subsystemHealthPct,
+    capacity_factor_pct: capacityFactorPct,
+    live_veto_active: liveVetoActive,
     risk_score: _round1(compositeRisk),
     tier: overallTier,
     tier_label: isOutOfService ? oosInfo.status_label : tierLabel(overallTier),
@@ -2055,7 +2064,7 @@ function computeInverterHealth(inputs = {}) {
         hot_cabinet_nodes: hotCabinetNodes,
         hot_heatsink_nodes: hotHeatsinkNodes,
       }, isOutOfService),
-      capacity_redundancy: mkPillar("capacity_redundancy", "Inverter Capacity", capacityPillarRisk, {
+      capacity_redundancy: mkPillar("capacity_redundancy", "Node Capacity Factor", capacityPillarRisk, {
         configured_stages: configuredCount,
         total_bays: totalBaysForAsset,
         online_stages: onlineStageCount,
@@ -2149,7 +2158,9 @@ module.exports = {
   MODERN_LINUX_COMMBOARD_INVERTERS,
   OUT_OF_SERVICE_INVERTERS,
   DECOMMISSIONED_INVERTERS,
+  HARDWARE_SUBSYSTEM_KEYS,
   HARDWARE_PILLAR_KEYS,
+  SUBSYSTEM_WEIGHTS,
   PILLAR_WEIGHTS,
   TIER_LABELS,
   TOTAL_STAGE_BAYS_PER_INVERTER,

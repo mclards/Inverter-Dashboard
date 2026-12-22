@@ -3328,9 +3328,16 @@ label[data-required]::after {
 }
 
 .inv-card.cap-stopped .card-badges {
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 1px;
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  justify-items: end;
+  gap: 1px 4px;
+}
+
+.inv-card.cap-stopped .cap-stopped-ts {
+  grid-column: 1 / -1;
+  justify-self: end;
 }
 
 .cap-stopped-ts {
@@ -3352,6 +3359,8 @@ label[data-required]::after {
 }
 
 .card-hdr {
+  container-type: inline-size;
+  container-name: card-hdr;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3374,6 +3383,10 @@ label[data-required]::after {
   display: flex;
   align-items: center;
   gap: calc(8px * var(--inv-card-scale));
+}
+
+.card-hdr-left > div {
+  min-width: 0;
 }
 
 .card-inv-icon {
@@ -3418,6 +3431,9 @@ label[data-required]::after {
   font-weight: var(--fw-heavy);
   letter-spacing: 0.035em;
   line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: #64b5f6;
   text-shadow: 0 1px 8px rgba(0, 0, 0, 0.22);
   transition: font-size 0.2s ease;
@@ -10007,6 +10023,10 @@ select.cam-field-input { appearance: auto; }
   border-left-color: var(--cyan);
 }
 
+.toast-item.sev-error {
+  border-left-color: var(--red);
+}
+
 @keyframes slide-in {
   from {
     opacity: 0;
@@ -10041,6 +10061,10 @@ select.cam-field-input { appearance: auto; }
 
 .toast-item.sev-info .toast-title {
   color: var(--cyan);
+}
+
+.toast-item.sev-error .toast-title {
+  color: var(--red);
 }
 
 .toast-close {
@@ -21090,10 +21114,11 @@ body.mode-transition-active {
 .inv-hbar-fill.tier-offline,
 .inv-hbar-fill.tier-decommissioned { background: var(--text3); }
 .inv-hpct {
-  min-width: 34px;
+  min-width: 44px;
   text-align: right;
   font-weight: 700;
   font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
 }
 .inv-hpct.tier-eol { color: var(--red, #ef4444); }
 .inv-hpct.tier-aging { color: var(--orange, #f97316); }
@@ -22250,15 +22275,29 @@ body.mode-transition-active {
 .inv-card-health-pill {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 10px;
+  gap: 4px;
+  min-height: calc(18px * var(--inv-card-scale, 1));
+  padding: 0 calc(6px * var(--inv-card-scale, 1));
+  font-size: calc(9.5px * var(--inv-card-scale, 1));
   font-weight: 600;
-  padding: 1px 6px;
+  line-height: 1;
   border-radius: 4px;
   cursor: pointer;
   border: 1px solid transparent;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.02em;
   white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.inv-card-health-pill .inv-hp-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.inv-card-health-pill .inv-hp-short {
+  display: none;
 }
 .inv-card-health-pill.tier-watch {
   background: color-mix(in srgb, #eab308 14%, transparent);
@@ -22282,6 +22321,36 @@ body.mode-transition-active {
   border-color: color-mix(in srgb, #f87171 42%, transparent);
 }
 .inv-card-health-pill:hover { filter: brightness(1.15); }
+
+/* Compact card header (e.g. 5–7 columns or smaller desktop resolutions):
+   drop verbose tier word ("Watch"/"Degraded") and show crisp color-coded
+   chip ("● 74%", "● 49%", "● OOS") so "INVERTER XX" never wraps or clips. */
+@container card-hdr (max-width: 289px) {
+  .inv-card-health-pill {
+    gap: 3px;
+    min-height: calc(15px * var(--inv-card-scale, 1));
+    padding: 0 calc(5px * var(--inv-card-scale, 1));
+    font-size: calc(8.5px * var(--inv-card-scale, 1));
+  }
+  .inv-card-health-pill .inv-hp-label {
+    display: none;
+  }
+  .inv-card-health-pill .inv-hp-short {
+    display: inline;
+  }
+}
+
+/* Ultra-tight card header (< 195px): dot-only indicator with full hover tooltip. */
+@container card-hdr (max-width: 195px) {
+  .inv-card-health-pill {
+    padding: 0 4px;
+    gap: 0;
+  }
+  .inv-card-health-pill .inv-hp-pct,
+  .inv-card-health-pill .inv-hp-short {
+    display: none;
+  }
+}
 .igbt-inverter-group.hidden { display: none !important; }
 
 /* ── IGBT Health Page — tier filter chips + empty states ── */

@@ -588,6 +588,10 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
     ? DEFAULT_ALARM_FLAP_SPACING_MS
     : Math.max(0, Number(opts.flapSpacingMs) || 0);
   const cutoffMs = Number(opts.cutoffMs) || 0;
+  const cutoffBySub = (opts.cutoffBySubsystem && typeof opts.cutoffBySubsystem === "object")
+    ? opts.cutoffBySubsystem
+    : null;
+  const allSubCutoff = cutoffBySub ? (Number(cutoffBySub.all) || 0) : 0;
   const hasExplicitNow = opts.now != null && Number.isFinite(Number(opts.now));
   const nowMs = hasExplicitNow ? Number(opts.now) : null;
   const activeCutoff15d = hasExplicitNow ? (nowMs - FAULT_RECENCY_ACTIVE_DAYS * 86_400_000) : null;
@@ -656,6 +660,16 @@ function classifyCriticalAlarms(alarmRows, opts = {}) {
       const criticalBits = verdict.criticalBits;
       for (const spec of SCORED_ALARM_SPECS) {
         if ((criticalBits & spec.mask) === 0) continue;
+        if (!isLive && cutoffBySub) {
+          let bitCutoff = Math.max(cutoffMs, allSubCutoff);
+          if (Array.isArray(spec.pillars)) {
+            for (const p of spec.pillars) {
+              const pc = Number(cutoffBySub[p]) || 0;
+              if (pc > bitCutoff) bitCutoff = pc;
+            }
+          }
+          if (bitCutoff > 0 && ts < bitCutoff) continue;
+        }
         const entry = byBit[spec.bit];
         entry.raw_rows++;
         if (isLive) entry.live_active = true;
@@ -1352,6 +1366,8 @@ function computeInverterHealth(inputs = {}) {
     // ── Pillar 1: Power Stages / IGBT (node-level) ──
     // Strict 15-day fault scoring: only faults <=15d (or live) penalize Health %; live 7d Iac imbalance & YoY drift NEVER decay.
     const imbalPct = peer.iac_imbalance_7d_pct ?? n.imbalance_pct ?? null;
+    // Calibration deadband (2.5% Iac) for Whole-Inverter AHI only; igbtHealth.js keeps its standalone 1.0% floor.
+    const imbalForIgbt = (typeof imbalPct === "number" && imbalPct > 2.5) ? (imbalPct - 1.5) : null;
     const bit11 = alarms.by_bit[11]?.episodes || 0; // Branch Fault (Manual §19.2: branch 1–3 of power electronics)
     const branchFaults = Math.max(Number(stops.frama || 0), bit11);
     const thermalStops15d = stop15d("thermal", recThermal);
@@ -1362,7 +1378,7 @@ function computeInverterHealth(inputs = {}) {
       thermal_count: thermalStops15d,
       frama_count:   branchFaults15d,
       pi_ana_count:  piAnaStops15d,
-      imbalance_pct: imbalPct,
+      imbalance_pct: imbalForIgbt,
       yoy_drift_c:   n.yoy_drift_c ?? null,
     });
 
@@ -1509,16 +1525,16 @@ function computeInverterHealth(inputs = {}) {
       }
     }
 
-    // Time-decayed unreplaced-hardware wear memory (<=12 pts; never triggers stale Watch/Degraded floors)
-    const fatalWear   = Math.max(stopWear("error_fatal", recFatal), alarmWear(FATAL_ERROR_SYNTHETIC_BIT, recFatal));
-    const iacInstWear = Math.max(stopWear("iac_inst", recIacInst), alarmWear(7, recIacInst));
-    const branchWear  = Math.max(stopWear("frama", recFrama), alarmWear(11, recFrama));
-    const iacRmsWear  = Math.max(stopWear("iac_rms", recIacRms), alarmWear(4, recIacRms));
+    // Time-decayed unreplaced-hardware wear memory (<=12 pts; never triggers stale Watch/Degraded floors).
+    // Prefer confirmed daytime alarms over raw stop logs, and exclude un-gated sub-5s PI_ANA_SAT(26) stop floods.
+    const fatalWear   = bit16Fatal > 0 ? alarmWear(FATAL_ERROR_SYNTHETIC_BIT, recFatal) : stopWear("error_fatal", recFatal);
+    const iacInstWear = bit7 > 0 ? alarmWear(7, recIacInst) : stopWear("iac_inst", recIacInst);
+    const branchWear  = bit11 > 0 ? alarmWear(11, recFrama) : stopWear("frama", recFrama);
+    const iacRmsWear  = bit4 > 0 ? alarmWear(4, recIacRms) : stopWear("iac_rms", recIacRms);
     const bit2Wear    = alarmWear(2, recBit2);
-    const piAnaWear   = stopWear("pi_ana", recPiAna);
     const igbtWearRisk = Math.min(
       12,
-      fatalWear * 16 + (iacInstWear + branchWear) * 11 + (iacRmsWear + bit2Wear + piAnaWear) * 7,
+      fatalWear * 16 + (iacInstWear + branchWear) * 11 + (iacRmsWear + bit2Wear) * 7,
     );
     igbtRisk = _clamp(igbtRisk + igbtWearRisk);
 
@@ -1529,6 +1545,9 @@ function computeInverterHealth(inputs = {}) {
     // Per Manual AAV2013IQE01_ §19.2 & §19.4.4, K1n contactor faults are under 0x0100 (bit 8) & stop motive 24
     // (0x0800 bit 11 is Power Block Branch Fault, scored in Pillar 1 IGBT above).
     const vacImbalPct = peer.vac_imbalance_7d_pct ?? n.vac_imbalance_pct ?? null;
+    // Calibration deadband (1.5% Vac) & avoid double-counting mild Iac (<5.0%) inside AC/K1.
+    const vacForAc = (typeof vacImbalPct === "number" && vacImbalPct > 1.5) ? (vacImbalPct - 0.5) : null;
+    const iacForAc = (typeof imbalPct === "number" && imbalPct >= 5.0) ? imbalPct : null;
     const rawK1Alarms = Number(n.contactor_alarm_episodes || 0);
     const rawChatter = Number(n.chatter_count || 0);
     const contactorStops15d = stop15d("contactor", recK1Stop);
@@ -1539,8 +1558,8 @@ function computeInverterHealth(inputs = {}) {
       stop_count:          contactorStops15d,
       alarm_episode_count: k1Alarms15d,
       chatter_count:       chatter15d,
-      vac_imbalance_pct:   vacImbalPct,
-      iac_imbalance_pct:   imbalPct,
+      vac_imbalance_pct:   vacForAc,
+      iac_imbalance_pct:   iacForAc,
       cycle_rate_per_day:  n.cycle_rate_per_day ?? null,
     });
 
@@ -1735,8 +1754,8 @@ function computeInverterHealth(inputs = {}) {
         "Temperature Sensor (NTC)",
       ));
     }
-    // Light time-decayed thermal wear memory (<=5 pts)
-    const coolWear = Math.max(stopWear("thermal", recThermal), alarmWear(5, recThermal));
+    // Light time-decayed thermal wear memory (<=5 pts); prefer confirmed daytime alarms over raw stop logs.
+    const coolWear = bit5 > 0 ? alarmWear(5, recThermal) : stopWear("thermal", recThermal);
     const coolWearRisk = Math.min(5, coolWear * 7);
     coolRisk = _clamp(coolRisk + coolWearRisk);
 
@@ -1979,7 +1998,10 @@ function computeInverterHealth(inputs = {}) {
     SUBSYSTEM_WEIGHTS.ac_switchgear * subsysValues[1] +
     SUBSYSTEM_WEIGHTS.cooling       * subsysValues[2];
   const sortedSubsys = [...subsysValues].sort((a, b) => b - a);
-  const subsysDominantRisk = 0.72 * (sortedSubsys[0] || 0) + 0.28 * (sortedSubsys[1] || 0);
+  const worstSubsysRisk = sortedSubsys[0] || 0;
+  const subsysDominantRisk = worstSubsysRisk >= 25
+    ? (0.72 * worstSubsysRisk + 0.28 * (sortedSubsys[1] || 0))
+    : 0;
   const subsysBaseRisk = Math.max(subsysWeightedRisk, subsysDominantRisk);
   const liveVetoActive = !isOutOfService && hardVetoFloor > subsysBaseRisk;
   const subsysRisk = _clamp(Math.max(subsysBaseRisk, hardVetoFloor));
@@ -2223,7 +2245,7 @@ function computeInverterHealth(inputs = {}) {
   };
 }
 
-const HEALTH_MODEL_VERSION_CORE = "5b";
+const HEALTH_MODEL_VERSION_CORE = "5c";
 const AHI_METHODOLOGY_REFERENCE = Object.freeze({
   model_version: HEALTH_MODEL_VERSION_CORE,
   name: "Asset Health Index (AHI)",
@@ -2237,8 +2259,8 @@ const AHI_METHODOLOGY_REFERENCE = Object.freeze({
   ]),
   formulas: Object.freeze({
     overall: "Overall AHI % = (Active Nodes / 4) × Hardware Subsystem AHI %",
-    subsystem: "Hardware Subsystem AHI % = 100 − max(0.40·R_IGBT + 0.32·R_K1 + 0.28·R_Cool, 0.72·R_worst + 0.28·R_2nd, R_veto)",
-    time_weighting: "w(t) = 1.00 for t <= 15d (or live); w(t) = 0.04 + 0.31·exp(-(t − 15)/30) for t > 15d (unreplaced wear capped <=12 pts IGBT/K1, <=5 pts Cooling; resets to 100% upon CMS replacement with reset_baseline=1)",
+    subsystem: "Hardware Subsystem AHI % = 100 − max(0.40·R_IGBT + 0.32·R_K1 + 0.28·R_Cool, [if worst ≥ 25: 0.72·R_worst + 0.28·R_2nd], R_veto)",
+    time_weighting: "w(t) = 1.00 for t <= 15d (or live); w(t) = 0.04 + 0.31·exp(-(t − 15)/30) for t > 15d (unreplaced wear capped <=12 pts IGBT/K1, <=5 pts Cooling; resets automatically on logged K1 Contactor or Power Block replacement, or reset_baseline=1)",
     history_scope: "True All-Time history (hot DB + monthly archive shards; solar window 06:00–17:30 PHT)",
   }),
 });

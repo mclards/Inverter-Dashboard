@@ -826,6 +826,7 @@ let mainRendererReady = false;
 let startupErrorShown = false;
 let loadingWinLoadCount = 0;
 let mainRendererReadyTimer = null;
+let mainScriptCheckTimer = null;
 let isAppShuttingDown = false;
 let forecastRestartTimer = null;
 // T6.9 fix (Phase 3): auto-restart state for the backend (Node server).
@@ -4508,9 +4509,38 @@ function updateLoadingStartupState(payload = {}) {
 }
 
 function clearMainRendererReadyTimer() {
-  if (!mainRendererReadyTimer) return;
-  clearTimeout(mainRendererReadyTimer);
-  mainRendererReadyTimer = null;
+  if (mainRendererReadyTimer) {
+    clearTimeout(mainRendererReadyTimer);
+    mainRendererReadyTimer = null;
+  }
+  if (mainScriptCheckTimer) {
+    clearTimeout(mainScriptCheckTimer);
+    mainScriptCheckTimer = null;
+  }
+}
+
+function armMainScriptCheckTimer() {
+  if (mainScriptCheckTimer) {
+    clearTimeout(mainScriptCheckTimer);
+    mainScriptCheckTimer = null;
+  }
+  mainScriptCheckTimer = setTimeout(() => {
+    mainScriptCheckTimer = null;
+    if (mainRendererReady || !mainWin || mainWin.isDestroyed()) return;
+    mainWin.webContents
+      .executeJavaScript("typeof window.showToast === 'function'")
+      .then((loaded) => {
+        if (loaded || mainRendererReady || !mainWin || mainWin.isDestroyed()) return;
+        console.error("[main] Dashboard script (js/app.js) did not execute within 6s of page load.");
+        showLoadingErrorMessage(
+          "Dashboard script (js/app.js) failed to load or was empty (0 bytes).\nVerify public/js/app.js is intact and click Retry.",
+        );
+      })
+      .catch(() => {});
+  }, 6000);
+  if (typeof mainScriptCheckTimer.unref === "function") {
+    mainScriptCheckTimer.unref();
+  }
 }
 
 function armMainRendererReadyTimer() {
@@ -5198,6 +5228,7 @@ function createMainWindow() {
       text: "Loading dashboard data...",
     });
     armMainRendererReadyTimer();
+    if (!mainRendererReady) armMainScriptCheckTimer();
     revealMainWindowIfReady();
   });
   mainWin.webContents.on("did-fail-load", (e, code, desc) => {

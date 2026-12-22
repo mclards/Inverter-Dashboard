@@ -480,8 +480,8 @@ async function run() {
         xlsx.formatUnitAssessmentFilename(1, Date.UTC(2026, 11, 11, 13, 0, 0)),
         "2026-12-11 ADSI INV01 Asset Health Index (AHI) Assessment.xlsx",
       );
-      assert.strictEqual(fleet.ahi_reference?.model_version, "5b");
-      assert.strictEqual(passport.ahi_reference?.model_version, "5b");
+      assert.strictEqual(fleet.ahi_reference?.model_version, "5c");
+      assert.strictEqual(passport.ahi_reference?.model_version, "5c");
 
       // 1. 8-Sheet Executive Fleet XLSX (Executive Summary + 2 live charts + Fleet Scorecard + 6 historical/trend sheets)
       const fleetBuf = await xlsx.buildFleetInverterHealthXlsx(fleet);
@@ -531,7 +531,7 @@ async function run() {
       assert.ok(fChart3Xml.includes("Fleet Monthly Confirmed Critical Faults"));
       assert.ok(fChart4Xml.includes("Prior 75d vs. Last 15d"));
 
-      // Sheet 2: Fleet Scorecard (Legend + Group Headers + 23-col Priority Table + Fleet Totals + Subsystem Summary & Data Basis)
+      // Sheet 2: Fleet Scorecard (Legend + Group Headers + 25-col Priority Table + Fleet Totals + Subsystem Summary & Data Basis)
       const uiWs = wbFleet.getWorksheet("Fleet Scorecard");
       const scEndRow = 8 + fleet.inverters.length;
       const scTotRow = scEndRow + 1;
@@ -539,25 +539,38 @@ async function run() {
       assert.ok(String(uiWs.getCell(1, 1).value).includes("COMPLETE FLEET ASSET HEALTH INDEX (AHI) SCORECARD"));
       assert.strictEqual(uiWs.getCell(4, 1).value, "LEGEND");
       assert.strictEqual(uiWs.getCell(7, 1).value, "ASSET IDENTIFICATION");
-      assert.strictEqual(uiWs.getCell(7, 8).value, "POWER MODULE NODES (N1–N4)");
-      assert.strictEqual(uiWs.getCell(7, 13).value, "SUBSYSTEM HEALTH");
-      assert.strictEqual(uiWs.getCell(7, 20).value, "5-YEAR OUTLOOK & ENGINEERING ASSESSMENT");
+      assert.strictEqual(uiWs.getCell(7, 4).value, "OVERALL AHI & ALERT TIER");
+      assert.strictEqual(uiWs.getCell(7, 10).value, "POWER MODULE NODES (N1–N4)");
+      assert.strictEqual(uiWs.getCell(7, 15).value, "SUBSYSTEM HEALTH");
+      assert.strictEqual(uiWs.getCell(7, 22).value, "5-YEAR OUTLOOK & ENGINEERING ASSESSMENT");
       assert.strictEqual(uiWs.getCell(8, 2).value, "Inverter");
       assert.strictEqual(uiWs.getCell(8, 3).value, "IP Address");
       assert.strictEqual(uiWs.getCell(8, 5).value, "Alert Tier");
       assert.strictEqual(uiWs.getCell(8, 6).value, "AHI %");
-      assert.strictEqual(uiWs.getCell(8, 8).value, "Nodes");
-      assert.strictEqual(uiWs.getCell(8, 9).value, "N1");
-      assert.strictEqual(uiWs.getCell(8, 13).value, "IGBTs");
-      assert.strictEqual(uiWs.getCell(8, 14).value, "AC (K1)");
-      assert.strictEqual(uiWs.getCell(8, 16).value, "Critical Faults\n(All-Time)");
-      assert.strictEqual(uiWs.getCell(8, 17).value, "Downtime");
-      assert.strictEqual(uiWs.getCell(8, 18).value, "Last PMS");
-      assert.strictEqual(uiWs.getCell(8, 19).value, "CMS");
-      assert.strictEqual(uiWs.getCell(8, 20).value, "5-Yr Outlook");
-      assert.strictEqual(uiWs.getCell(8, 21).value, "Recommended Spares");
-      assert.strictEqual(uiWs.getCell(8, 22).value, "Primary Issue");
-      assert.strictEqual(uiWs.getCell(8, 23).value, "Recommended Action");
+      assert.strictEqual(uiWs.getCell(8, 7).value, "Nodes %");
+      assert.strictEqual(uiWs.getCell(8, 8).value, "Subsys %");
+      assert.strictEqual(uiWs.getCell(8, 10).value, "Nodes");
+      assert.strictEqual(uiWs.getCell(8, 11).value, "N1");
+      assert.strictEqual(uiWs.getCell(8, 15).value, "IGBTs");
+      assert.strictEqual(uiWs.getCell(8, 16).value, "AC (K1)");
+      assert.strictEqual(uiWs.getCell(8, 18).value, "Critical Faults\n(All-Time)");
+      assert.strictEqual(uiWs.getCell(8, 19).value, "Downtime");
+      assert.strictEqual(uiWs.getCell(8, 20).value, "Last PMS");
+      assert.strictEqual(uiWs.getCell(8, 21).value, "CMS");
+      assert.strictEqual(uiWs.getCell(8, 22).value, "5-Yr Outlook");
+      assert.strictEqual(uiWs.getCell(8, 23).value, "Recommended Spares");
+      assert.strictEqual(uiWs.getCell(8, 24).value, "Primary Issue");
+      assert.strictEqual(uiWs.getCell(8, 25).value, "Recommended Action");
+      // Verify live formulas for AHI %, Nodes %, and Subsys % on an active row
+      assert.ok(String(uiWs.getCell(9, 7).value?.formula || "").includes('LEFT(J9'), "Nodes % must use live formula referencing Col J");
+      assert.ok(
+        uiWs.getCell(scTotRow, 7).value?.formula === `IFERROR(AVERAGE(G9:G${scEndRow}),0)`,
+        "Fleet Totals Nodes % must average Col G",
+      );
+      assert.ok(
+        uiWs.getCell(scTotRow, 8).value?.formula === `IFERROR(AVERAGE(H9:H${scEndRow}),0)`,
+        "Fleet Totals Subsys % must average Col H",
+      );
       // Option A Subsystem Summary & Basis weights (40/32/28 + multiplicative Node Capacity Factor)
       assert.strictEqual(uiWs.getCell(scSubStart, 2).value, "Power Module IGBTs");
       assert.strictEqual(uiWs.getCell(scSubStart, 7).value, "40%");
@@ -569,18 +582,18 @@ async function run() {
       assert.strictEqual(uiWs.getCell(scSubStart + 3, 7).value, "× (Active/4)");
 
       // Cross-sheet formula links, uniform '- ' bullets (even single-line!), & zero-clip text wrapping
-      assert.ok(String(uiWs.getCell(9, 16).value?.formula || "").startsWith("'Alarms History'!"), "Critical Faults must link to Alarms History");
-      assert.ok(String(uiWs.getCell(9, 17).value?.formula || "").startsWith("'Downtime Analysis'!"), "Downtime must link to Downtime Analysis");
-      assert.ok(String(uiWs.getCell(9, 18).value?.formula || "").startsWith("'PMS Compliance'!"), "Last PMS must link to PMS Compliance");
-      assert.ok(String(uiWs.getCell(9, 19).value?.formula || "").startsWith("'CMS & Spare Parts'!"), "CMS must link to CMS & Spare Parts");
-      assert.strictEqual(uiWs.getCell(9, 22).alignment?.wrapText, true, "Primary Issue must enable wrapText");
-      assert.strictEqual(uiWs.getCell(9, 23).alignment?.wrapText, true, "Recommended Action must enable wrapText");
+      assert.ok(String(uiWs.getCell(9, 18).value?.formula || "").startsWith("'Alarms History'!"), "Critical Faults must link to Alarms History");
+      assert.ok(String(uiWs.getCell(9, 19).value?.formula || "").startsWith("'Downtime Analysis'!"), "Downtime must link to Downtime Analysis");
+      assert.ok(String(uiWs.getCell(9, 20).value?.formula || "").startsWith("'PMS Compliance'!"), "Last PMS must link to PMS Compliance");
+      assert.ok(String(uiWs.getCell(9, 21).value?.formula || "").startsWith("'CMS & Spare Parts'!"), "CMS must link to CMS & Spare Parts");
+      assert.strictEqual(uiWs.getCell(9, 24).alignment?.wrapText, true, "Primary Issue must enable wrapText");
+      assert.strictEqual(uiWs.getCell(9, 25).alignment?.wrapText, true, "Recommended Action must enable wrapText");
       let maxSingleIssueLen = 0;
       let maxSingleRecLen = 0;
       let sawMultiLineRowExpanded = false;
       for (let r = 9; r <= scEndRow; r++) {
-        const issTxt = String(uiWs.getCell(r, 22).value || "");
-        const recTxt = String(uiWs.getCell(r, 23).value || "");
+        const issTxt = String(uiWs.getCell(r, 24).value || "");
+        const recTxt = String(uiWs.getCell(r, 25).value || "");
         assert.ok(issTxt.split(/\r?\n/).every((l) => l.startsWith("- ")), `Primary Issue row ${r} must uniformly start with '- '`);
         assert.ok(recTxt.split(/\r?\n/).every((l) => l.startsWith("- ")), `Recommended Action row ${r} must uniformly start with '- '`);
         assert.ok(!/fault-free · monitoring|0 in last 15d ·|\)\s*\(/i.test(issTxt), `Primary Issue row ${r} must use clean formal prose without shorthand: ${issTxt}`);
@@ -592,8 +605,8 @@ async function run() {
           sawMultiLineRowExpanded = true;
         }
       }
-      assert.ok((uiWs.getColumn(22).width || 0) >= 24, "Primary Issue column must keep a readable width");
-      assert.ok((uiWs.getColumn(23).width || 0) >= 24, "Recommended Action column must keep a readable width");
+      assert.ok((uiWs.getColumn(24).width || 0) >= 24, "Primary Issue column must keep a readable width");
+      assert.ok((uiWs.getColumn(25).width || 0) >= 24, "Recommended Action column must keep a readable width");
       assert.strictEqual(sawMultiLineRowExpanded, true, "Multi-line Fleet Scorecard rows must expand row height proportionally");
 
       // Sheet 3: Health Trend Matrix — NEWEST AT TOP -> OLDEST AT BOTTOM + cross-linked to Fleet Scorecard
@@ -732,7 +745,7 @@ async function run() {
       // Cross-sheet coincidence: Fleet Scorecard INV 4 Downtime === Downtime Analysis Col E Row 7
       let inv4UiDt = null;
       for (let r = 9; r <= scEndRow; r++) {
-        if (uiWs.getCell(r, 2).value === "INV 04") inv4UiDt = cellVal(uiWs.getCell(r, 17));
+        if (uiWs.getCell(r, 2).value === "INV 04") inv4UiDt = cellVal(uiWs.getCell(r, 19));
       }
       assert.strictEqual(inv4UiDt, 15, "Fleet Scorecard INV 04 Downtime must coincide with Downtime Analysis sheet");
 
@@ -1184,7 +1197,10 @@ async function run() {
       assert.strictEqual(wsUi.getCell(9, 4).value, "Out of Service");
       assert.strictEqual(val(wsUi.getCell(9, 5)), "RED FLAG", "OOS INV 19 must be a Red Flag");
       assert.strictEqual(wsUi.getCell(9, 6).value, 0, "INV 19 Health % must be numeric 0 for fleet averages");
-      assert.strictEqual(wsUi.getCell(9, 8).value, "0/4");
+      assert.strictEqual(wsUi.getCell(9, 7).value?.formula, 'ROUND(VALUE(LEFT(J9,FIND("/",J9)-1))/4*100,1)', "INV 19 Nodes % must emit live formula");
+      assert.strictEqual(wsUi.getCell(9, 7).value?.result ?? 0, 0, "INV 19 Nodes % must be 0");
+      assert.strictEqual(wsUi.getCell(9, 8).value, 0, "INV 19 Subsys % must be 0");
+      assert.strictEqual(wsUi.getCell(9, 10).value, "0/4");
       assert.strictEqual(val(wsUi.getCell(11, 6)), 47.5, "Fleet Scorecard avg must include OOS INV 19 at 0%");
 
       const wsHs = wb.getWorksheet("Health Trend Matrix");
@@ -1380,6 +1396,76 @@ async function run() {
         assert.ok(String(footCell || "").includes(`through ${manilaYest}.`), `Sheet 6 footnote must end at ${manilaYest}, got: ${footCell}`);
       } finally {
         env4.cleanup();
+      }
+    });
+
+    await test("v5c K1 Contactor and Power Block replacements (even reset_baseline=0) reset per-subsystem alarms & stops in live and backfill", () => {
+      const env5 = createFixtureEnv();
+      try {
+        const tNow = Date.UTC(2026, 11, 20, 4, 0, 0); // 12:00 PHT
+        const tPre = tNow - 10 * 86_400_000;
+        const tK1Replace = tNow - 5 * 86_400_000;
+        const tPbReplace = tNow - 4 * 86_400_000;
+
+        // INV 1 N1: pre-replacement AC/K1 (0x0100) + IGBT (0x0080) alarms
+        env5.db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, 1, 1, ?)`).run(tPre, tPre + 60_000, 0x0100);
+        env5.db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, 1, 1, ?)`).run(tPre + 3600_000, tPre + 3660_000, 0x0080);
+        // INV 1 N1: K1 replacement with reset_baseline=0 -> resets ac_switchgear ONLY
+        svc.addMaintenanceLog(env5.db, {
+          inverter: 1,
+          slave: 1,
+          subsystem: "ac_switchgear",
+          record_type: "spare_part",
+          part_code: "INV-CTR-370A",
+          action_type: "Replaced AC Contactor (K1)",
+          performed_by: "O&M",
+          performed_at_ms: tK1Replace,
+          reset_baseline: false,
+        });
+
+        // INV 2 N1: pre-replacement IGBT (0x0080) alarm + Power Block replacement with reset_baseline=0 -> resets igbt
+        env5.db.prepare(`INSERT INTO alarms (ts, cleared_ts, inverter, unit, alarm_value) VALUES (?, ?, 2, 1, ?)`).run(tPre, tPre + 60_000, 0x0080);
+        svc.addMaintenanceLog(env5.db, {
+          inverter: 2,
+          slave: 1,
+          subsystem: "igbt",
+          record_type: "spare_part",
+          part_code: "INV-PB",
+          action_type: "Installed New Power Block",
+          performed_by: "O&M",
+          performed_at_ms: tPbReplace,
+          reset_baseline: false,
+        });
+
+        // Daily reports so backfill runs across pre- & post-replacement dates
+        const dPre = new Date(tPre + 8 * 3600_000).toISOString().slice(0, 10);
+        const dPost = new Date(tNow - 1 * 86_400_000 + 8 * 3600_000).toISOString().slice(0, 10);
+        for (const invId of [1, 2]) {
+          for (const d of [dPre, dPost]) {
+            env5.db.prepare(`
+              INSERT OR REPLACE INTO daily_report (date, inverter, availability_pct, expected_nodes, energy_kwh)
+              VALUES (?, ?, 100.0, 4, 1000.0)
+            `).run(d, invId);
+          }
+        }
+
+        const live = svc.computeFleetInverterHealth(env5.ctx, { windowDays: "all", now: tNow, force: true });
+        const inv1 = live.inverters.find((i) => i.inverter === 1);
+        const inv2 = live.inverters.find((i) => i.inverter === 2);
+        assert.strictEqual(inv1.pillars.ac_switchgear.health_pct, 100, "K1 replacement (reset_baseline=0) must clear pre-replacement 0x0100 alarm");
+        assert.ok(inv1.pillars.igbt.health_pct < 100, "K1 replacement must NOT clear pre-replacement IGBT 0x0080 alarm");
+        assert.strictEqual(inv2.pillars.igbt.health_pct, 100, "Power Block replacement (reset_baseline=0) must clear pre-replacement IGBT 0x0080 alarm");
+
+        // Verify backfill also respects reset_baseline=0 replacements
+        const bf = svc.backfillInverterHealthHistory(env5.ctx, { now: tNow, maxDays: 30 });
+        assert.ok(bf.rows_inserted > 0);
+        const inv2Snaps = env5.db.prepare(`
+          SELECT critical_alarm_count, igbt_risk FROM inverter_health_snapshot WHERE inverter = 2 ORDER BY timestamp_ms ASC
+        `).all();
+        assert.ok(inv2Snaps.length >= 2);
+        assert.strictEqual(inv2Snaps[inv2Snaps.length - 1].critical_alarm_count, 0, "Backfill post-PB-replacement must exclude pre-replacement IGBT alarm");
+      } finally {
+        env5.cleanup();
       }
     });
   } finally {

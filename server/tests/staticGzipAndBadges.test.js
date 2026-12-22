@@ -184,7 +184,7 @@ async function run() {
     wsSc.eachRow((row) => {
       const invCell = String(row.getCell(2).value || "");
       if (invCell === "INV 27") {
-        scText = `${row.getCell(22).value || ""} || ${row.getCell(23).value || ""}`;
+        scText = `${row.getCell(24).value || ""} || ${row.getCell(25).value || ""}`;
       }
     });
     assert.ok(/none in the last 15 days/i.test(scText), `Expected 15-day zero-recurrence sentence on Fleet Scorecard, got: ${scText}`);

@@ -340,6 +340,15 @@ function _setStaticCacheHeaders(req, res, filePath) {
     res.setHeader("Surrogate-Control", "no-store");
     return false;
   }
+  try {
+    const st = fs.statSync(filePath);
+    if (st.isFile() && st.size === 0) {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
+      return false;
+    }
+  } catch (_) {}
   const cleanUrl = String(req?.originalUrl || req?.url || "").split("?")[0].toLowerCase();
   const hasVersionQuery = Boolean(req?.query && req.query.v);
   const isImmutableVendor =
@@ -466,8 +475,34 @@ app.use((req, res, next) => {
   if (!req.path.startsWith("/api/") && req.path.toLowerCase().includes("credentials-reference")) return res.status(403).end();
   next();
 });
-app.use(createCompressedStaticMiddleware(path.join(__dirname, "../public"), { indexHtml: true }));
-app.use(express.static(path.join(__dirname, "../public"), smartStaticOpts));
+const {
+  CRITICAL_PUBLIC_ASSETS: _CRITICAL_PUBLIC_ASSETS,
+  repairTruncatedPublicAsset: _repairTruncatedPublicAsset,
+  repairAllCriticalPublicAssets: _repairAllCriticalPublicAssets,
+} = require("./publicAssetGuard");
+const _PUBLIC_STATIC_DIR = path.join(__dirname, "../public");
+const _FRONTEND_MIRROR_DIR = [
+  path.resolve(__dirname, "../frontend/public"),
+  path.resolve(__dirname, "../../frontend/public"),
+].find((d) => fs.existsSync(d)) || path.resolve(__dirname, "../frontend/public");
+try {
+  _repairAllCriticalPublicAssets(_PUBLIC_STATIC_DIR, _FRONTEND_MIRROR_DIR);
+} catch (_) {}
+
+app.use((req, _res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") return next();
+  const cleanPath = String(req.path || "/");
+  const rel = cleanPath === "/" || cleanPath === "" ? "index.html" : cleanPath.replace(/^\/+/, "");
+  if (_CRITICAL_PUBLIC_ASSETS.includes(rel)) {
+    const healed = _repairTruncatedPublicAsset(_PUBLIC_STATIC_DIR, _FRONTEND_MIRROR_DIR, rel);
+    if (healed && healed.repaired && healed.path) {
+      _staticGzipCache.delete(healed.path);
+    }
+  }
+  next();
+});
+app.use(createCompressedStaticMiddleware(_PUBLIC_STATIC_DIR, { indexHtml: true }));
+app.use(express.static(_PUBLIC_STATIC_DIR, smartStaticOpts));
 app.use("/api", remoteApiTokenGate);
 app.use("/api", (req, res, next) => {
   const acceptEnc = String(req.headers["accept-encoding"] || "").toLowerCase();

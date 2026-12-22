@@ -30486,7 +30486,9 @@ function renderInverterHealthGrid(data) {
         <th class="col-rank">#</th>
         <th class="col-inv">Inverter</th>
         <th class="col-status">Status</th>
-        <th class="col-health" title="Overall AHI % = (Active Nodes / 4) × Hardware Subsystem AHI % (15d active faults + w(t)=0.04+0.31·exp(-(t-15)/30) unreplaced wear + live telemetry; 40% IGBT, 32% AC K1, 28% Cooling). Standards: ISO 55000 · CIGRE TB 761 · EPRI/CNAIM · IEC 61724-1 · INGETEAM AAV2013IQE01_.">AHI</th>
+        <th class="col-health" title="Overall AHI % = (Active Nodes / 4) × Hardware Subsystem AHI % (v5c: 15d active faults + w(t)=0.04+0.31·exp(-(t-15)/30) unreplaced wear + live telemetry; 40% IGBT, 32% AC K1, 28% Cooling with dominance guard if any subsystem ≤75%). Standards: ISO 55000 · CIGRE TB 761 · EPRI/CNAIM · IEC 61724-1 · INGETEAM AAV2013IQE01_.">AHI</th>
+        <th class="col-num" title="Node Capacity % = (Active Nodes / 4) × 100">Nodes %</th>
+        <th class="col-num" title="Hardware Subsystem AHI % (40% IGBT · 32% AC K1 · 28% Cooling; worst-subsystem guard if any ≤75%)">Subsys %</th>
         <th class="col-stages">Nodes (N1–N4)</th>
         <th class="col-num" title="Power Nodes / IGBT health">IGBT</th>
         <th class="col-num" title="AC Switchgear / K1 health">AC/K1</th>
@@ -30526,9 +30528,15 @@ function renderInverterHealthGrid(data) {
     const healthVal = healthRaw != null ? Math.round(healthRaw * 10) / 10 : null;
     const healthStr = isDecomm ? "DECOMM" : (healthVal != null ? `${healthVal.toFixed(1)}%` : "—");
     const cfgNodesForTip = inv.future_proofing?.configured_stages ?? 0;
+    const nodesPctNum = isDecomm ? null : Math.round((cfgNodesForTip / 4) * 1000) / 10;
+    const nodesPctCls = nodesPctNum == null ? "p-muted" : (nodesPctNum >= 100 ? "p-ok" : (nodesPctNum >= 75 ? "p-watch" : (nodesPctNum >= 50 ? "p-aging" : "p-eol")));
+    const nodesPctStr = nodesPctNum != null ? `${Math.round(nodesPctNum)}%` : "—";
     const subHpForTip = inv.subsystem_health_pct != null && Number.isFinite(Number(inv.subsystem_health_pct))
       ? Number(inv.subsystem_health_pct).toFixed(1)
       : null;
+    const subPctNum = isDecomm ? null : (isOos ? 0 : (inv.subsystem_health_pct != null && Number.isFinite(Number(inv.subsystem_health_pct)) ? Math.round(Number(inv.subsystem_health_pct) * 10) / 10 : null));
+    const subPctCls = subPctNum == null ? "p-muted" : (subPctNum >= 75 ? "p-ok" : (subPctNum >= 50 ? "p-watch" : (subPctNum >= 25 ? "p-aging" : "p-eol")));
+    const subPctStr = subPctNum != null ? `${subPctNum.toFixed(1)}%` : "—";
     const healthTip = isDecomm
       ? "Decommissioned"
       : isOos
@@ -30602,6 +30610,8 @@ function renderInverterHealthGrid(data) {
           ${deltaTag}
         </div>
       </td>
+      <td class="col-num pcell ${nodesPctCls}" title="Node Capacity: ${cfgNodesForTip}/4 active nodes (${nodesPctStr})">${nodesPctStr}</td>
+      <td class="col-num pcell ${subPctCls}" title="Hardware Subsystem AHI: ${subPctStr}">${subPctStr}</td>
       <td class="col-stages">
         <div class="inv-stages-inline">
           <span class="st-dots">${stageDots}</span>

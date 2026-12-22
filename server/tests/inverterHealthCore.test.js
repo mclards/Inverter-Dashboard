@@ -939,10 +939,10 @@ test("Confirmed alarm counts are never inflated by stop-log counts and monitorin
   assert.ok(/0 faults in last 15 days.*19d ago/i.test(res.recommended_actions[0].action), `Action must match newest 19d age: ${res.recommended_actions[0].action}`);
 });
 
-test("AHI_METHODOLOGY_REFERENCE is frozen and cites all 5 standards and v5b formulas", () => {
+test("AHI_METHODOLOGY_REFERENCE is frozen and cites all 5 standards and v5c formulas", () => {
   const ref = ih.AHI_METHODOLOGY_REFERENCE;
   assert.ok(ref && Object.isFrozen(ref), "AHI_METHODOLOGY_REFERENCE must be frozen");
-  assert.strictEqual(ref.model_version, "5b");
+  assert.strictEqual(ref.model_version, "5c");
   assert.ok(Object.isFrozen(ref.standards) && ref.standards.length === 5);
   const codes = ref.standards.map((s) => s.code).join(" | ");
   for (const needle of ["ISO 55000", "CIGRE TB 761", "CNAIM", "IEC 61724-1", "AAV2013IQE01_"]) {
@@ -951,7 +951,126 @@ test("AHI_METHODOLOGY_REFERENCE is frozen and cites all 5 standards and v5b form
   assert.ok(ref.formulas && Object.isFrozen(ref.formulas));
   assert.ok(String(ref.formulas.overall).includes("Active Nodes / 4"));
   assert.ok(String(ref.formulas.subsystem).includes("0.40"));
+  assert.ok(String(ref.formulas.subsystem).includes("worst ≥ 25"));
   assert.ok(String(ref.formulas.time_weighting).includes("exp"));
+});
+
+test("v5c Flaw 1: true 40/32/28 weighted average when healthy, dominance guard when worst <=75%", () => {
+  const now = Date.UTC(2026, 11, 22, 4, 0, 0);
+  // Healthy case: drive all 3 subsystems mildly (<25 risk) via live telemetry/stops
+  const healthyNode = {
+    slave: 1,
+    peer: { iac_imbalance_7d_pct: 3.0, vac_imbalance_7d_pct: 2.0, peer_temp_delta_c: 6.0, is_online_now: true, sample_count: 50, last_param_ts_ms: now },
+    critical_alarms: ih.classifyCriticalAlarms([], { now }),
+    stop_counts: {},
+    is_online_now: true,
+    last_param_ts_ms: now,
+  };
+  const hRes = ih.computeInverterHealth({ inverter: 1, configured_slaves: [1, 2, 3, 4], nodes: [1, 2, 3, 4].map((s) => ({ ...healthyNode, slave: s })), now });
+  const rI = hRes.pillars.igbt.risk;
+  const rA = hRes.pillars.ac_switchgear.risk;
+  const rC = hRes.pillars.cooling.risk;
+  assert.ok(Math.max(rI, rA, rC) < 25, `Expected all subsystems healthy (<25 risk), got ${rI}/${rA}/${rC}`);
+  const expectedHealthySub = Math.round((100 - (0.40 * rI + 0.32 * rA + 0.28 * rC)) * 10) / 10;
+  assert.ok(Math.abs(hRes.subsystem_health_pct - expectedHealthySub) <= 0.15, `Expected true 40/32/28 avg ~${expectedHealthySub}%, got ${hRes.subsystem_health_pct}%`);
+
+  // Dominance case: 1 IGBT instant overcurrent in last 15d pushes IGBT risk >= 35 (health <= 65%)
+  const t5d = now - 5 * 86_400_000;
+  const domAlarms = ih.classifyCriticalAlarms([{ ts: t5d, cleared_ts: t5d + 60_000, alarm_value: 0x0080 }], { now, requireSolarWindow: false });
+  const domRes = ih.computeInverterHealth({
+    inverter: 2,
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [1, 2, 3, 4].map((s) => ({
+      slave: s,
+      peer: { is_online_now: true, sample_count: 50, last_param_ts_ms: now },
+      critical_alarms: s === 1 ? domAlarms : ih.classifyCriticalAlarms([], { now }),
+      stop_counts: {},
+      is_online_now: true,
+      last_param_ts_ms: now,
+    })),
+    now,
+  });
+  const dI = domRes.pillars.igbt.risk;
+  const dA = domRes.pillars.ac_switchgear.risk;
+  const dC = domRes.pillars.cooling.risk;
+  const weightedOnly = 100 - (0.40 * dI + 0.32 * dA + 0.28 * dC);
+  assert.ok(dI >= 25, `Expected IGBT risk >= 25, got ${dI}`);
+  assert.ok(domRes.subsystem_health_pct < weightedOnly - 2.0, `Expected dominance guard to pull subsystem health below 40/32/28 avg (${weightedOnly.toFixed(1)}%), got ${domRes.subsystem_health_pct}%`);
+});
+
+test("v5c Flaw 2: raw un-gated pi_ana stop floods >15d ago inflict zero IGBT wear penalty", () => {
+  const now = Date.UTC(2026, 11, 22, 4, 0, 0);
+  const t60d = now - 60 * 86_400_000;
+  const res = ih.computeInverterHealth({
+    inverter: 8,
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [1, 2, 3, 4].map((s) => ({
+      slave: s,
+      peer: { is_online_now: true, sample_count: 50, last_param_ts_ms: now },
+      critical_alarms: ih.classifyCriticalAlarms([], { now }),
+      stop_counts: s === 1 ? { pi_ana: 39, recent_15d: { pi_ana: 0 }, wear_gt15d: { pi_ana: 4.5 }, last_ts: { pi_ana: t60d } } : {},
+      is_online_now: true,
+      last_param_ts_ms: now,
+    })),
+    now,
+  });
+  assert.strictEqual(res.pillars.igbt.health_pct, 100, `Expected 0 IGBT wear penalty from raw pi_ana stop flood, got ${res.pillars.igbt.health_pct}%`);
+});
+
+test("v5c Flaw 3: calibration deadbands ignore mild Iac <= 2.5% and Vac <= 1.5%, while Iac >= 5% triggers Watch", () => {
+  const now = Date.UTC(2026, 11, 22, 4, 0, 0);
+  const cleanRes = ih.computeInverterHealth({
+    inverter: 5,
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [1, 2, 3, 4].map((s) => ({
+      slave: s,
+      peer: { iac_imbalance_7d_pct: 2.4, vac_imbalance_7d_pct: 1.4, is_online_now: true, sample_count: 50, last_param_ts_ms: now },
+      critical_alarms: ih.classifyCriticalAlarms([], { now }),
+      stop_counts: {},
+      is_online_now: true,
+      last_param_ts_ms: now,
+    })),
+    now,
+  });
+  assert.strictEqual(cleanRes.pillars.igbt.health_pct, 100, `Expected 100% IGBT at Iac=2.4%, got ${cleanRes.pillars.igbt.health_pct}%`);
+  assert.strictEqual(cleanRes.pillars.ac_switchgear.health_pct, 100, `Expected 100% AC/K1 at Vac=1.4%/Iac=2.4%, got ${cleanRes.pillars.ac_switchgear.health_pct}%`);
+
+  const highRes = ih.computeInverterHealth({
+    inverter: 15,
+    configured_slaves: [1, 2, 3, 4],
+    nodes: [1, 2, 3, 4].map((s) => ({
+      slave: s,
+      peer: { iac_imbalance_7d_pct: s === 3 ? 7.6 : 1.0, vac_imbalance_7d_pct: 0.5, is_online_now: true, sample_count: 50, last_param_ts_ms: now },
+      critical_alarms: ih.classifyCriticalAlarms([], { now }),
+      stop_counts: {},
+      is_online_now: true,
+      last_param_ts_ms: now,
+    })),
+    now,
+  });
+  const node3 = highRes.nodes.find((n) => n.slave === 3);
+  assert.ok(node3.igbt_risk >= 28 && node3.health_pct <= 72, `Expected N3 Watch (igbt_risk>=28, health<=72%) at Iac=7.6%, got risk=${node3.igbt_risk} health=${node3.health_pct}%`);
+  assert.ok(highRes.pillars.igbt.health_pct < 80, `Expected aggregated IGBT pillar <80% at N3 Iac=7.6% (got ${highRes.pillars.igbt.health_pct}%)`);
+  assert.ok(highRes.pillars.ac_switchgear.health_pct < 100, `Expected Iac=7.6% to also contribute to AC/K1, got ${highRes.pillars.ac_switchgear.health_pct}%`);
+});
+
+test("v5c per-subsystem cutoffBySubsystem clears pre-replacement K1 alarms without wiping IGBT alarms", () => {
+  const base = Date.UTC(2026, 10, 1, 4, 0, 0); // 12:00 PHT
+  const k1ResetTs = base + 10 * 86_400_000;
+  const rows = [
+    { ts: base + 1 * 86_400_000, cleared_ts: base + 1 * 86_400_000 + 60_000, alarm_value: 0x0100 }, // pre-K1 AC/K1 fault -> cleared
+    { ts: base + 2 * 86_400_000, cleared_ts: base + 2 * 86_400_000 + 60_000, alarm_value: 0x0080 }, // pre-K1 IGBT fault -> kept!
+    { ts: base + 12 * 86_400_000, cleared_ts: base + 12 * 86_400_000 + 60_000, alarm_value: 0x0100 }, // post-K1 AC/K1 fault -> kept!
+  ];
+  const res = ih.classifyCriticalAlarms(rows, {
+    cutoffMs: 0,
+    cutoffBySubsystem: { all: 0, ac_switchgear: k1ResetTs, igbt: 0 },
+    now: base + 15 * 86_400_000,
+    requireSolarWindow: false,
+  });
+  assert.strictEqual(res.by_bit[8].episodes, 1, "Only post-replacement 0x0100 alarm must remain");
+  assert.strictEqual(res.by_bit[7].episodes, 1, "Pre-K1-replacement 0x0080 IGBT alarm must be preserved");
+  assert.strictEqual(res.total_episodes, 2);
 });
 
 console.log(`\n[inverterHealthCore.test.js] ${passed} passed, ${failed} failed\n`);

@@ -35,7 +35,7 @@ const CONEX_WINDOW_DAYS = 30;
 const SNAPSHOT_RETAIN_DAYS = 730;
 const BACKFILL_MAX_DAYS = 730;
 const READAT_DEDUP_BUCKET_MS = 5 * 60 * 1000;
-const HEALTH_MODEL_VERSION = "5b"; // v5b: Strict 15-day fault scoring + live telemetry × (Active/4), true All-Time history tracking
+const HEALTH_MODEL_VERSION = "5c"; // v5c: Conditional dominance guard, confirmed-alarm wear priority, calibration deadbands, K1/Power Block replacement reset awareness
 const TELEMETRY_CACHE_TTL_MS = 5 * 60 * 1000;      // inverter_5min_param updates every 5 min
 const FLEET_CACHE_TTL_MS = 2 * 60 * 1000;          // 2-min TTL for short rolling fleet windows
 const FLEET_ALL_CACHE_TTL_MS = 10 * 60 * 1000;     // 10-min TTL for All-History archive assessments
@@ -245,20 +245,45 @@ function parseHealthWindowOption(raw) {
   return { allHistory: false, windowDays: clamped, label: `${clamped} days` };
 }
 
+function _resolveReplacementResetSubsystems(row) {
+  const subs = new Set();
+  const isPms = String(row?.record_type || "").toLowerCase() === "pms";
+  const isExplicitReset = Number(row?.reset_baseline) === 1;
+  if (isPms && !isExplicitReset) return [];
+  if (isExplicitReset) {
+    subs.add(String(row?.subsystem || "all"));
+  }
+  const partCode = String(row?.part_code || "").trim();
+  const actionType = String(row?.action_type || "").trim();
+  const isPowerBlockReplacement = /^INV-PB$/i.test(partCode) ||
+    /\b(?:installed|replaced|new|swapped)\b.*power\s*block|\bpower\s*block\b.*\b(?:replaced|replacement|installed|swap|swapped|changed)\b/i.test(actionType);
+  const isContactorReplacement = /^INV-(?:CTR|K1|CNT)/i.test(partCode) ||
+    /\b(?:replaced|installed|new|changed|swapped)\b.*(?:contactor|\bk1\b)|(?:contactor|\bk1\b).*\b(?:replaced|replacement|installed|changed|swapped)\b/i.test(actionType);
+  if (isPowerBlockReplacement) subs.add("igbt");
+  if (isContactorReplacement) subs.add("ac_switchgear");
+  return [...subs];
+}
+
 /**
  * Load effective maintenance reset cutoffs per (inverter, slave, subsystem).
  */
 function loadMaintenanceResetCutoffs(db) {
   const rows = _safeAll(db, `
-    SELECT inverter, slave, subsystem, MAX(performed_at_ms) AS reset_ts
+    SELECT inverter, slave, subsystem, record_type, part_code, action_type, performed_at_ms, reset_baseline
       FROM inverter_maintenance_log
-     WHERE reset_baseline = 1
-     GROUP BY inverter, slave, subsystem
+     WHERE performed_at_ms IS NOT NULL
   `);
   const map = new Map();
   for (const r of rows) {
-    const key = `${Number(r.inverter)}|${Number(r.slave || 0)}|${String(r.subsystem || "all")}`;
-    map.set(key, Number(r.reset_ts || 0));
+    const ts = Number(r.performed_at_ms || 0);
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    const inv = Number(r.inverter);
+    const slave = Number(r.slave || 0);
+    for (const sub of _resolveReplacementResetSubsystems(r)) {
+      const key = `${inv}|${slave}|${sub}`;
+      const prev = map.get(key) || 0;
+      if (ts > prev) map.set(key, ts);
+    }
   }
   return function getEffectiveCutoff(inv, slave, subsystem, baseCutoffMs) {
     let eff = Number(baseCutoffMs) || 0;
@@ -1226,8 +1251,18 @@ function computeFleetInverterHealth(ctx, opts = {}) {
       const peer = peerMetricsMap.get(nodeKey) || {};
       const rawNodeAlarms = alarmsByInvUnit.get(`${inv}|${slave}`) || [];
       const alarmResetCutoff = getResetCutoff(inv, slave, "all", cutoffMs);
+      const acCutoff = getResetCutoff(inv, slave, "ac_switchgear", cutoffMs);
+      const cutoffBySub = {
+        all: alarmResetCutoff,
+        igbt: getResetCutoff(inv, slave, "igbt", cutoffMs),
+        cooling: getResetCutoff(inv, slave, "cooling", cutoffMs),
+        ac_switchgear: acCutoff,
+        dc_insulation: getResetCutoff(inv, slave, "dc_insulation", cutoffMs),
+        control_comms: getResetCutoff(inv, slave, "control_comms", cutoffMs),
+      };
       const critAlarmSummary = inverterHealth.classifyCriticalAlarms(rawNodeAlarms, {
         cutoffMs: alarmResetCutoff,
+        cutoffBySubsystem: cutoffBySub,
         plantWideBuckets,
         collectEpisodes: true,
         now,
@@ -1247,17 +1282,9 @@ function computeFleetInverterHealth(ctx, opts = {}) {
         });
       }
 
-      const acCutoff = getResetCutoff(inv, slave, "ac_switchgear", cutoffMs);
       const chatterStats = _extractChatterStats(rawNodeAlarms, acCutoff);
       const chatterCount = chatterStats.count;
 
-      const cutoffBySub = {
-        igbt: getResetCutoff(inv, slave, "igbt", cutoffMs),
-        cooling: getResetCutoff(inv, slave, "cooling", cutoffMs),
-        ac_switchgear: acCutoff,
-        dc_insulation: getResetCutoff(inv, slave, "dc_insulation", cutoffMs),
-        control_comms: getResetCutoff(inv, slave, "control_comms", cutoffMs),
-      };
       const stopEvents = stopsByNode.get(nodeKey) || [];
       const stopCounts = _countStopsForNode(stopEvents, cutoffBySub, now);
       invDspStopCount += stopCounts.dsp;
@@ -2370,15 +2397,21 @@ function _prepareBackfillPlan(ctx, opts = {}) {
 
   const resetEventsByKey = new Map();
   const resetRows = _safeAll(db, `
-    SELECT inverter, slave, subsystem, performed_at_ms
+    SELECT inverter, slave, subsystem, record_type, part_code, action_type, performed_at_ms, reset_baseline
       FROM inverter_maintenance_log
-     WHERE reset_baseline = 1 AND performed_at_ms IS NOT NULL
+     WHERE performed_at_ms IS NOT NULL
   `);
   for (const r of resetRows) {
-    const key = `${Number(r.inverter)}|${Number(r.slave || 0)}|${String(r.subsystem || "all")}`;
-    let list = resetEventsByKey.get(key);
-    if (!list) { list = []; resetEventsByKey.set(key, list); }
-    list.push(Number(r.performed_at_ms));
+    const ts = Number(r.performed_at_ms || 0);
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    const inv = Number(r.inverter);
+    const slave = Number(r.slave || 0);
+    for (const sub of _resolveReplacementResetSubsystems(r)) {
+      const key = `${inv}|${slave}|${sub}`;
+      let list = resetEventsByKey.get(key);
+      if (!list) { list = []; resetEventsByKey.set(key, list); }
+      list.push(ts);
+    }
   }
   const getBackfillResetCutoff = (inv, slave, subsystem, baseCutoffMs, asOfMs) => {
     let eff = Number(baseCutoffMs) || 0;
@@ -2472,6 +2505,14 @@ function _computeBackfillRowsForDate(plan, dateStr) {
     for (const slave of configuredSlaves) {
       const alarmCutoff = getBackfillResetCutoff(inv, slave, "all", winStartMs, dayEndMs);
       const acCutoff = getBackfillResetCutoff(inv, slave, "ac_switchgear", winStartMs, dayEndMs);
+      const bfCutoffBySub = {
+        all: alarmCutoff,
+        igbt: getBackfillResetCutoff(inv, slave, "igbt", winStartMs, dayEndMs),
+        cooling: getBackfillResetCutoff(inv, slave, "cooling", winStartMs, dayEndMs),
+        ac_switchgear: acCutoff,
+        dc_insulation: getBackfillResetCutoff(inv, slave, "dc_insulation", winStartMs, dayEndMs),
+        control_comms: getBackfillResetCutoff(inv, slave, "control_comms", winStartMs, dayEndMs),
+      };
       const rawAlarms = (alarmsByInvUnit.get(`${inv}|${slave}`) || [])
         .filter((a) => Number(a.ts || 0) <= dayEndMs && Number(a.ts || 0) >= winStartMs)
         .map((a) => ({
@@ -2480,19 +2521,14 @@ function _computeBackfillRowsForDate(plan, dateStr) {
         }));
       const critAlarms = inverterHealth.classifyCriticalAlarms(rawAlarms, {
         cutoffMs: alarmCutoff,
+        cutoffBySubsystem: bfCutoffBySub,
         plantWideBuckets,
         now: dayEndMs,
       });
       const bfChatter = _extractChatterStats(rawAlarms, acCutoff);
       const stops = (allStopsByNode.get(`${ip}|${slave}`) || [])
         .filter((e) => e.read_at_ms <= dayEndMs && e.read_at_ms >= winStartMs);
-      const stopCounts = _countStopsForNode(stops, {
-        igbt: getBackfillResetCutoff(inv, slave, "igbt", winStartMs, dayEndMs),
-        cooling: getBackfillResetCutoff(inv, slave, "cooling", winStartMs, dayEndMs),
-        ac_switchgear: acCutoff,
-        dc_insulation: getBackfillResetCutoff(inv, slave, "dc_insulation", winStartMs, dayEndMs),
-        control_comms: getBackfillResetCutoff(inv, slave, "control_comms", winStartMs, dayEndMs),
-      }, dayEndMs);
+      const stopCounts = _countStopsForNode(stops, bfCutoffBySub, dayEndMs);
       invDspStops += stopCounts.dsp;
       const peer = peerMap.get(`${ip}|${slave}`) || {};
 

@@ -5,6 +5,17 @@
 const { spawn } = require("child_process");
 const path = require("path");
 
+// Self-heal critical public assets (e.g. if an IDE save abort truncated public/js/app.js to 0 bytes)
+try {
+  const { repairAllCriticalPublicAssets } = require("./server/publicAssetGuard");
+  repairAllCriticalPublicAssets(
+    path.join(__dirname, "public"),
+    path.join(__dirname, "frontend", "public"),
+  );
+} catch (err) {
+  console.warn("[start-electron] asset-guard skipped:", err?.message || err);
+}
+
 const env = Object.assign({}, process.env);
 delete env.ELECTRON_RUN_AS_NODE;  // Explicitly remove the env var
 

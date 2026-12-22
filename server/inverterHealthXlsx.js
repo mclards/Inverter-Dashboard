@@ -1511,6 +1511,11 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   };
   const avgHealth = avgOf((i) => pillarVal(i, "overall"));
   const avgCap    = avgOf((i) => pillarVal(i, "capacity_redundancy"));
+  const avgSubsys = avgOf((i) => {
+    if (!isActiveAsset(i)) return null;
+    if (i.subsystem_health_pct != null && Number.isFinite(Number(i.subsystem_health_pct))) return Number(i.subsystem_health_pct);
+    return (i.tier === "offline" || i.future_proofing?.is_out_of_service) ? 0 : null;
+  });
   const avgIgbt   = avgOf((i) => pillarVal(i, "igbt"));
   const avgAc     = avgOf((i) => pillarVal(i, "ac_switchgear"));
   const avgCool   = avgOf((i) => pillarVal(i, "cooling"));
@@ -1532,15 +1537,15 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const fleetCapPct = totalBays > 0 ? Math.round((activeStages / totalBays) * 1000) / 10 : avgCap;
   const subEntries = [
     {
-      lbl: "Power Module IGBTs", val: avgIgbt, formula: `ROUND(M${SC_TOTAL_ROW},1)`, weight: wPct("igbt", 0.40),
-      basis: "15d active faults + time-decayed unreplaced wear + live 7d Iac1–3 imbalance (0800H/FRAMA, 0080H, 0010H, 0004H, 7FFFH); resets on CMS replacement.",
+      lbl: "Power Module IGBTs", val: avgIgbt, formula: `ROUND(O${SC_TOTAL_ROW},1)`, weight: wPct("igbt", 0.40),
+      basis: "15d active faults + time-decayed unreplaced wear + live 7d Iac1–3 imbalance (0800H/FRAMA, 0080H, 0010H, 0004H, 7FFFH); resets on Power Block replacement.",
     },
     {
-      lbl: "AC Contactors (K1)", val: avgAc, formula: `ROUND(N${SC_TOTAL_ROW},1)`, weight: wPct("ac_switchgear", 0.32),
-      basis: "15d active faults + time-decayed unreplaced wear + live Vac1–3/Iac1–3 imbalance & Conex cycling (0100H, K1n/breakers/fuses/varistors, chatter <60 s); resets on CMS replacement.",
+      lbl: "AC Contactors (K1)", val: avgAc, formula: `ROUND(P${SC_TOTAL_ROW},1)`, weight: wPct("ac_switchgear", 0.32),
+      basis: "15d active faults + time-decayed unreplaced wear + live Vac1–3/Iac1–3 imbalance & Conex cycling (0100H, K1n/breakers/fuses/varistors, chatter <60 s); resets on K1 replacement.",
     },
     {
-      lbl: "Cooling & Thermal", val: avgCool, formula: `ROUND(O${SC_TOTAL_ROW},1)`, weight: wPct("cooling", 0.28),
+      lbl: "Cooling & Thermal", val: avgCool, formula: `ROUND(Q${SC_TOTAL_ROW},1)`, weight: wPct("cooling", 0.28),
       basis: "15d active overtemperature trips (0020H >80 °C) + light wear decay + live 14d TempCI/TempInt (clipping-adjusted), thermal derating & open NTC.",
     },
     {
@@ -1791,10 +1796,10 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     setE(7, miss > 0 ? `-${gapKw} kW` : "Full", { font: _eFont(10, { bold: miss > 0, color: miss > 0 ? EC.orangeDeep : EC.greenDeep }) });
 
     const hwCnt = hwScoredByInv[invNum] || 0;
-    setE(8, { formula: `'Fleet Scorecard'!P${scRow}`, result: hwCnt }, { numFmt: "#,##0", font: _eFont(10, { bold: hwCnt > 0, color: hwCnt > 0 ? EC.redDeep : EC.inkFaint }) });
+    setE(8, { formula: `'Fleet Scorecard'!R${scRow}`, result: hwCnt }, { numFmt: "#,##0", font: _eFont(10, { bold: hwCnt > 0, color: hwCnt > 0 ? EC.redDeep : EC.inkFaint }) });
 
     const dtH = Math.round(((dtTotalByInv[invNum] || 0) / 60) * 10) / 10;
-    setE(9, { formula: `ROUND('Fleet Scorecard'!Q${scRow}/60,1)`, result: dtH }, { numFmt: '0.0" h"', font: _eFont(10, { bold: dtH >= 5, color: dtH >= 5 ? EC.redDeep : (dtH > 0 ? EC.inkSecond : EC.inkFaint) }) });
+    setE(9, { formula: `ROUND('Fleet Scorecard'!S${scRow}/60,1)`, result: dtH }, { numFmt: '0.0" h"', font: _eFont(10, { bold: dtH >= 5, color: dtH >= 5 ? EC.redDeep : (dtH > 0 ? EC.inkSecond : EC.inkFaint) }) });
 
     const { issueText, actionText, primarySev } = _eBuildIssueAndAction(inv);
     const trimExec = (txt, maxLines = 2) => _eFormatBullets(String(txt || "").split("\n").filter(Boolean).slice(0, maxLines));
@@ -1904,8 +1909,10 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     { key: "ip",      label: "IP Address",         width: 15.0, align: "center" },
     { key: "status",  label: "Status",             width: 14.5, align: "center" },
     { key: "alert",   label: "Alert Tier",         width: 14.5, align: "center" },
-    { key: "health",  label: "AHI %",              width: 10.5, align: "center" },
-    { key: "trend",   label: "7d Change",          width: 10.5, align: "center" },
+    { key: "health",    label: "AHI %",              width: 10.5, align: "center" },
+    { key: "nodesPct",  label: "Nodes %",            width: 9.5,  align: "center" },
+    { key: "subsysPct", label: "Subsys %",           width: 10.0, align: "center" },
+    { key: "trend",     label: "7d Change",          width: 10.5, align: "center" },
     { key: "nodes",   label: "Nodes",              width: 8.5,  align: "center" },
     { key: "n1",      label: "N1",                 width: 6.5,  align: "center" },
     { key: "n2",      label: "N2",                 width: 6.5,  align: "center" },
@@ -1933,11 +1940,11 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
   _eWriteLegendBar(wsSc, 4, [
     { label: "GREEN = 5-Yr Reliable (>75%)",     span: 3, fill: _eFill(EC.greenBadge),  font: _eFont(9.5, { bold: true, color: EC.white }), borderColor: EC.greenDeep },
-    { label: "YELLOW ALERT = Watch (50.1–75%)", span: 3, fill: _eFill(EC.amberBadge),  font: _eFont(9.5, { bold: true, color: EC.white }), borderColor: EC.amberDeep },
+    { label: "YELLOW ALERT = Watch (50.1–75%)", span: 4, fill: _eFill(EC.amberBadge),  font: _eFont(9.5, { bold: true, color: EC.white }), borderColor: EC.amberDeep },
     { label: "RED FLAG = Priority / OOS (≤50%)",span: 5, fill: _eFill(EC.redBadge),    font: _eFont(9.5, { bold: true, color: EC.white }), borderColor: EC.redDeep },
     { label: "Out of Service / Missing Node",   span: 4, fill: _eFill(EC.oosFill),     font: _eFont(9.5, { bold: true, color: EC.oosText }), borderColor: EC.borderDark },
     { label: "+% Improving / -% Worsening (7d)",span: 4, fill: _eFill(EC.canvasSoft),  font: _eFont(9.5, { bold: true, color: EC.navyMid }), borderColor: EC.borderMed },
-    { label: "Live-linked to detail tabs",      span: 3, fill: _eFill(EC.canvasSoft),  font: _eFont(9.5, { color: EC.inkMuted }), borderColor: EC.borderMed },
+    { label: "Live-linked to detail tabs",      span: 4, fill: _eFill(EC.canvasSoft),  font: _eFont(9.5, { color: EC.inkMuted }), borderColor: EC.borderMed },
   ], scCols.length);
 
   wsSc.getRow(5).height = 6;
@@ -1946,11 +1953,11 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const grpRow = wsSc.getRow(7); grpRow.height = 20;
   const groups = [
     { c1: 1,  c2: 3,  lbl: "ASSET IDENTIFICATION" },
-    { c1: 4,  c2: 7,  lbl: "OVERALL HEALTH & ALERT TIER" },
-    { c1: 8,  c2: 12, lbl: "POWER MODULE NODES (N1–N4)" },
-    { c1: 13, c2: 15, lbl: "SUBSYSTEM HEALTH" },
-    { c1: 16, c2: 19, lbl: "RELIABILITY & MAINTENANCE" },
-    { c1: 20, c2: 23, lbl: "5-YEAR OUTLOOK & ENGINEERING ASSESSMENT" },
+    { c1: 4,  c2: 9,  lbl: "OVERALL AHI & ALERT TIER" },
+    { c1: 10, c2: 14, lbl: "POWER MODULE NODES (N1–N4)" },
+    { c1: 15, c2: 17, lbl: "SUBSYSTEM HEALTH" },
+    { c1: 18, c2: 21, lbl: "RELIABILITY & MAINTENANCE" },
+    { c1: 22, c2: 25, lbl: "5-YEAR OUTLOOK & ENGINEERING ASSESSMENT" },
   ];
   for (const g of groups) {
     if (g.c2 > g.c1) wsSc.mergeCells(7, g.c1, 7, g.c2);
@@ -1962,7 +1969,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
         right: col === g.c2 ? { style: "medium", color: { argb: EC.white } } : undefined,
       };
     }
-    grpRow.getCell(g.c1).value = g.lbl; grpRow.getCell(g.c1).font = _eFont(9.5, { bold: true, color: EC.navyDeep }); grpRow.getCell(g.c1).alignment = { vertical: "middle", horizontal: g.c1 === 20 ? "left" : "center", ...(g.c1 === 20 ? { indent: 1 } : {}) };
+    grpRow.getCell(g.c1).value = g.lbl; grpRow.getCell(g.c1).font = _eFont(9.5, { bold: true, color: EC.navyDeep }); grpRow.getCell(g.c1).alignment = { vertical: "middle", horizontal: g.c1 === 22 ? "left" : "center", ...(g.c1 === 22 ? { indent: 1 } : {}) };
   }
 
   const scHdr = wsSc.getRow(8); scHdr.height = 28;
@@ -2008,27 +2015,34 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
 
     chart1Labels.push(invTag); chart1Colors.push(tSt.barHex);
     const _cfgNodes = inv.future_proofing?.configured_stages ?? 0;
+    const _totNodes = inv.future_proofing?.total_bays ?? 4;
     const _mVal = inv.pillars?.igbt?.health_pct;
     const _nVal = inv.pillars?.ac_switchgear?.health_pct;
     const _oVal = inv.pillars?.cooling?.health_pct;
     const _allSubNum = [_mVal, _nVal, _oVal].every((v) => v != null && Number.isFinite(Number(v)));
-    if (!isOff && inv.health_pct != null && Number.isFinite(Number(inv.health_pct))) {
-      const hp = Math.round(Number(inv.health_pct) * 10) / 10;
-      let cellVal = hp;
-      if (_allSubNum && _cfgNodes > 0 && !inv.live_veto_active) {
+    const nodesPct = Math.round((_cfgNodes / 4) * 1000) / 10;
+    let subHp = null;
+    if (isOff && !isDecomm) {
+      subHp = 0;
+    } else if (!isDecomm) {
+      if (inv.subsystem_health_pct != null && Number.isFinite(Number(inv.subsystem_health_pct))) {
+        subHp = Math.round(Number(inv.subsystem_health_pct) * 10) / 10;
+      } else if (_allSubNum) {
         const mR = Math.round(Number(_mVal) * 10) / 10;
         const nR = Math.round(Number(_nVal) * 10) / 10;
         const oR = Math.round(Number(_oVal) * 10) / 10;
         const sortedSub = [mR, nR, oR].sort((a, b) => a - b);
         const wSub = 0.4 * mR + 0.32 * nR + 0.28 * oR;
         const dSub = 0.72 * sortedSub[0] + 0.28 * sortedSub[1];
-        const est = Math.round(((_cfgNodes / 4) * Math.min(wSub, dSub)) * 10) / 10;
-        if (Math.abs(est - hp) <= 0.15) {
-          cellVal = {
-            formula: `ROUND((VALUE(LEFT(H${rNum},FIND("/",H${rNum})-1))/4)*MIN(0.4*M${rNum}+0.32*N${rNum}+0.28*O${rNum},0.72*MIN(M${rNum}:O${rNum})+0.28*MEDIAN(M${rNum}:O${rNum})),1)`,
-            result: hp,
-          };
-        }
+        subHp = Math.round((sortedSub[0] <= 75 ? Math.min(wSub, dSub) : wSub) * 10) / 10;
+      }
+    }
+
+    if (!isOff && inv.health_pct != null && Number.isFinite(Number(inv.health_pct))) {
+      const hp = Math.round(Number(inv.health_pct) * 10) / 10;
+      let cellVal = hp;
+      if (subHp != null && _cfgNodes > 0 && Math.abs(Math.round(((nodesPct / 100) * subHp) * 10) / 10 - hp) <= 0.15) {
+        cellVal = { formula: `ROUND((G${rNum}/100)*H${rNum},1)`, result: hp };
       }
       setC(6, cellVal, { numFmt: '0.0"%"', font: _eFont(10, { color: tSt.font.color.argb }) });
       chart1Values.push(hp);
@@ -2040,27 +2054,62 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
       chart1Values.push(0);
     }
 
+    // Col 7 (G): Nodes % (Active Nodes / 4 × 100)
+    if (isDecomm) {
+      setC(7, "DECOMM", { font: _eFont(10, { color: EC.inkMuted }) });
+    } else {
+      const nodesClr = _cfgNodes === 0 ? EC.redDeep : (_cfgNodes <= 2 ? EC.orangeDeep : (_cfgNodes === 3 ? EC.amberDeep : EC.inkSecond));
+      setC(7, { formula: `ROUND(VALUE(LEFT(J${rNum},FIND("/",J${rNum})-1))/4*100,1)`, result: nodesPct }, { numFmt: '0.0"%"', font: _eFont(10, { color: nodesClr }) });
+    }
+
+    // Col 8 (H): Subsys % (Hardware Subsystem AHI %)
+    if (isDecomm) {
+      setC(8, "DECOMM", { font: _eFont(10, { color: EC.inkMuted }) });
+    } else if (isOff) {
+      setC(8, 0, { numFmt: '0.0"%"', font: _eFont(10, { color: EC.redDeep }) });
+    } else if (subHp != null) {
+      let subCellVal = subHp;
+      if (_allSubNum && _cfgNodes > 0 && !inv.live_veto_active) {
+        const mR = Math.round(Number(_mVal) * 10) / 10;
+        const nR = Math.round(Number(_nVal) * 10) / 10;
+        const oR = Math.round(Number(_oVal) * 10) / 10;
+        const sortedSub = [mR, nR, oR].sort((a, b) => a - b);
+        const wSub = 0.4 * mR + 0.32 * nR + 0.28 * oR;
+        const dSub = 0.72 * sortedSub[0] + 0.28 * sortedSub[1];
+        const estSub = Math.round((sortedSub[0] <= 75 ? Math.min(wSub, dSub) : wSub) * 10) / 10;
+        if (Math.abs(estSub - subHp) <= 0.15) {
+          subCellVal = {
+            formula: `ROUND(IF(MIN(O${rNum}:Q${rNum})<=75,MIN(0.4*O${rNum}+0.32*P${rNum}+0.28*Q${rNum},0.72*MIN(O${rNum}:Q${rNum})+0.28*MEDIAN(O${rNum}:Q${rNum})),0.4*O${rNum}+0.32*P${rNum}+0.28*Q${rNum}),1)`,
+            result: subHp,
+          };
+        }
+      }
+      const subClr = subHp >= 75 ? EC.greenDeep : (subHp >= 50 ? EC.amberDeep : EC.redDeep);
+      setC(8, subCellVal, { numFmt: '0.0"%"', font: _eFont(10, { color: subClr }) });
+    } else {
+      setC(8, "—", { font: _eFont(10, { color: EC.inkFaint }) });
+    }
+
     const tDir = inv.trend?.direction || "stable"; const d7Risk = inv.trend?.delta_7d;
     if (!isOff && d7Risk != null && Number.isFinite(Number(d7Risk)) && tDir !== "stable") {
       const hDelta = Math.round(-Number(d7Risk) * 10) / 10;
-      setC(7, hDelta, { numFmt: '+0.0"%";-0.0"%";"-"', font: _eFont(10, { color: hDelta > 0 ? EC.greenDeep : EC.redDeep }) });
-    } else setC(7, "—", { font: _eFont(10, { color: EC.inkFaint }) });
+      setC(9, hDelta, { numFmt: '+0.0"%";-0.0"%";"-"', font: _eFont(10, { color: hDelta > 0 ? EC.greenDeep : EC.redDeep }) });
+    } else setC(9, "—", { font: _eFont(10, { color: EC.inkFaint }) });
 
-    const cfg = inv.future_proofing?.configured_stages ?? 0; const tot = inv.future_proofing?.total_bays ?? 4;
-    setC(8, `${cfg}/${tot}`, { font: _eFont(10, { color: cfg === 0 ? EC.redDeep : (cfg < tot ? EC.orangeDeep : EC.inkSecond) }) });
+    setC(10, `${_cfgNodes}/${_totNodes}`, { font: _eFont(10, { color: _cfgNodes === 0 ? EC.redDeep : (_cfgNodes < _totNodes ? EC.orangeDeep : EC.inkSecond) }) });
 
     const nodeBySlave = new Map((inv.nodes || []).map((n) => [Number(n.slave), n]));
     for (let sl = 1; sl <= 4; sl++) {
       const st = nodeBySlave.get(sl);
-      if (!st || !st.configured) setC(8 + sl, "—", { fill: E_NODE_BADGE.offline.fill, font: _eFont(10, { color: EC.inkMuted }) });
+      if (!st || !st.configured) setC(10 + sl, "—", { fill: E_NODE_BADGE.offline.fill, font: _eFont(10, { color: EC.inkMuted }) });
       else {
         const nb = E_NODE_BADGE[st.tier] || E_NODE_BADGE.offline;
         const val = st.health_pct != null && Number.isFinite(Number(st.health_pct)) ? `${Math.round(Number(st.health_pct))}%` : "OFF";
-        setC(8 + sl, val, { fill: nb.fill, font: { ...nb.font, size: 10, bold: false } });
+        setC(10 + sl, val, { fill: nb.fill, font: { ...nb.font, size: 10, bold: false } });
       }
     }
 
-    [["igbt", 13], ["ac_switchgear", 14], ["cooling", 15]].forEach(([pk, cIdx]) => {
+    [["igbt", 15], ["ac_switchgear", 16], ["cooling", 17]].forEach(([pk, cIdx]) => {
       const p = inv.pillars?.[pk];
       if (isDecomm) {
         setC(cIdx, "—", { font: _eFont(10, { color: EC.inkFaint }) });
@@ -2076,25 +2125,25 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
     });
 
     const hwCnt = hwScoredByInv[invNum] || 0;
-    setC(16, { formula: `'Alarms History'!${invCol}9`, result: hwCnt }, { numFmt: "#,##0", font: _eFont(10, { color: hwCnt > 0 ? EC.redDeep : EC.inkFaint }) });
+    setC(18, { formula: `'Alarms History'!${invCol}9`, result: hwCnt }, { numFmt: "#,##0", font: _eFont(10, { color: hwCnt > 0 ? EC.redDeep : EC.inkFaint }) });
     const dtM = dtTotalByInv[invNum] || 0;
-    setC(17, { formula: `'Downtime Analysis'!${invCol}7`, result: dtM }, { numFmt: '#,##0.0" m"', font: _eFont(10, { color: dtM >= 120 ? EC.redDeep : (dtM > 0 ? EC.orangeDeep : EC.inkFaint) }) });
+    setC(19, { formula: `'Downtime Analysis'!${invCol}7`, result: dtM }, { numFmt: '#,##0.0" m"', font: _eFont(10, { color: dtM >= 120 ? EC.redDeep : (dtM > 0 ? EC.orangeDeep : EC.inkFaint) }) });
     const lpms = latestPmsByInv[invNum] || "—";
-    setC(18, { formula: `'PMS Compliance'!${invCol}7`, result: lpms }, { font: _eFont(10, { color: lpms !== "—" ? EC.greenDeep : EC.inkFaint }) });
+    setC(20, { formula: `'PMS Compliance'!${invCol}7`, result: lpms }, { font: _eFont(10, { color: lpms !== "—" ? EC.greenDeep : EC.inkFaint }) });
     const cmsCnt = cmsCountByInv[invNum] || 0;
-    setC(19, { formula: `'CMS & Spare Parts'!${invCol}6`, result: cmsCnt }, { numFmt: "#,##0", font: _eFont(10, { color: cmsCnt > 0 ? EC.inkSecond : EC.inkFaint }) });
+    setC(21, { formula: `'CMS & Spare Parts'!${invCol}6`, result: cmsCnt }, { numFmt: "#,##0", font: _eFont(10, { color: cmsCnt > 0 ? EC.inkSecond : EC.inkFaint }) });
 
     const outlookTxt = _deriveFiveYearOutlook(inv);
     const outClr = alertLbl === "RED FLAG" ? EC.redDeep : (alertLbl === "YELLOW ALERT" ? EC.amberDeep : EC.greenDeep);
-    setC(20, outlookTxt, { align: "left", wrap: true, font: _eFont(10, { color: outClr }) });
+    setC(22, outlookTxt, { align: "left", wrap: true, font: _eFont(10, { color: outClr }) });
 
     const sparesTxt = _deriveFactualSpares(inv);
-    setC(21, sparesTxt, { align: sparesTxt === "—" ? "center" : "left", wrap: true, font: _eFont(10, { color: sparesTxt === "—" ? EC.inkFaint : EC.inkSecond }) });
+    setC(23, sparesTxt, { align: sparesTxt === "—" ? "center" : "left", wrap: true, font: _eFont(10, { color: sparesTxt === "—" ? EC.inkFaint : EC.inkSecond }) });
 
     const { issueText, actionText, primarySev } = _eBuildIssueAndAction(inv);
     const issueClr = isOff || primarySev === "urgent" ? EC.redDeep : (primarySev === "degraded" ? EC.orangeDeep : (primarySev === "watch" ? EC.amberDeep : EC.inkPrimary));
-    setC(22, _eSafeText(issueText), { align: "left", wrap: true, font: _eFont(10, { color: issueClr }) });
-    setC(23, _eSafeText(actionText), { align: "left", wrap: true, font: _eFont(10, { color: EC.inkSecond }) });
+    setC(24, _eSafeText(issueText), { align: "left", wrap: true, font: _eFont(10, { color: issueClr }) });
+    setC(25, _eSafeText(actionText), { align: "left", wrap: true, font: _eFont(10, { color: EC.inkSecond }) });
 
     r.height = _eCalcRowHeight([
       { text: outlookTxt, colW: 26, fontSize: 10, bold: false },
@@ -2108,7 +2157,7 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const scTot = wsSc.getRow(SC_TOTAL_ROW); scTot.height = 28;
   for (let c = 1; c <= scCols.length; c++) {
     const cell = scTot.getCell(c); cell.fill = _eFill(EC.navyDeep); cell.font = _eFont(10, { bold: true, color: EC.white });
-    cell.alignment = { vertical: "middle", horizontal: scCols[c - 1].align, wrapText: c >= 20 };
+    cell.alignment = { vertical: "middle", horizontal: scCols[c - 1].align, wrapText: c >= 22 };
     cell.border = { top: { style: "medium", color: { argb: EC.goldRule } }, bottom: { style: "medium", color: { argb: EC.navyDeep } } };
   }
   scTot.getCell(1).value = "Total";
@@ -2116,34 +2165,36 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   scTot.getCell(4).value = "Average";
   scTot.getCell(5).value = `${redUnits.length}R / ${yellowUnits.length}Y / ${greenUnits.length}G`;
   scTot.getCell(6).value = { formula: `IFERROR(AVERAGE(F${SC_DATA_START}:F${SC_DATA_END}),0)`, result: avgHealth }; scTot.getCell(6).numFmt = '0.0"%"';
-  scTot.getCell(8).value = `${activeStages}/${totalBays}`;
-  scTot.getCell(13).value = { formula: `IFERROR(AVERAGE(M${SC_DATA_START}:M${SC_DATA_END}),0)`, result: avgIgbt }; scTot.getCell(13).numFmt = '0"%"';
-  scTot.getCell(14).value = { formula: `IFERROR(AVERAGE(N${SC_DATA_START}:N${SC_DATA_END}),0)`, result: avgAc }; scTot.getCell(14).numFmt = '0"%"';
-  scTot.getCell(15).value = { formula: `IFERROR(AVERAGE(O${SC_DATA_START}:O${SC_DATA_END}),0)`, result: avgCool }; scTot.getCell(15).numFmt = '0"%"';
-  scTot.getCell(16).value = { formula: `SUM(P${SC_DATA_START}:P${SC_DATA_END})`, result: totalHwFleet }; scTot.getCell(16).numFmt = "#,##0";
-  scTot.getCell(17).value = { formula: `SUM(Q${SC_DATA_START}:Q${SC_DATA_END})`, result: totalDtMin }; scTot.getCell(17).numFmt = '#,##0.0" m"';
-  scTot.getCell(18).value = `${totalPmsFleet} PMS`;
-  scTot.getCell(19).value = { formula: `SUM(S${SC_DATA_START}:S${SC_DATA_END})`, result: totalCmsFleet }; scTot.getCell(19).numFmt = "#,##0";
-  scTot.getCell(20).value = `${greenUnits.length} Green · ${yellowUnits.length} Yellow · ${redUnits.length} Red`;
-  scTot.getCell(21).value = `${oosCount} Unit (${oosInvs.join(",")}) + ${missingPBsOperating} Power Blocks`;
-  scTot.getCell(22).value = `Pnominal: ${activeNomMw}/${installedNomMw} MWac (-${lostNomMw} MWac / -${lostPeakMw} MW Peak Gap)`;
-  scTot.getCell(23).value = `Total Full-Inverter Daytime Downtime: ${totalDtHrs} hrs  |  Total CMS Usage: ${totalCmsFleet}`;
+  scTot.getCell(7).value = { formula: `IFERROR(AVERAGE(G${SC_DATA_START}:G${SC_DATA_END}),0)`, result: fleetCapPct }; scTot.getCell(7).numFmt = '0.0"%"';
+  scTot.getCell(8).value = { formula: `IFERROR(AVERAGE(H${SC_DATA_START}:H${SC_DATA_END}),0)`, result: avgSubsys }; scTot.getCell(8).numFmt = '0.0"%"';
+  scTot.getCell(10).value = `${activeStages}/${totalBays}`;
+  scTot.getCell(15).value = { formula: `IFERROR(AVERAGE(O${SC_DATA_START}:O${SC_DATA_END}),0)`, result: avgIgbt }; scTot.getCell(15).numFmt = '0"%"';
+  scTot.getCell(16).value = { formula: `IFERROR(AVERAGE(P${SC_DATA_START}:P${SC_DATA_END}),0)`, result: avgAc }; scTot.getCell(16).numFmt = '0"%"';
+  scTot.getCell(17).value = { formula: `IFERROR(AVERAGE(Q${SC_DATA_START}:Q${SC_DATA_END}),0)`, result: avgCool }; scTot.getCell(17).numFmt = '0"%"';
+  scTot.getCell(18).value = { formula: `SUM(R${SC_DATA_START}:R${SC_DATA_END})`, result: totalHwFleet }; scTot.getCell(18).numFmt = "#,##0";
+  scTot.getCell(19).value = { formula: `SUM(S${SC_DATA_START}:S${SC_DATA_END})`, result: totalDtMin }; scTot.getCell(19).numFmt = '#,##0.0" m"';
+  scTot.getCell(20).value = `${totalPmsFleet} PMS`;
+  scTot.getCell(21).value = { formula: `SUM(U${SC_DATA_START}:U${SC_DATA_END})`, result: totalCmsFleet }; scTot.getCell(21).numFmt = "#,##0";
+  scTot.getCell(22).value = `${greenUnits.length} Green · ${yellowUnits.length} Yellow · ${redUnits.length} Red`;
+  scTot.getCell(23).value = `${oosCount} Unit (${oosInvs.join(",")}) + ${missingPBsOperating} Power Blocks`;
+  scTot.getCell(24).value = `Pnominal: ${activeNomMw}/${installedNomMw} MWac (-${lostNomMw} MWac / -${lostPeakMw} MW Peak Gap)`;
+  scTot.getCell(25).value = `Total Full-Inverter Daytime Downtime: ${totalDtHrs} hrs  |  Total CMS Usage: ${totalCmsFleet}`;
 
   // Fleet Subsystem Health Summary + Data Basis (Rows 38..43)
   const subHdrRow = SC_SUB_START - 1;
   wsSc.getRow(SC_TOTAL_ROW + 1).height = 10;
   wsSc.getRow(SC_TOTAL_ROW + 2).height = 20;
-  wsSc.mergeCells(SC_TOTAL_ROW + 2, 2, SC_TOTAL_ROW + 2, 23);
+  wsSc.mergeCells(SC_TOTAL_ROW + 2, 2, SC_TOTAL_ROW + 2, 25);
   wsSc.getRow(SC_TOTAL_ROW + 2).getCell(2).value = "OVERALL HEALTH FORMULA & FLEET SUBSYSTEM SUMMARY";
   wsSc.getRow(SC_TOTAL_ROW + 2).getCell(2).font = _eFont(10.5, { bold: true, color: EC.navyDeep });
 
   wsSc.getRow(subHdrRow).height = 22;
-  wsSc.mergeCells(subHdrRow, 2, subHdrRow, 5); wsSc.mergeCells(subHdrRow, 8, subHdrRow, 23);
+  wsSc.mergeCells(subHdrRow, 2, subHdrRow, 5); wsSc.mergeCells(subHdrRow, 8, subHdrRow, 25);
   wsSc.getRow(subHdrRow).getCell(2).value = "Component";
   wsSc.getRow(subHdrRow).getCell(6).value = "Fleet Avg %";
   wsSc.getRow(subHdrRow).getCell(7).value = "Weight / Role";
   wsSc.getRow(subHdrRow).getCell(8).value = "Monitored Signals & Calculation Basis";
-  for (let c = 2; c <= 23; c++) {
+  for (let c = 2; c <= 25; c++) {
     const cell = wsSc.getRow(subHdrRow).getCell(c); cell.fill = _eFill(EC.navyDeep); cell.font = _eFont(10, { bold: true, color: EC.white });
     cell.alignment = { vertical: "middle", horizontal: (c <= 5 || c >= 8) ? "left" : "center", ...((c <= 5 || c >= 8) ? { indent: 1 } : {}) }; cell.border = E_BDR_HDR;
   }
@@ -2151,9 +2202,9 @@ async function buildFleetInverterHealthXlsx(fleetData, opts = {}) {
   const chart2Labels = []; const chart2Values = []; const chart2Colors = [];
   subEntries.forEach((se, idx) => {
     const rNum = SC_SUB_START + idx; const row = wsSc.getRow(rNum);
-    wsSc.mergeCells(rNum, 2, rNum, 5); wsSc.mergeCells(rNum, 8, rNum, 23);
+    wsSc.mergeCells(rNum, 2, rNum, 5); wsSc.mergeCells(rNum, 8, rNum, 25);
     const bg = idx % 2 === 1 ? _eFill(EC.canvasSoft) : _eFill(EC.white);
-    for (let c = 2; c <= 23; c++) { row.getCell(c).fill = bg; row.getCell(c).border = E_BDR_SOFT; }
+    for (let c = 2; c <= 25; c++) { row.getCell(c).fill = bg; row.getCell(c).border = E_BDR_SOFT; }
     row.getCell(2).value = se.lbl; row.getCell(2).font = _eFont(10, { bold: true, color: EC.inkPrimary }); row.getCell(2).alignment = { vertical: "middle", horizontal: "left", indent: 1 };
     row.getCell(6).value = se.formula ? { formula: se.formula, result: se.val } : se.val; row.getCell(6).numFmt = '0.0"%"';
     row.getCell(6).font = _eFont(10, { bold: true, color: se.val >= 75 ? EC.greenDeep : (se.val >= 50 ? EC.amberDeep : EC.orangeDeep) }); row.getCell(6).alignment = { vertical: "middle", horizontal: "center" };

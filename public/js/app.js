@@ -30485,15 +30485,15 @@ function renderInverterHealthGrid(data) {
       <tr>
         <th class="col-rank">#</th>
         <th class="col-inv">Inverter</th>
-        <th class="col-status">Status</th>
+        <th class="col-status grp-start">Status</th>
         <th class="col-health" title="Overall AHI % = (Active Nodes / 4) × Hardware Subsystem AHI % (v5c: 15d active faults + w(t)=0.04+0.31·exp(-(t-15)/30) unreplaced wear + live telemetry; 40% IGBT, 32% AC K1, 28% Cooling with dominance guard if any subsystem ≤75%). Standards: ISO 55000 · CIGRE TB 761 · EPRI/CNAIM · IEC 61724-1 · INGETEAM AAV2013IQE01_.">AHI</th>
-        <th class="col-num" title="Node Capacity % = (Active Nodes / 4) × 100">Nodes %</th>
-        <th class="col-num" title="Hardware Subsystem AHI % (40% IGBT · 32% AC K1 · 28% Cooling; worst-subsystem guard if any ≤75%)">Subsys %</th>
-        <th class="col-stages">Nodes (N1–N4)</th>
-        <th class="col-num" title="Power Nodes / IGBT health">IGBT</th>
+        <th class="col-stages grp-start">Nodes (N1–N4)</th>
+        <th class="col-num grp-total" title="Node Capacity % = (Active Nodes / 4) × 100">Nodes %</th>
+        <th class="col-num grp-start" title="Power Nodes / IGBT health">IGBT</th>
         <th class="col-num" title="AC Switchgear / K1 health">AC/K1</th>
         <th class="col-num" title="Cooling &amp; Thermal health">Cool</th>
-        <th class="col-num" title="All-Time confirmed inverter hardware critical alarms (15-day active faults at 100% weight; &gt;15d decays as wear memory until replaced via CMS).">Alarms</th>
+        <th class="col-num grp-total" title="Hardware Subsystem AHI % (40% IGBT · 32% AC K1 · 28% Cooling; worst-subsystem guard if any ≤75%)">Subsys %</th>
+        <th class="col-num grp-start" title="All-Time confirmed inverter hardware critical alarms (15-day active faults at 100% weight; &gt;15d decays as wear memory until replaced via CMS).">Alarms</th>
         <th class="col-outlook" title="5-Year Reliability Outlook &amp; Alert Tier">5-Yr Outlook</th>
         <th class="col-issue">Primary Issue</th>
       </tr>
@@ -30502,15 +30502,16 @@ function renderInverterHealthGrid(data) {
   `;
   const tbody = table.querySelector("tbody");
 
-  const pillarCell = (inv, key) => {
+  const pillarCell = (inv, key, extraCls = "") => {
+    const ext = extraCls ? ` ${extraCls}` : "";
     const isZeroStage = (inv.future_proofing?.configured_stages ?? 0) === 0 || inv.tier === "offline" || inv.tier === "decommissioned";
-    if (isZeroStage) return `<td class="col-num pcell p-muted">—</td>`;
+    if (isZeroStage) return `<td class="col-num pcell p-muted${ext}">—</td>`;
     const p = inv.pillars?.[key];
-    if (!p || p.health_pct == null) return `<td class="col-num pcell p-muted">—</td>`;
-    const pct = Math.round(p.health_pct);
+    if (!p || p.health_pct == null) return `<td class="col-num pcell p-muted${ext}">—</td>`;
+    const pct = Number(p.health_pct).toFixed(1);
     // Keep healthy cells calm/muted so ONLY degraded & urgent bottlenecks pop visually
     const cls = p.tier === "eol" ? "p-eol" : p.tier === "aging" ? "p-aging" : p.tier === "watch" ? "p-watch" : "p-ok";
-    return `<td class="col-num pcell ${cls}" title="${escapeHtmlForPe(p.label)}: ${p.health_pct.toFixed(1)}% health (risk ${p.risk})">${pct}%</td>`;
+    return `<td class="col-num pcell ${cls}${ext}" title="${escapeHtmlForPe(p.label)}: ${p.health_pct.toFixed(1)}% health (risk ${p.risk})">${pct}%</td>`;
   };
 
   list.forEach((inv) => {
@@ -30530,7 +30531,7 @@ function renderInverterHealthGrid(data) {
     const cfgNodesForTip = inv.future_proofing?.configured_stages ?? 0;
     const nodesPctNum = isDecomm ? null : Math.round((cfgNodesForTip / 4) * 1000) / 10;
     const nodesPctCls = nodesPctNum == null ? "p-muted" : (nodesPctNum >= 100 ? "p-ok" : (nodesPctNum >= 75 ? "p-watch" : (nodesPctNum >= 50 ? "p-aging" : "p-eol")));
-    const nodesPctStr = nodesPctNum != null ? `${Math.round(nodesPctNum)}%` : "—";
+    const nodesPctStr = nodesPctNum != null ? `${nodesPctNum.toFixed(1)}%` : "—";
     const subHpForTip = inv.subsystem_health_pct != null && Number.isFinite(Number(inv.subsystem_health_pct))
       ? Number(inv.subsystem_health_pct).toFixed(1)
       : null;
@@ -30561,7 +30562,7 @@ function renderInverterHealthGrid(data) {
       if (!st.configured) {
         return `<span class="st-dot st-off" title="N${st.slave}: disabled / empty node"></span>`;
       }
-      const stPct = st.health_pct != null ? `${Math.round(st.health_pct)}%` : "Offline";
+      const stPct = st.health_pct != null ? `${Number(st.health_pct).toFixed(1)}%` : "Offline";
       return `<span class="st-dot tier-${st.tier}" title="N${st.slave} (${stPct}): ${escapeHtmlForPe(st.top_issue || "Normal")}"></span>`;
     }).join("");
     const stagesCount = isDecomm ? "DECOMM" : `${inv.future_proofing?.configured_stages ?? 0}/4`;
@@ -30600,7 +30601,7 @@ function renderInverterHealthGrid(data) {
         <span class="inv-row-name">INV ${String(inv.inverter).padStart(2, "0")}</span>
         <span class="inv-row-ip">${escapeHtmlForPe(inv.ip || "")}</span>
       </td>
-      <td class="col-status">
+      <td class="col-status grp-start">
         <span class="inv-status-flat tier-${tier}"><span class="s-dot"></span>${escapeHtmlForPe(inv.tier_label || tier)}</span>
       </td>
       <td class="col-health" title="${escapeHtmlForPe(healthTip)}">
@@ -30610,18 +30611,18 @@ function renderInverterHealthGrid(data) {
           ${deltaTag}
         </div>
       </td>
-      <td class="col-num pcell ${nodesPctCls}" title="Node Capacity: ${cfgNodesForTip}/4 active nodes (${nodesPctStr})">${nodesPctStr}</td>
-      <td class="col-num pcell ${subPctCls}" title="Hardware Subsystem AHI: ${subPctStr}">${subPctStr}</td>
-      <td class="col-stages">
+      <td class="col-stages grp-start">
         <div class="inv-stages-inline">
           <span class="st-dots">${stageDots}</span>
           <span class="st-cnt ${!isDecomm && (inv.future_proofing?.configured_stages ?? 4) < 4 ? "st-short" : ""}">${stagesCount}</span>
         </div>
       </td>
-      ${pillarCell(inv, "igbt")}
+      <td class="col-num pcell ${nodesPctCls} grp-total" title="Node Capacity: ${cfgNodesForTip}/4 active nodes (${nodesPctStr})">${nodesPctStr}</td>
+      ${pillarCell(inv, "igbt", "grp-start")}
       ${pillarCell(inv, "ac_switchgear")}
       ${pillarCell(inv, "cooling")}
-      <td class="col-num ${critCount > 0 ? "p-alarms" : "p-muted"}" title="${escapeHtmlForPe(alarmCellTip || "No solar-window hardware alarms")}">${critCount}</td>
+      <td class="col-num pcell ${subPctCls} grp-total" title="Hardware Subsystem AHI: ${subPctStr}">${subPctStr}</td>
+      <td class="col-num grp-start ${critCount > 0 ? "p-alarms" : "p-muted"}" title="${escapeHtmlForPe(alarmCellTip || "No solar-window hardware alarms")}">${critCount}</td>
       <td class="col-outlook" title="${escapeHtmlForPe(`${inv.alert_tier || ""} — ${inv.five_yr_outlook || ""}`)}"><span class="ih-outlook-pill ${inv.alert_tier === "RED FLAG" ? "tier-red" : (inv.alert_tier === "YELLOW ALERT" ? "tier-yellow" : "tier-green")}">${escapeHtmlForPe(inv.five_yr_outlook || "—")}</span></td>
       <td class="col-issue sev-${primarySev}" title="${escapeHtmlForPe(primaryTooltip)}">${escapeHtmlForPe(primaryFinding)}</td>
     `;

@@ -540,19 +540,20 @@ async function run() {
       assert.strictEqual(uiWs.getCell(4, 1).value, "LEGEND");
       assert.strictEqual(uiWs.getCell(7, 1).value, "ASSET IDENTIFICATION");
       assert.strictEqual(uiWs.getCell(7, 4).value, "OVERALL AHI & ALERT TIER");
-      assert.strictEqual(uiWs.getCell(7, 10).value, "POWER MODULE NODES (N1–N4)");
-      assert.strictEqual(uiWs.getCell(7, 15).value, "SUBSYSTEM HEALTH");
+      assert.strictEqual(uiWs.getCell(7, 8).value, "POWER MODULE NODES (N1–N4)");
+      assert.strictEqual(uiWs.getCell(7, 14).value, "SUBSYSTEM HEALTH");
       assert.strictEqual(uiWs.getCell(7, 22).value, "5-YEAR OUTLOOK & ENGINEERING ASSESSMENT");
       assert.strictEqual(uiWs.getCell(8, 2).value, "Inverter");
       assert.strictEqual(uiWs.getCell(8, 3).value, "IP Address");
       assert.strictEqual(uiWs.getCell(8, 5).value, "Alert Tier");
       assert.strictEqual(uiWs.getCell(8, 6).value, "AHI %");
-      assert.strictEqual(uiWs.getCell(8, 7).value, "Nodes %");
-      assert.strictEqual(uiWs.getCell(8, 8).value, "Subsys %");
-      assert.strictEqual(uiWs.getCell(8, 10).value, "Nodes");
-      assert.strictEqual(uiWs.getCell(8, 11).value, "N1");
-      assert.strictEqual(uiWs.getCell(8, 15).value, "IGBTs");
-      assert.strictEqual(uiWs.getCell(8, 16).value, "AC (K1)");
+      assert.strictEqual(uiWs.getCell(8, 8).value, "Nodes");
+      assert.strictEqual(uiWs.getCell(8, 9).value, "N1");
+      assert.strictEqual(uiWs.getCell(8, 13).value, "Total %");
+      assert.strictEqual(uiWs.getCell(8, 14).value, "IGBTs");
+      assert.strictEqual(uiWs.getCell(8, 15).value, "AC (K1)");
+      assert.strictEqual(uiWs.getCell(8, 16).value, "Cooling");
+      assert.strictEqual(uiWs.getCell(8, 17).value, "Total %");
       assert.strictEqual(uiWs.getCell(8, 18).value, "Critical Faults\n(All-Time)");
       assert.strictEqual(uiWs.getCell(8, 19).value, "Downtime");
       assert.strictEqual(uiWs.getCell(8, 20).value, "Last PMS");
@@ -561,15 +562,15 @@ async function run() {
       assert.strictEqual(uiWs.getCell(8, 23).value, "Recommended Spares");
       assert.strictEqual(uiWs.getCell(8, 24).value, "Primary Issue");
       assert.strictEqual(uiWs.getCell(8, 25).value, "Recommended Action");
-      // Verify live formulas for AHI %, Nodes %, and Subsys % on an active row
-      assert.ok(String(uiWs.getCell(9, 7).value?.formula || "").includes('LEFT(J9'), "Nodes % must use live formula referencing Col J");
+      // Verify live formulas for Nodes % (Col M) and Subsys % (Col Q) inside their parent groups
+      assert.ok(String(uiWs.getCell(9, 13).value?.formula || "").includes('LEFT(H9'), "Nodes % (Col M) must use live formula referencing Col H");
       assert.ok(
-        uiWs.getCell(scTotRow, 7).value?.formula === `IFERROR(AVERAGE(G9:G${scEndRow}),0)`,
-        "Fleet Totals Nodes % must average Col G",
+        uiWs.getCell(scTotRow, 13).value?.formula === `IFERROR(AVERAGE(M9:M${scEndRow}),0)`,
+        "Fleet Totals Nodes % must average Col M",
       );
       assert.ok(
-        uiWs.getCell(scTotRow, 8).value?.formula === `IFERROR(AVERAGE(H9:H${scEndRow}),0)`,
-        "Fleet Totals Subsys % must average Col H",
+        uiWs.getCell(scTotRow, 17).value?.formula === `IFERROR(AVERAGE(Q9:Q${scEndRow}),0)`,
+        "Fleet Totals Subsys % must average Col Q",
       );
       // Option A Subsystem Summary & Basis weights (40/32/28 + multiplicative Node Capacity Factor)
       assert.strictEqual(uiWs.getCell(scSubStart, 2).value, "Power Module IGBTs");
@@ -1197,10 +1198,10 @@ async function run() {
       assert.strictEqual(wsUi.getCell(9, 4).value, "Out of Service");
       assert.strictEqual(val(wsUi.getCell(9, 5)), "RED FLAG", "OOS INV 19 must be a Red Flag");
       assert.strictEqual(wsUi.getCell(9, 6).value, 0, "INV 19 Health % must be numeric 0 for fleet averages");
-      assert.strictEqual(wsUi.getCell(9, 7).value?.formula, 'ROUND(VALUE(LEFT(J9,FIND("/",J9)-1))/4*100,1)', "INV 19 Nodes % must emit live formula");
-      assert.strictEqual(wsUi.getCell(9, 7).value?.result ?? 0, 0, "INV 19 Nodes % must be 0");
-      assert.strictEqual(wsUi.getCell(9, 8).value, 0, "INV 19 Subsys % must be 0");
-      assert.strictEqual(wsUi.getCell(9, 10).value, "0/4");
+      assert.strictEqual(wsUi.getCell(9, 8).value, "0/4");
+      assert.strictEqual(wsUi.getCell(9, 13).value?.formula, 'ROUND(VALUE(LEFT(H9,FIND("/",H9)-1))/4*100,1)', "INV 19 Nodes % must emit live formula in Col M");
+      assert.strictEqual(wsUi.getCell(9, 13).value?.result ?? 0, 0, "INV 19 Nodes % must be 0");
+      assert.strictEqual(wsUi.getCell(9, 17).value, 0, "INV 19 Subsys % (Col Q) must be 0");
       assert.strictEqual(val(wsUi.getCell(11, 6)), 47.5, "Fleet Scorecard avg must include OOS INV 19 at 0%");
 
       const wsHs = wb.getWorksheet("Health Trend Matrix");

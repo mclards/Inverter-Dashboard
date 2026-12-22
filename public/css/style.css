@@ -20999,6 +20999,16 @@ body.mode-transition-active {
   padding-right: 10px;
   white-space: nowrap;
 }
+.inv-hl-table thead th.grp-start,
+.inv-hl-table tbody td.grp-start {
+  border-left: 2px solid color-mix(in srgb, var(--border) 95%, transparent);
+}
+.inv-hl-table thead th.grp-total,
+.inv-hl-table tbody td.grp-total {
+  border-left: 1px dashed color-mix(in srgb, var(--border) 75%, transparent);
+  background: color-mix(in srgb, var(--surface2, var(--surface)) 55%, transparent);
+  font-weight: 700;
+}
 .inv-hl-table tbody tr.inv-hl-row {
   border-bottom: 1px solid color-mix(in srgb, var(--border) 42%, transparent);
   cursor: pointer;

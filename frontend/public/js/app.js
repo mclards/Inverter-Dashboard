@@ -7197,12 +7197,7 @@ function renderForecastPerfTable(rows) {
 function updateForecastSidebarSummary() {
   const chip = $("forecastSidebarCurrentChip");
   if (!chip) return;
-  const provider = String(
-    $("setForecastProvider")?.value || State.settings.forecastProvider || "ml_local",
-  )
-    .trim()
-    .toLowerCase();
-  chip.textContent = provider === "solcast" ? "Active Source: Solcast" : "Active Source: Local ML";
+  chip.textContent = "Active: Dual Forecaster (Solcast + ML)";
 }
 
 function initForecastPage() {
@@ -7282,7 +7277,6 @@ async function loadSettings() {
     if ($("setWriteUrl")) $("setWriteUrl").value = s.writeUrl || "";
     if ($("setCsvPath")) $("setCsvPath").value = s.csvSavePath || "";
     if ($("setRetainDays")) $("setRetainDays").value = s.retainDays || 90;
-    if ($("setForecastProvider")) $("setForecastProvider").value = s.forecastProvider || "ml_local";
     if ($("setForecastAutoHorizonDays")) {
       const h = Math.min(15, Math.max(1, Math.trunc(Number(s.forecastAutoHorizonDays || 7) || 7)));
       $("setForecastAutoHorizonDays").value = String(h);
@@ -7330,11 +7324,6 @@ async function loadSettings() {
     if ($("setPollReadSpacing"))    $("setPollReadSpacing").value    = pc.readSpacing    ?? 0.005;
     if ($("invGridLayout")) $("invGridLayout").value = State.settings.invGridLayout;
     applyInverterGridLayout(State.settings.invGridLayout);
-    const providerSel = $("setForecastProvider");
-    if (providerSel && providerSel.dataset.bound !== "1") {
-      providerSel.dataset.bound = "1";
-      providerSel.addEventListener("change", syncForecastProviderUi);
-    }
     const accessSel = $("setSolcastAccessMode");
     if (accessSel && accessSel.dataset.bound !== "1") {
       accessSel.dataset.bound = "1";
@@ -7369,9 +7358,6 @@ function unlockSettingsInputs() {
 }
 
 function syncForecastProviderUi() {
-  const provider = String($("setForecastProvider")?.value || "ml_local")
-    .trim()
-    .toLowerCase();
   const accessMode = String(
     $("setSolcastAccessMode")?.value || State.settings.solcastAccessMode || "toolkit",
   )
@@ -7425,9 +7411,7 @@ function syncForecastProviderUi() {
   const hint = $("forecastSourceHint");
   if (hint) {
     hint.className = "smsg";
-    hint.textContent = provider === "solcast"
-      ? `Active pipeline: publishes raw Solcast P50 snapshots scaled by plant nameplate capacity directly. Auto-horizon checks the next ${horizonDays} day(s) at 18:00–19:00 & 05:00 PHT.`
-      : `Active pipeline: calibrates Solcast irradiances using local inverter physics, active node counts, and clear-sky/intraday corrections. Auto-horizon keeps the next ${horizonDays} day(s) calibrated at 18:00–19:00 & 05:00 PHT.`;
+    hint.textContent = `Active pipeline: Dual Forecaster (Solcast + Local ML) always active — calibrates Solcast irradiances using local inverter physics, active node counts, LightGBM residual, and intraday corrections (automatic Solcast fallback if ML fails). Auto-horizon keeps the next ${horizonDays} day(s) calibrated at 18:00–19:00 & 05:00 PHT. Select ML Calibrated or Solcast Only in the Export tab.`;
   }
   updateForecastSidebarSummary();
 }
@@ -8647,7 +8631,7 @@ async function saveSettings() {
     writeUrl: $("setWriteUrl")?.value ?? State.settings.writeUrl ?? "",
     csvSavePath: $("setCsvPath")?.value ?? State.settings.csvSavePath ?? "",
     retainDays: Number($("setRetainDays")?.value ?? State.settings.retainDays ?? 90),
-    forecastProvider: $("setForecastProvider")?.value ?? State.settings.forecastProvider ?? "ml_local",
+    forecastProvider: "ml_local",
     forecastAutoHorizonDays: String(Math.min(
       15,
       Math.max(1, Math.trunc(Number($("setForecastAutoHorizonDays")?.value ?? State.settings.forecastAutoHorizonDays ?? 7) || 7)),
@@ -29071,7 +29055,6 @@ function bindEventHandlers() {
   );
 
   // Settings page
-  $("setForecastProvider")?.addEventListener("change", syncForecastProviderUi);
   $("setForecastAutoHorizonDays")?.addEventListener("change", syncForecastProviderUi);
   $("btnDayAheadGenerate")?.addEventListener("click", runDayAheadGeneration);
   $("btnSolcastSaveTest")?.addEventListener("click", saveAndTestSolcast);

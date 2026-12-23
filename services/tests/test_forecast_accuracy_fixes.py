@@ -237,3 +237,136 @@ def test_read_auto_horizon_days_clamps_and_defaults(mod, monkeypatch):
     monkeypatch.setattr(mod, "_setting_float_or_none", _mock_setting(0))
     assert mod._read_auto_horizon_days() == 1
 
+
+def test_forecast_engine_mirrors_are_identical_and_nowcast_helpers_work():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    src = (root / "services" / "forecast_engine.py").read_bytes()
+    mirror = (root / "backend" / "engines" / "forecast" / "forecast_engine.py").read_bytes()
+    assert src == mirror, "services/forecast_engine.py and backend/engines/forecast/forecast_engine.py must match byte-for-byte"
+
+    for mod in (fe, fe_backend):
+        da = np.zeros(mod.SLOTS_DAY, dtype=float)
+        da[mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT] = 500.0
+        act = da.copy()
+        pres = np.zeros(mod.SLOTS_DAY, dtype=bool)
+        pres[mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT] = True
+        prepped, diag = mod._prepare_nowcast_inputs({
+            "dayahead": da,
+            "dayahead_present": pres,
+            "actual": act,
+            "actual_present": pres,
+            "outage_mask": np.zeros(mod.SLOTS_DAY, dtype=bool),
+            "cap_dispatch_mask": np.zeros(mod.SLOTS_DAY, dtype=bool),
+            "manual_constraint_mask": np.zeros(mod.SLOTS_DAY, dtype=bool),
+            "slot_cap_kwh": 2000.0,
+        })
+        assert prepped is not None
+        assert diag["invalid_dayahead_slots"] == 0
+        validated = mod._validate_nowcast_output(da, da * 0.9, da * 1.1, {"slot_cap_kwh": 2000.0})
+        assert validated is not None
+
+
+@pytest.mark.parametrize("mod", [fe, fe_backend])
+def test_is_anomalous_day_accepts_sunny_day_under_bias_scaled_solcast(mod):
+    solcast_mid = np.zeros(mod.SLOTS_DAY, dtype=float)
+    solcast_mid[mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT] = 500.0
+    actual_ok = solcast_mid * 1.14  # typical healthy sunny day vs bias-scaled Solcast (~0.90)
+    bad, reason = mod.is_anomalous_day({"capacity_factor": 0.40, "rad_mean": 500.0, "rad_gen_corr": 0.95}, solcast_mid=solcast_mid, actual=actual_ok)
+    assert (bad, reason) == (False, "")
+
+    bad_cf, reason_cf = mod.is_anomalous_day({"capacity_factor": 1.12, "rad_mean": 500.0, "rad_gen_corr": 0.95}, solcast_mid=solcast_mid, actual=actual_ok)
+    assert bad_cf is True and "CF too high" in reason_cf
+
+    actual_extreme = solcast_mid * 1.90
+    bad_sr, reason_sr = mod.is_anomalous_day({"capacity_factor": 0.40, "rad_mean": 500.0, "rad_gen_corr": 0.95}, solcast_mid=solcast_mid, actual=actual_extreme)
+    assert bad_sr is True and "Solcast ratio too high" in reason_sr
+
+
+@pytest.mark.parametrize("mod", [fe, fe_backend])
+def test_collect_data_quality_warnings_ignores_twilight_null_triband(mod, tmp_path, monkeypatch):
+    import sqlite3
+    from datetime import timedelta
+
+    dbp = tmp_path / "adsi.db"
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    conn = sqlite3.connect(dbp)
+    conn.execute("CREATE TABLE solcast_snapshots (forecast_day TEXT, slot INTEGER, forecast_lo_kwh REAL, forecast_hi_kwh REAL)")
+    for s in range(mod.SOLAR_START_SLOT, mod.SOLAR_END_SLOT):
+        lo = None if s < 70 or s > 207 else 400.0
+        hi = None if s < 70 or s > 207 else 600.0
+        conn.execute("INSERT INTO solcast_snapshots VALUES (?, ?, ?, ?)", (tomorrow, s, lo, hi))
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(mod, "APP_DB_FILE", dbp)
+    monkeypatch.setattr(mod, "_load_json", lambda _p: {})
+    warnings = mod._collect_data_quality_warnings({"history_days": 50, "regimes": {"rainy": {}}, "outage_summary": {}})
+    assert "solcast_triband_missing" not in warnings
+    assert "solcast_snapshot_missing" not in warnings
+
+    conn = sqlite3.connect(dbp)
+    conn.execute("UPDATE solcast_snapshots SET forecast_lo_kwh = NULL, forecast_hi_kwh = NULL")
+    conn.commit()
+    conn.close()
+    warnings_all_null = mod._collect_data_quality_warnings({"history_days": 50, "regimes": {"rainy": {}}, "outage_summary": {}})
+    assert "solcast_triband_missing" in warnings_all_null
+
+
+@pytest.mark.parametrize("mod", [fe, fe_backend])
+def test_solcast_prior_uses_real_locked_triband_for_past_dates(mod, tmp_path, monkeypatch):
+    import sqlite3
+    import time
+    import pandas as pd
+
+    past_day = "2026-12-01"
+    dbp = tmp_path / "adsi.db"
+    conn = sqlite3.connect(dbp)
+    conn.execute(
+        "CREATE TABLE solcast_dayahead_locked ("
+        "forecast_day TEXT, slot INTEGER, spread_pct_cap REAL, captured_ts INTEGER, "
+        "capture_reason TEXT, p10_kwh REAL, p50_kwh REAL, p90_kwh REAL)"
+    )
+    cap_ts = int(time.time() * 1000) - 86400000
+    for s in range(mod.SOLAR_START_SLOT, mod.SOLAR_END_SLOT):
+        conn.execute(
+            "INSERT INTO solcast_dayahead_locked VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (past_day, s, 0.25, cap_ts, "scheduled_0600", 300.0, 500.0, 700.0),
+        )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(mod, "APP_DB_FILE", dbp)
+    snapshot = {
+        "day": past_day,
+        "present": np.ones(mod.SLOTS_DAY, dtype=bool),
+        "forecast_kwh": np.full(mod.SLOTS_DAY, 500.0),
+        "forecast_lo_kwh": np.full(mod.SLOTS_DAY, 500.0),
+        "forecast_hi_kwh": np.full(mod.SLOTS_DAY, 500.0),
+        "est_actual_kwh": np.full(mod.SLOTS_DAY, 500.0),
+        "forecast_mw": np.full(mod.SLOTS_DAY, 6.0),
+        "forecast_lo_mw": np.full(mod.SLOTS_DAY, 6.0),
+        "forecast_hi_mw": np.full(mod.SLOTS_DAY, 6.0),
+        "est_actual_mw": np.full(mod.SLOTS_DAY, 6.0),
+        "spread_frac": np.zeros(mod.SLOTS_DAY, dtype=float),
+        "coverage_ratio": 1.0,
+        "coverage_slots": mod.SOLAR_END_SLOT - mod.SOLAR_START_SLOT,
+        "pulled_ts": cap_ts,
+        "source": "toolkit",
+    }
+    w5 = pd.DataFrame({
+        "time": pd.date_range(past_day, periods=mod.SLOTS_DAY, freq="5min"),
+        "rad": np.full(mod.SLOTS_DAY, 400.0),
+        "cloud": np.full(mod.SLOTS_DAY, 30.0),
+        "temp": np.full(mod.SLOTS_DAY, 28.0),
+        "rh": np.full(mod.SLOTS_DAY, 65.0),
+    })
+    prior = mod.solcast_prior_from_snapshot(past_day, w5, snapshot, None)
+    assert prior is not None
+    assert prior["is_past_date"] is True
+    assert prior["has_real_triband"] is True
+    assert prior["triband_data_quality_flag"] == "locked_real"
+    feats = mod.build_features(w5, past_day, prior)
+    assert float(feats.loc[mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT - 1, "solcast_spread_pct"].max()) > 0.0
+    assert float(feats.loc[mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT - 1, "solcast_spread_ratio"].max()) > 0.0
+

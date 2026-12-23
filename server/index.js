@@ -9406,11 +9406,11 @@ function parseIsoDurationToMinutes(input, def = 30) {
 }
 
 function readForecastProvider() {
-  return String(getSetting("forecastProvider", "ml_local") || "ml_local")
-    .trim()
-    .toLowerCase() === "solcast"
-    ? "solcast"
-    : "ml_local";
+  // Dual Forecaster (Solcast primary baseline + Local ML residual/calibration)
+  // is always active for runtime generation and ML training, with automatic
+  // Solcast fallback inside runDayAheadGenerationPlan if ML fails. Choosing
+  // ML Calibrated vs. Solcast Only belongs exclusively in the Export tab.
+  return "ml_local";
 }
 
 function readForecastAutoHorizonDays() {

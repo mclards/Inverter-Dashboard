@@ -1088,11 +1088,8 @@
                   <div class="settings-subsection forecast-provider-panel">
                     <div class="settings-subtitle">Provider &amp; Auto-Generation Schedule</div>
                     <div class="srow">
-                      <label>Forecast Source
-                        <select id="setForecastProvider" class="sel" title="ML Calibrated calibrates Solcast irradiances using local inverter physics, node losses, and intraday/clear-sky corrections. Solcast Direct scales raw Solcast snapshots by nameplate capacity.">
-                          <option value="ml_local">ML Calibrated (Solcast + Local ML)</option>
-                          <option value="solcast">Solcast Direct (Raw Nameplate)</option>
-                        </select>
+                      <label>Active Pipeline
+                        <input type="text" id="forecastPipelineStatus" class="inp" value="Dual Forecaster (Solcast + Local ML)" readonly title="Dual Forecaster (Solcast + Local ML) is always active for live generation and ML training, with automatic Solcast fallback. Choose ML Calibrated or Solcast Only in the Export tab." />
                       </label>
                       <label>Auto-Generate Horizon
                         <select id="setForecastAutoHorizonDays" class="sel" title="Number of consecutive future days (from tomorrow) the 18:00–19:00 and 05:00 PHT schedulers keep calibrated in the database.">
@@ -3979,7 +3976,7 @@ Hover any pill in the column for the row-specific explanation.">Anchor</th>
 
     <script defer src="js/jsmpeg.min.js"></script>
     <script defer src="/vendor/hls.min.js"></script>
-    <script defer src="js/app.js?v=2.1.78"></script>
+    <script defer src="js/app.js?v=2.1.79"></script>
 
     <!-- Cap Schedule Form Modal -->
     <div id="capScheduleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="capScheduleFormTitle">

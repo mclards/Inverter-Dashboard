@@ -22,31 +22,17 @@ Version : 3.0 (Day-Ahead Hardened)
  2026 Engr. Clariden Montao REE. All rights reserved.
 """
 
-import sys
-import os
-
-if sys.stdout is None:
-    sys.stdout = open(os.devnull, 'w')
-if sys.stderr is None:
-    sys.stderr = open(os.devnull, 'w')
-
-try:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if hasattr(sys.stderr, "reconfigure"):
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-except Exception:
-    pass
-
 import argparse
 import hashlib
 import json
 import logging
 import warnings
 import math
+import os
 import queue
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -526,6 +512,7 @@ MODEL_STAGE_HOLDOUT_MIN_SAMPLES = 144
 # Anomaly rejection thresholds
 ANOM_MIN_CF    = 0.02   # capacity factor " days below this are bad
 ANOM_MAX_CF    = 1.05   # capacity factor " days above this are bad
+ANOM_MAX_SOLCAST_RATIO = 1.75   # actual / Solcast-mid ratio ceiling (aligned with SOLCAST_TOTAL_RATIO_BOUNDS)
 ANOM_RAD_CORR  = 0.55   # min Pearson r between radiation & generation
 
 # Availability / outage detection thresholds (Phase 2)
@@ -2443,25 +2430,27 @@ def is_anomalous_day(
     Return (True, reason) if the day looks like bad training data.
     Reasons: inverter outage, data gaps, irradiance inconsistency.
 
-    PHASE 2: If solcast_mid and actual provided, compute CF relative to Solcast
-    instead of using pre-computed stats CF (which was physics-based).
+    Separates physical plant capacity factor (checked against ANOM_MIN_CF /
+    ANOM_MAX_CF) from the actual / Solcast-mid ratio (checked against
+    ANOM_MIN_CF / ANOM_MAX_SOLCAST_RATIO) so healthy sunny days are not
+    rejected when Solcast is bias-scaled below nameplate.
     """
-    # PHASE 2: Prefer Solcast-based CF if available
+    phys_cf = float(stats.get("capacity_factor", 0.5))
+    if phys_cf < ANOM_MIN_CF:
+        return True, f"CF too low ({phys_cf:.3f}) - likely outage or data gap"
+    if phys_cf > ANOM_MAX_CF:
+        return True, f"CF too high ({phys_cf:.3f}) - sensor or data error"
+
     if solcast_mid is not None and actual is not None and solcast_mid.size == SLOTS_DAY:
         solar_actual = np.clip(np.asarray(actual, dtype=float)[SOLAR_START_SLOT:SOLAR_END_SLOT], 0.0, None)
         solar_solcast = np.clip(np.asarray(solcast_mid, dtype=float)[SOLAR_START_SLOT:SOLAR_END_SLOT], 0.0, None)
         solcast_total = float(solar_solcast.sum())
         if solcast_total > 1.0:
-            cf = float(solar_actual.sum() / solcast_total)
-        else:
-            cf = stats.get("capacity_factor", 0.5)
-    else:
-        cf = stats.get("capacity_factor", 0.5)
-
-    if cf < ANOM_MIN_CF:
-        return True, f"CF too low ({cf:.3f}) - likely outage or data gap"
-    if cf > ANOM_MAX_CF:
-        return True, f"CF too high ({cf:.3f}) - sensor or data error"
+            solcast_ratio = float(solar_actual.sum() / solcast_total)
+            if solcast_ratio < ANOM_MIN_CF:
+                return True, f"Solcast ratio too low ({solcast_ratio:.3f}) - likely outage or data gap"
+            if solcast_ratio > ANOM_MAX_SOLCAST_RATIO:
+                return True, f"Solcast ratio too high ({solcast_ratio:.3f}) - sensor or data error"
 
     corr = stats.get("rad_gen_corr", 1.0)
     if stats.get("rad_mean", 0) > 100 and corr < ANOM_RAD_CORR:
@@ -5642,6 +5631,9 @@ def solcast_prior_from_snapshot(
     # (with the 0.3x discount), just not by build_features.
     has_locked_snapshot = False
     locked_spread_pct_cap = np.zeros(SLOTS_DAY, dtype=float)
+    locked_p10 = np.zeros(SLOTS_DAY, dtype=float)
+    locked_p90 = np.zeros(SLOTS_DAY, dtype=float)
+    _locked_band_slots = 0
     locked_captured_ts = None
     slot_ts_local_ms = None
     try:
@@ -5655,7 +5647,7 @@ def solcast_prior_from_snapshot(
         with _open_sqlite(APP_DB_FILE, SQLITE_READ_TIMEOUT_SEC, readonly=True) as _conn:
             _conn.execute("PRAGMA query_only = ON")
             _rows = _conn.execute(
-                "SELECT slot, spread_pct_cap, captured_ts, capture_reason "
+                "SELECT slot, spread_pct_cap, captured_ts, capture_reason, p10_kwh, p50_kwh, p90_kwh "
                 "FROM solcast_dayahead_locked WHERE forecast_day = ?",
                 (day,),
             ).fetchall()
@@ -5664,12 +5656,17 @@ def solcast_prior_from_snapshot(
                 _has_real_capture = False  # any non-backfill_approx row
                 for _r in _rows:
                     _slot = int(_r[0] or -1)
+                    _is_real_row = _r[3] is not None and str(_r[3]) != "backfill_approx"
                     if 0 <= _slot < SLOTS_DAY and _r[1] is not None:
                         locked_spread_pct_cap[_slot] = float(_r[1])
+                    if _is_real_row and 0 <= _slot < SLOTS_DAY and _r[4] is not None and _r[6] is not None:
+                        locked_p10[_slot] = float(_r[4])
+                        locked_p90[_slot] = float(_r[6])
+                        _locked_band_slots += 1
                     if _r[2] is not None:
                         _ts = int(_r[2])
                         _min_ts = _ts if _min_ts is None else min(_min_ts, _ts)
-                    if _r[3] is not None and str(_r[3]) != "backfill_approx":
+                    if _is_real_row:
                         _has_real_capture = True
                 # R6: only treat as "has locked snapshot" for build_features
                 # purposes if at least one row is from a real capture
@@ -5678,6 +5675,21 @@ def solcast_prior_from_snapshot(
                 if _min_ts is not None and _has_real_capture:
                     locked_captured_ts = _min_ts
                     has_locked_snapshot = True
+                    if is_past_date and _locked_band_slots >= SOLCAST_MIN_USABLE_SLOTS:
+                        cand_lo = np.clip(locked_p10 * bias_ratio, 0.0, None)
+                        cand_hi = np.clip(locked_p90 * bias_ratio, 0.0, None)
+                        cand_lo[:SOLAR_START_SLOT] = 0.0
+                        cand_lo[SOLAR_END_SLOT:] = 0.0
+                        cand_hi[:SOLAR_START_SLOT] = 0.0
+                        cand_hi[SOLAR_END_SLOT:] = 0.0
+                        cand_lo = np.minimum(cand_lo, prior_kwh)
+                        cand_hi = np.maximum(cand_hi, prior_kwh)
+                        if np.any(cand_lo < prior_kwh - 0.01) and np.any(cand_hi > prior_kwh + 0.01):
+                            prior_lo = cand_lo
+                            prior_hi = cand_hi
+                            has_triband = True
+                            has_real_triband = True
+                            triband_data_quality_flag = "locked_real"
                 elif _min_ts is not None:
                     log.debug(
                         "Locked snapshot for %s is backfill_approx only (%d rows) — "
@@ -8169,13 +8181,15 @@ def _collect_data_quality_warnings(bundle: dict) -> list:
         with _open_sqlite(APP_DB_FILE, SQLITE_READ_TIMEOUT_SEC, readonly=True) as conn:
             _tomorrow = (date.today() + timedelta(days=1)).isoformat()
             _row = conn.execute(
-                "SELECT forecast_lo_kwh, forecast_hi_kwh FROM solcast_snapshots "
-                "WHERE forecast_day = ? AND slot >= ? AND slot < ? LIMIT 1",
+                "SELECT COUNT(*), "
+                "SUM(CASE WHEN forecast_lo_kwh IS NOT NULL AND forecast_hi_kwh IS NOT NULL THEN 1 ELSE 0 END) "
+                "FROM solcast_snapshots "
+                "WHERE forecast_day = ? AND slot >= ? AND slot < ?",
                 (_tomorrow, SOLAR_START_SLOT, SOLAR_END_SLOT),
             ).fetchone()
-            if _row is None:
+            if _row is None or int(_row[0] or 0) == 0:
                 warnings.append("solcast_snapshot_missing")
-            elif _row[0] is None or _row[1] is None:
+            elif int(_row[1] or 0) < SOLCAST_MIN_USABLE_SLOTS:
                 warnings.append("solcast_triband_missing")
     except Exception:
         pass  # non-fatal
@@ -11292,6 +11306,72 @@ def _prepare_nowcast_inputs(inputs: dict) -> tuple[dict | None, dict]:
         if dayahead_raw.size != SLOTS_DAY or actual_raw.size != SLOTS_DAY:
             return None, diagnostics
         requested_cap = inputs.get("slot_cap_kwh")
+        cap = float(requested_cap) if requested_cap is not None else float(slot_cap_kwh(False))
+        if not math.isfinite(cap) or cap <= 0.0:
+            return None, diagnostics
+        dayahead_present = _normalise_slot_mask(
+            inputs.get("dayahead_present"), default=True
+        )
+        actual_present = _normalise_slot_mask(inputs.get("actual_present"), default=False)
+        outage = _normalise_slot_mask(inputs.get("outage_mask"), default=False)
+        cap_dispatch = _normalise_slot_mask(inputs.get("cap_dispatch_mask"), default=False)
+        manual_constraint = _normalise_slot_mask(
+            inputs.get("manual_constraint_mask"), default=False
+        )
+        export_curtailment = (
+            _normalise_slot_mask(inputs.get("export_curtailment_mask"), default=False)
+            if "export_curtailment_mask" in inputs else None
+        )
+    except Exception:
+        return None, diagnostics
+
+    dayahead_valid = (
+        np.isfinite(dayahead_raw) & (dayahead_raw >= 0.0) & (dayahead_raw <= cap + 1e-9)
+    )
+    invalid_da = dayahead_present & (~dayahead_valid)
+    diagnostics["invalid_dayahead_slots"] = int(np.count_nonzero(invalid_da))
+    dayahead_present &= dayahead_valid
+    # A nowcast must have one complete physical baseline over the solar window.
+    if not np.all(dayahead_present[SOLAR_START_SLOT:SOLAR_END_SLOT]):
+        return None, diagnostics
+
+    finite_non_negative = np.isfinite(actual_raw) & (actual_raw >= 0.0)
+    over_cap = finite_non_negative & (actual_raw > cap + 1e-9)
+    diagnostics["excluded_invalid_actual_slots"] = int(
+        np.count_nonzero(actual_present & (~finite_non_negative))
+    )
+    diagnostics["excluded_over_cap_actual_slots"] = int(
+        np.count_nonzero(actual_present & over_cap)
+    )
+    actual_present &= finite_non_negative & (~over_cap)
+    return {
+        **inputs,
+        "dayahead": np.where(dayahead_present, dayahead_raw, 0.0),
+        "dayahead_present": dayahead_present,
+        "actual": np.where(actual_present, actual_raw, 0.0),
+        "actual_present": actual_present,
+        "outage_mask": outage,
+        "cap_dispatch_mask": cap_dispatch,
+        "manual_constraint_mask": manual_constraint,
+        "export_curtailment_mask": export_curtailment,
+        "slot_cap_kwh": cap,
+    }, diagnostics
+
+def _validate_nowcast_output(
+    values: np.ndarray,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    meta: dict,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Enforce the common finite/cap/P10<=P50<=P90 output contract."""
+    try:
+        mid = np.asarray(values, dtype=float).reshape(-1).copy()
+        low = np.asarray(lo, dtype=float).reshape(-1).copy()
+        high = np.asarray(hi, dtype=float).reshape(-1).copy()
+        if mid.size != SLOTS_DAY or low.size != SLOTS_DAY or high.size != SLOTS_DAY:
+            raise ValueError("wrong slot count")
+        if not (np.all(np.isfinite(mid)) and np.all(np.isfinite(low)) and np.all(np.isfinite(high))):
+            raise ValueError("non-finite output")
         cap = float(meta.get("slot_cap_kwh") or slot_cap_kwh(False))
         corrections = int(np.count_nonzero(
             (mid < 0.0) | (mid > cap) | (low < 0.0) | (low > mid)

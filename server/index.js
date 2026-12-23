@@ -530,13 +530,17 @@ const REMOTE_GATEWAY_DEFAULT_PORT = 3500;
 const PORTABLE_ROOT = getPortableDataRoot();
 const PROGRAMDATA_ROOT = PORTABLE_ROOT
   ? path.join(PORTABLE_ROOT, "programdata")
-  : path.join(
-      process.env.PROGRAMDATA ||
-        (process.platform === "win32"
-          ? "C:\\ProgramData"
-          : path.join(os.homedir(), ".inverter-dashboard")),
-      "Inverter-Dashboard",
-    );
+  : process.env.INVERTER_STORAGE_DIR
+    ? path.resolve(String(process.env.INVERTER_STORAGE_DIR).trim())
+    : process.platform === "linux"
+      ? "/var/lib/inverter-dashboard"
+      : path.join(
+          process.env.PROGRAMDATA ||
+            (process.platform === "win32"
+              ? "C:\\ProgramData"
+              : path.join(os.homedir(), ".inverter-dashboard")),
+          "Inverter-Dashboard",
+        );
 
 // v2.8.14: ensure %PROGRAMDATA%\InverterDashboard is writable by Users.
 // db.js already does this for DATA_DIR (the db/ subfolder), but the restore

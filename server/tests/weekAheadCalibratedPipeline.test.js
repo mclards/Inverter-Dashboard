@@ -39,8 +39,9 @@ test("UI parity and forecast pipeline polish: Analytics card removed, Settings &
 
   // Settings locks runtime generation to the Dual Forecaster (no Solcast-only runtime dropdown)
   assert.equal(htmlPub.includes('id="setForecastProvider"'), false);
-  assert.match(htmlPub, /id="forecastPipelineStatus"/);
+  assert.match(htmlPub, /id="forecastPipelineStatus"[^>]*data-locked-readonly="1"/);
   assert.match(htmlPub, /Dual Forecaster \(Solcast \+ Local ML\)/);
+  assert.match(jsPub, /function unlockSettingsInputs\(\)[\s\S]*?ctrl\.dataset\?\.lockedReadonly === "1"/);
 
   // Backend mirrors match and readForecastProvider always returns ml_local
   const srvPub = fs.readFileSync(path.join(ROOT, "server", "index.js"), "utf8");

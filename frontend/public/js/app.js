@@ -7349,6 +7349,7 @@ function unlockSettingsInputs() {
     const root = $(pageId);
     if (!root) return;
     root.querySelectorAll("input, select, textarea").forEach((ctrl) => {
+      if (ctrl.dataset?.lockedReadonly === "1") return;
       ctrl.disabled = false;
       ctrl.readOnly = false;
       ctrl.removeAttribute("disabled");

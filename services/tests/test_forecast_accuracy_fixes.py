@@ -370,3 +370,57 @@ def test_solcast_prior_uses_real_locked_triband_for_past_dates(mod, tmp_path, mo
     assert float(feats.loc[mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT - 1, "solcast_spread_pct"].max()) > 0.0
     assert float(feats.loc[mod.SOLAR_START_SLOT:mod.SOLAR_END_SLOT - 1, "solcast_spread_ratio"].max()) > 0.0
 
+
+@pytest.mark.parametrize("mod", [fe, fe_backend])
+def test_open_sqlite_closes_connection_on_context_exit(mod, tmp_path):
+    import sqlite3
+
+    dbp = tmp_path / "fd_close.db"
+    with mod._open_sqlite(dbp, 5.0, readonly=False) as conn:
+        assert isinstance(conn, sqlite3.Connection)
+        assert conn.execute("SELECT 1").fetchone() == (1,)
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")
+
+
+@pytest.mark.parametrize("mod", [fe, fe_backend])
+def test_run_manual_generation_skips_redundant_retrain_for_fresh_parent_child(mod, tmp_path, monkeypatch):
+    import os
+    import time
+
+    bundle = tmp_path / "bundle.joblib"
+    artifact = tmp_path / "artifact.joblib"
+    rel = tmp_path / "rel.joblib"
+    wbias = tmp_path / "wbias.joblib"
+    for p in (bundle, artifact, rel, wbias):
+        p.write_bytes(b"ok")
+
+    monkeypatch.setattr(mod, "MODEL_BUNDLE_FILE", bundle)
+    monkeypatch.setattr(mod, "ARTIFACT_FILE", artifact)
+    monkeypatch.setattr(mod, "SOLCAST_RELIABILITY_FILE", rel)
+    monkeypatch.setattr(mod, "WEATHER_BIAS_FILE", wbias)
+    monkeypatch.setattr(mod, "clear_forecast_data_cache", lambda: None)
+    monkeypatch.setenv("ADSI_FORECAST_DIRECT_UNDER_PARENT_LOCK", "1")
+
+    calls = []
+    monkeypatch.setattr(mod, "train_model", lambda d: calls.append("train") or True)
+    monkeypatch.setattr(mod, "forecast_qa", lambda d: calls.append("qa"))
+    monkeypatch.setattr(mod, "run_dayahead", lambda d, ref, **kw: calls.append("da") or True)
+
+    # Fresh bundle -> skip train & qa, run dayahead
+    assert mod.run_manual_generation([date(2026, 12, 24)]) is True
+    assert calls == ["da"]
+
+    # Stale bundle (> 6h) -> retrain & qa run normally
+    calls.clear()
+    old_ts = time.time() - (mod.PARENT_CHILD_FRESH_MODEL_MAX_AGE_SEC + 120)
+    os.utime(bundle, (old_ts, old_ts))
+    assert mod.run_manual_generation([date(2026, 12, 24)]) is True
+    assert calls == ["train", "qa", "da"]
+
+    # Missing bundle -> retrain & qa run normally
+    calls.clear()
+    bundle.unlink()
+    assert mod.run_manual_generation([date(2026, 12, 24)]) is True
+    assert calls == ["train", "qa", "da"]
+

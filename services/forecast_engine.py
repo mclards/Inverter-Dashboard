@@ -713,14 +713,22 @@ def _verify_wal_mode_once(db_path: Path) -> None:
     except Exception as e:
         log.debug("WAL mode verification skipped for %s: %s", db_path.name, e)
 
+class _ClosingSQLiteConnection(sqlite3.Connection):
+    """sqlite3.Connection that closes its FD on context-manager exit."""
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
 def _open_sqlite(db_path: Path, timeout_sec: float, readonly: bool = False) -> sqlite3.Connection:
     # v2.8 M3: one-shot WAL mode check on first open per-path.
     _verify_wal_mode_once(db_path)
     if readonly:
         uri = f"file:{db_path.as_posix()}?mode=ro"
-        conn = sqlite3.connect(uri, timeout=timeout_sec, uri=True)
+        conn = sqlite3.connect(uri, timeout=timeout_sec, uri=True, factory=_ClosingSQLiteConnection)
     else:
-        conn = sqlite3.connect(str(db_path), timeout=timeout_sec)
+        conn = sqlite3.connect(str(db_path), timeout=timeout_sec, factory=_ClosingSQLiteConnection)
     conn.execute(f"PRAGMA busy_timeout = {int(max(0.1, float(timeout_sec)) * 1000)}")
     # v2.8 efficiency audit (E7): lift page cache + enable mmap for read scans.
     # cache_size negative value = KB (16 MB here). temp_store=MEMORY keeps
@@ -13428,6 +13436,8 @@ def _iter_days(start_date: date, end_date: date) -> list[date]:
         cur += timedelta(days=1)
     return days
 
+PARENT_CHILD_FRESH_MODEL_MAX_AGE_SEC = 6 * 3600
+
 def run_manual_generation(dates: list[date]) -> bool:
     dates = sorted(set(dates))
     if not dates:
@@ -13438,16 +13448,32 @@ def run_manual_generation(dates: list[date]) -> bool:
     today_ref = datetime.now().date()
     log.info("Manual generation start: %d date(s), reference=%s", len(dates), today_ref.isoformat())
 
-    trained = train_model(today_ref)
-    if not trained:
-        log.warning("Manual generation: model training skipped - physics fallback may be used.")
-
-    forecast_qa(today_ref)
-
-    ok_all = True
     parent_locked_child = (
         str(os.environ.get("ADSI_FORECAST_DIRECT_UNDER_PARENT_LOCK", "")).strip() == "1"
     )
+    artifacts_ready = all(
+        p.exists()
+        for p in (MODEL_BUNDLE_FILE, ARTIFACT_FILE, SOLCAST_RELIABILITY_FILE, WEATHER_BIAS_FILE)
+    )
+    bundle_age_sec = (
+        max(0.0, time.time() - MODEL_BUNDLE_FILE.stat().st_mtime)
+        if MODEL_BUNDLE_FILE.exists()
+        else float("inf")
+    )
+    if parent_locked_child and artifacts_ready and bundle_age_sec < PARENT_CHILD_FRESH_MODEL_MAX_AGE_SEC:
+        log.info(
+            "Manual generation (parent-locked child): reusing fresh model bundle (age=%.0fs < %ds) - skipping redundant retrain & QA",
+            bundle_age_sec,
+            PARENT_CHILD_FRESH_MODEL_MAX_AGE_SEC,
+        )
+    else:
+        trained = train_model(today_ref)
+        if not trained:
+            log.warning("Manual generation: model training skipped - physics fallback may be used.")
+
+        forecast_qa(today_ref)
+
+    ok_all = True
     node_reachable = not parent_locked_child
     summaries_by_date: dict[str, dict] = {}
 

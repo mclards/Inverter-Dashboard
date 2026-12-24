@@ -24464,6 +24464,11 @@ app.post("/api/forecast/solcast/preview", async (req, res) => {
 
 app.post("/api/export/solcast-preview", async (req, res) => {
   try {
+    if (isRemoteMode()) {
+      return res.json(
+        await downloadRemoteExportToLocal("/api/export/solcast-preview", req.body || {}),
+      );
+    }
     const cfg = buildSolcastConfigFromInput(req.body || {});
     if (!isHttpUrl(cfg.baseUrl)) {
       return res.status(400).json({ ok: false, error: "Invalid Solcast Base URL." });
@@ -24658,6 +24663,7 @@ app.get("/api/solcast/week-ahead", (req, res) => {
 //   - Audit log / energy / alarms / daily report: live queries at export
 //     time. Returns row counts for visibility.
 app.post("/api/export/refresh-pipelines", async (req, res) => {
+  if (isRemoteMode()) return proxyToRemote(req, res);
   const started = Date.now();
   const report = {
     ok: true,
@@ -24754,6 +24760,11 @@ app.post("/api/export/refresh-pipelines", async (req, res) => {
 
 app.post("/api/export/solcast-week-ahead", async (req, res) => {
   try {
+    if (isRemoteMode()) {
+      return res.json(
+        await downloadRemoteExportToLocal("/api/export/solcast-week-ahead", req.body || {}),
+      );
+    }
     const cfg = getSolcastConfig();
     const tz = cfg?.timeZone || "Asia/Manila";
     const baseDate = localDateStrInTz(Date.now(), tz);
@@ -24763,11 +24774,6 @@ app.post("/api/export/solcast-week-ahead", async (req, res) => {
     const source = String(req.body?.source || "solcast").trim().toLowerCase() === "ml" ? "ml" : "solcast";
 
     if (source === "ml") {
-      if (isRemoteMode()) {
-        return res.json(
-          await downloadRemoteExportToLocal("/api/export/solcast-week-ahead", req.body || {}),
-        );
-      }
       const countsBefore = countCalibratedDayAheadSlotsMap(dates);
       const missingDates = dates.filter((d) => (countsBefore[d] || 0) < 100);
       if (missingDates.length > 0 && !forecastGenerating) {
@@ -26219,7 +26225,14 @@ async function downloadRemoteExportToLocal(routePath, payload = {}) {
       // Ignore when the destination does not exist yet.
     }
     await fs.promises.rename(tempPath, localPath);
-    return buildExportResult(localPath);
+    const {
+      ok: _ok,
+      path: _remotePath,
+      relativePath: _remoteRelPath,
+      basePath: _remoteBasePath,
+      ...extraMeta
+    } = exportResult && typeof exportResult === "object" ? exportResult : {};
+    return buildExportResult(localPath, extraMeta);
   } catch (err) {
     try {
       await fs.promises.unlink(tempPath);
@@ -26512,11 +26525,9 @@ app.post("/api/export/forecast-actual", async (req, res) => {
     validateExportDateRange(payload);
     const source = String(payload.source || "analytics").trim().toLowerCase();
     const isSolcast = source === "solcast";
-    // Solcast day-ahead export runs locally against the LOCAL solcast_snapshots
-    // table (populated by the "Load Data" button) so it works regardless of
-    // operation mode and survives an offline gateway (requirement 1.4). The
-    // Analytics/ML export still proxies — the trained model is gateway-only.
-    if (isRemoteMode() && !isSolcast) {
+    // In Remote mode, the gateway is authoritative for both ML day-ahead and
+    // Solcast snapshot exports (never query an empty client-side snapshot DB).
+    if (isRemoteMode()) {
       return res.json(
         await downloadRemoteExportToLocal("/api/export/forecast-actual", req.body || {}),
       );

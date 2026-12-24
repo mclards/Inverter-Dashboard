@@ -113,6 +113,11 @@ const State = {
     operatorName: "OPERATOR",
     csvSavePath: "C:\\Logs\\InverterDashboard",
     forecastProvider: "ml_local",
+    forecastAutoHorizonDays: 7,
+    forecastExportLimitMw: 24,
+    forecastEstActualWeight: null,
+    forecastIntradayBlendMax: null,
+    forecastVirtualNowcastMode: "off",
     solcastBaseUrl: "https://api.solcast.com.au",
     solcastAccessMode: "toolkit",
     solcastApiKey: "",
@@ -7336,6 +7341,27 @@ async function loadSettings() {
     syncModeTransitionUi();
     syncForecastProviderUi();
     updateForecastSidebarSummary();
+    if ($("setForecastAutoHorizonDays") && State.settings.forecastAutoHorizonDays !== undefined) {
+      const h = Math.min(15, Math.max(1, Math.trunc(Number(State.settings.forecastAutoHorizonDays || 7) || 7)));
+      $("setForecastAutoHorizonDays").value = String(h);
+    }
+    if ($("setForecastEstActualWeight")) {
+      $("setForecastEstActualWeight").value = State.settings.forecastEstActualWeight ?? "";
+    }
+    if ($("setForecastIntradayBlendMax")) {
+      $("setForecastIntradayBlendMax").value = State.settings.forecastIntradayBlendMax ?? "";
+    }
+    if ($("setForecastVirtualNowcastMode")) {
+      $("setForecastVirtualNowcastMode").value = ["off", "shadow", "active"].includes(
+        String(State.settings.forecastVirtualNowcastMode || "off").toLowerCase(),
+      )
+        ? String(State.settings.forecastVirtualNowcastMode || "off").toLowerCase()
+        : "off";
+    }
+    if ($("setSolcastToolkitDays") && State.settings.solcastToolkitDays !== undefined) {
+      $("setSolcastToolkitDays").value = String(State.settings.solcastToolkitDays || "2");
+    }
+    syncForecastProviderUi();
     syncPlantCapFormsFromSettingsState();
     refreshPlantCapStatus(true).catch(() => {});
     refreshLicenseSection().catch(() => {});
@@ -7387,6 +7413,7 @@ function syncForecastProviderUi() {
     "setSolcastToolkitPeriod",
     "setSolcastToolkitEmail",
     "setSolcastToolkitPassword",
+    "setSolcastToolkitTotpSecret",
   ].forEach((id) => {
     const ctrl = $(id);
     if (!ctrl) return;
@@ -7412,7 +7439,7 @@ function syncForecastProviderUi() {
   const hint = $("forecastSourceHint");
   if (hint) {
     hint.className = "smsg";
-    hint.textContent = `Active pipeline: Dual Forecaster (Solcast + Local ML) always active — calibrates Solcast irradiances using local inverter physics, active node counts, LightGBM residual, and intraday corrections (automatic Solcast fallback if ML fails). Auto-horizon keeps the next ${horizonDays} day(s) calibrated at 18:00–19:00 & 05:00 PHT. Select ML Calibrated or Solcast Only in the Export tab.`;
+    hint.textContent = `Active pipeline: Dual Forecaster (Solcast + Local ML) always active — calibrates Solcast irradiances using local inverter physics, active node counts, LightGBM residual, and intraday corrections (automatic Solcast fallback if ML fails). Auto-horizon keeps the next ${horizonDays} day(s) calibrated at 06:00 & 18:00 PHT (plus fallback checks). Select ML Calibrated or Solcast Only in the Export tab.`;
   }
   updateForecastSidebarSummary();
 }
@@ -7456,7 +7483,7 @@ function normalizeForecastSettingsLayout() {
 
   sourceTab.dataset.cardTab = "source";
   sourceTab.setAttribute("aria-controls", "fcPanelSource");
-  sourceTab.title = "Select the forecast source and review controlled tuning overrides.";
+  sourceTab.title = "Review the active Dual Forecaster pipeline, horizon schedule, manual generation, and ML tuning overrides.";
   sourcePanel.id = "fcPanelSource";
   sourcePanel.dataset.cardTabPanel = "source";
   sourcePanel.setAttribute("aria-labelledby", "fcTabProvider");
@@ -7976,6 +8003,23 @@ function pickSettingsConfigFields(src) {
   if (hasOwn(src, "retainDays")) out.retainDays = Number(src.retainDays);
   if (hasOwn(src, "forecastProvider"))
     out.forecastProvider = String(src.forecastProvider ?? "");
+  if (hasOwn(src, "forecastAutoHorizonDays"))
+    out.forecastAutoHorizonDays = Math.min(
+      15,
+      Math.max(1, Math.trunc(Number(src.forecastAutoHorizonDays || 7) || 7)),
+    );
+  if (hasOwn(src, "forecastExportLimitMw")) {
+    const lim = Number(src.forecastExportLimitMw);
+    if (Number.isFinite(lim) && lim > 0) out.forecastExportLimitMw = lim;
+  }
+  if (hasOwn(src, "forecastEstActualWeight"))
+    out.forecastEstActualWeight =
+      src.forecastEstActualWeight == null ? "" : String(src.forecastEstActualWeight).trim();
+  if (hasOwn(src, "forecastIntradayBlendMax"))
+    out.forecastIntradayBlendMax =
+      src.forecastIntradayBlendMax == null ? "" : String(src.forecastIntradayBlendMax).trim();
+  if (hasOwn(src, "forecastVirtualNowcastMode"))
+    out.forecastVirtualNowcastMode = String(src.forecastVirtualNowcastMode ?? "off");
   if (hasOwn(src, "solcastBaseUrl"))
     out.solcastBaseUrl = String(src.solcastBaseUrl ?? "");
   if (hasOwn(src, "solcastAccessMode"))
@@ -8302,7 +8346,10 @@ async function exportSettingsConfig() {
       cloudData?.settings || {},
     );
     const containsSecrets = Boolean(
-      settings?.remoteApiToken || settings?.solcastApiKey,
+      settings?.remoteApiToken ||
+        settings?.solcastApiKey ||
+        settings?.solcastToolkitPassword ||
+        settings?.solcastToolkitTotpSecret,
     );
     const payload = {
       kind: SETTINGS_CONFIG_KIND,
@@ -8610,6 +8657,34 @@ async function saveSettings() {
     showMsg(settingsMsgId, plantCapSequence.error, "error");
     return false;
   }
+  const estActualRaw = String(
+    $("setForecastEstActualWeight")?.value ?? State.settings.forecastEstActualWeight ?? "",
+  ).trim();
+  if (isDevClardUser() && estActualRaw) {
+    const val = Number(estActualRaw);
+    if (!Number.isFinite(val) || val < 0.5 || val > 1.0) {
+      showMsg(
+        settingsMsgId,
+        "Est-actual Weight must be between 0.50 and 1.00, or blank to use engine default.",
+        "error",
+      );
+      return false;
+    }
+  }
+  const intradayBlendRaw = String(
+    $("setForecastIntradayBlendMax")?.value ?? State.settings.forecastIntradayBlendMax ?? "",
+  ).trim();
+  if (isDevClardUser() && intradayBlendRaw) {
+    const val = Number(intradayBlendRaw);
+    if (!Number.isFinite(val) || val < 0.0 || val > 1.0) {
+      showMsg(
+        settingsMsgId,
+        "Intraday Blend Max must be between 0.00 and 1.00, or blank to use engine default.",
+        "error",
+      );
+      return false;
+    }
+  }
   const remoteAutoSyncCtrl = $("setRemoteAutoSync");
   const requestedRemoteGatewayUrl =
     normalizedGateway || String($("setRemoteGatewayUrl")?.value ?? State.settings.remoteGatewayUrl ?? "").trim();
@@ -8633,22 +8708,17 @@ async function saveSettings() {
     csvSavePath: $("setCsvPath")?.value ?? State.settings.csvSavePath ?? "",
     retainDays: Number($("setRetainDays")?.value ?? State.settings.retainDays ?? 90),
     forecastProvider: "ml_local",
+    forecastAutoHorizonDays: 7,
+    forecastExportLimitMw: 24,
+    forecastEstActualWeight: null,
+    forecastIntradayBlendMax: null,
+    forecastVirtualNowcastMode: "off",
     forecastAutoHorizonDays: String(Math.min(
       15,
       Math.max(1, Math.trunc(Number($("setForecastAutoHorizonDays")?.value ?? State.settings.forecastAutoHorizonDays ?? 7) || 7)),
     )),
-    forecastEstActualWeight: (() => {
-      const raw = String($("setForecastEstActualWeight")?.value ?? State.settings.forecastEstActualWeight ?? "").trim();
-      if (!raw) return "";
-      const val = Number(raw);
-      return Number.isFinite(val) && val >= 0.5 && val <= 1.0 ? String(val) : "";
-    })(),
-    forecastIntradayBlendMax: (() => {
-      const raw = String($("setForecastIntradayBlendMax")?.value ?? State.settings.forecastIntradayBlendMax ?? "").trim();
-      if (!raw) return "";
-      const val = Number(raw);
-      return Number.isFinite(val) && val >= 0.0 && val <= 1.0 ? String(val) : "";
-    })(),
+    forecastEstActualWeight: estActualRaw ? String(Number(estActualRaw)) : "",
+    forecastIntradayBlendMax: intradayBlendRaw ? String(Number(intradayBlendRaw)) : "",
     forecastVirtualNowcastMode: $("setForecastVirtualNowcastMode")?.value ?? State.settings.forecastVirtualNowcastMode ?? "off",
     ...solcastConfig,
     plantLatitude:  Number($("setPlantLatitude")?.value  ?? State.settings.plantLatitude ?? ""),
@@ -8717,6 +8787,27 @@ async function saveSettings() {
       setDeviceOperatorName(deviceOperatorName);
       State.settings.operatorName = getOperatorName();
     }
+    if ($("setForecastAutoHorizonDays") && State.settings.forecastAutoHorizonDays !== undefined) {
+      const h = Math.min(15, Math.max(1, Math.trunc(Number(State.settings.forecastAutoHorizonDays || 7) || 7)));
+      $("setForecastAutoHorizonDays").value = String(h);
+    }
+    if ($("setForecastEstActualWeight")) {
+      $("setForecastEstActualWeight").value = State.settings.forecastEstActualWeight ?? "";
+    }
+    if ($("setForecastIntradayBlendMax")) {
+      $("setForecastIntradayBlendMax").value = State.settings.forecastIntradayBlendMax ?? "";
+    }
+    if ($("setForecastVirtualNowcastMode")) {
+      $("setForecastVirtualNowcastMode").value = ["off", "shadow", "active"].includes(
+        String(State.settings.forecastVirtualNowcastMode || "off").toLowerCase(),
+      )
+        ? String(State.settings.forecastVirtualNowcastMode || "off").toLowerCase()
+        : "off";
+    }
+    if ($("setSolcastToolkitDays") && State.settings.solcastToolkitDays !== undefined) {
+      $("setSolcastToolkitDays").value = String(State.settings.solcastToolkitDays || "2");
+    }
+    syncForecastProviderUi();
     syncPlantCapFormsFromSettingsState();
     if ($("plantNameDisplay"))
       $("plantNameDisplay").textContent = State.settings.plantName || body.plantName;
@@ -9604,7 +9695,7 @@ async function runReplicationPushNow() {
 }
 
 async function testSolcastConnection() {
-  const btn = $("btnSolcastTest");
+  const btn = $("btnSolcastTest") || $("btnSolcastSaveTest");
   const payload = readSolcastSettingsForm();
 
   if (btn) btn.disabled = true;
@@ -24058,10 +24149,12 @@ async function runDayAheadGeneration() {
     15,
     Math.max(1, Math.trunc(Number($("genDayCount")?.value || 7) || 7)),
   );
+  const btn = $("btnDayAheadGenerate");
   const res = $("genDayResult");
+  if (btn) btn.disabled = true;
   if (res) {
-    res.className = "exp-result";
-    res.textContent = "Generating…";
+    res.className = "smsg";
+    res.textContent = "Loading freshest Solcast snapshots…";
   }
   try {
     // Kick off async generation — returns immediately with a jobId.
@@ -24073,19 +24166,32 @@ async function runDayAheadGeneration() {
     const jobId = startReply?.jobId;
     if (!jobId) throw new Error(startReply?.error || "Generation failed to start.");
 
-    const r = await pollForecastGenerationJob(jobId, (elapsed) => {
-      if (res) res.textContent = `Generating… (${elapsed}s)`;
+    const r = await pollForecastGenerationJob(jobId, (elapsed, status) => {
+      if (!res) return;
+      if (status?.stage === "ml") {
+        if (status?.solcastPull?.pulled) {
+          res.textContent = `Loaded Solcast (${Number(status.solcastPull.persisted || 0)} slots) — generating calibrated ML forecast… (${elapsed}s)`;
+        } else {
+          res.textContent = `Generating calibrated ML forecast… (${elapsed}s)`;
+        }
+      } else {
+        res.textContent = `Loading freshest Solcast snapshots… (${elapsed}s)`;
+      }
     });
 
+    await loadForecastDateOptions($("expForecastSource")?.value || "analytics").catch(() => {});
+
     if (res) {
-      res.className = "exp-result";
+      res.className = "smsg";
       const start = r?.dates?.[0] || "";
       const end = r?.dates?.[r.dates?.length - 1] || "";
       const provider = String(r?.providerUsed || "ml_local")
         .replace("ml_local", "ML Calibrated (Solcast + Local ML)")
         .replace("solcast", "Solcast Direct");
       const fb = r?.fallbackUsed ? " (fallback)" : "";
-      const solcastInfo = r?.solcastPull?.pulled ? " + Solcast" : "";
+      const solcastInfo = r?.solcastPull?.pulled
+        ? ` + Solcast (${Number(r.solcastPull.persisted || 0)} slots)`
+        : "";
       const durS = r?.elapsedMs ? ` in ${Math.round(r.elapsedMs / 1000)}s` : "";
       res.textContent = `✔ Generated ${Number(r.count || 0)} day(s) from ${start} to ${end} via ${provider}${solcastInfo}${fb}${durS}`;
       if (r?.fallbackUsed && r?.fallbackReason) {
@@ -24101,9 +24207,11 @@ async function runDayAheadGeneration() {
     }
   } catch (e) {
     if (res) {
-      res.className = "exp-result error";
+      res.className = "smsg error";
       res.textContent = `✗ ${e.message}`;
     }
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 

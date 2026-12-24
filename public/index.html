@@ -1063,7 +1063,7 @@
               <div class="sgroup settings-card" id="forecastSection" data-role-min="devClard" hidden>
                 <div class="sgroup-title" title="Active forecast provider, Solcast access and credentials, and forecast tuning."><span class="mdi mdi-weather-partly-cloudy icon-inline" aria-hidden="true"></span> Forecast Configuration</div>
                 <div class="card-tabs" role="tablist" aria-label="Forecast sub-sections">
-                  <button id="fcTabProvider" class="card-tab active" type="button" role="tab" aria-selected="true" aria-controls="fcPanelProvider" data-card-tab="provider" title="Active day-ahead forecast source — Local ML or Solcast.">
+                  <button id="fcTabProvider" class="card-tab active" type="button" role="tab" aria-selected="true" aria-controls="fcPanelProvider" data-card-tab="provider" title="Active Dual Forecaster pipeline, horizon schedule, manual generation, and ML tuning overrides.">
                     <span class="mdi mdi-source-branch icon-inline" aria-hidden="true"></span>
                     <span class="card-tab-label">Provider</span>
                   </button>
@@ -1092,13 +1092,20 @@
                         <input type="text" id="forecastPipelineStatus" class="inp" value="Dual Forecaster (Solcast + Local ML)" readonly data-locked-readonly="1" title="Dual Forecaster (Solcast + Local ML) is always active for live generation and ML training, with automatic Solcast fallback. Choose ML Calibrated or Solcast Only in the Export tab." />
                       </label>
                       <label>Auto-Generate Horizon
-                        <select id="setForecastAutoHorizonDays" class="sel" title="Number of consecutive future days (from tomorrow) the 18:00–19:00 and 05:00 PHT schedulers keep calibrated in the database.">
+                        <select id="setForecastAutoHorizonDays" class="sel" title="Number of consecutive future days (from tomorrow) the 06:00 &amp; 18:00 PHT primary schedulers (plus fallback checks) keep calibrated in the database.">
                           <option value="1">1 Day (Tomorrow only)</option>
                           <option value="2">2 Days</option>
                           <option value="3">3 Days</option>
+                          <option value="4">4 Days</option>
                           <option value="5">5 Days</option>
+                          <option value="6">6 Days</option>
                           <option value="7" selected>7 Days (Week-Ahead)</option>
+                          <option value="8">8 Days</option>
+                          <option value="9">9 Days</option>
                           <option value="10">10 Days</option>
+                          <option value="11">11 Days</option>
+                          <option value="12">12 Days</option>
+                          <option value="13">13 Days</option>
                           <option value="14">14 Days</option>
                           <option value="15">15 Days (Max Toolkit)</option>
                         </select>
@@ -1173,7 +1180,7 @@
                         </select>
                       </label>
                       <label style="grid-column:span 3">Toolkit Email<input type="email" id="setSolcastToolkitEmail" class="inp" autocomplete="off" placeholder="Stored toolkit account email" title="Email address for the Solcast toolkit account used to authenticate the chart feed." /></label>
-                      <label style="grid-column:span 2">Toolkit Password<input type="password" id="setSolcastToolkitPassword" class="inp" autocomplete="off" placeholder="Stored toolkit account password" title="Password for the Solcast toolkit account. Stored locally and never transmitted to external services." /></label>
+                      <label style="grid-column:span 2">Toolkit Password<input type="password" id="setSolcastToolkitPassword" class="inp" autocomplete="off" placeholder="Stored toolkit account password" title="Password for the Solcast toolkit account. Stored on the gateway and used only to authenticate with Solcast Toolkit." /></label>
                       <label style="grid-column:span 2">Toolkit TOTP Secret<input type="password" id="setSolcastToolkitTotpSecret" class="inp" autocomplete="off" placeholder="Optional 2FA TOTP secret" title="The raw setup key for 2FA. Used to automatically generate the 6-digit authenticator code on the fly." /></label>
                     </div>
                   </div>
@@ -3976,7 +3983,7 @@ Hover any pill in the column for the row-specific explanation.">Anchor</th>
 
     <script defer src="js/jsmpeg.min.js"></script>
     <script defer src="/vendor/hls.min.js"></script>
-    <script defer src="js/app.js?v=2.1.81"></script>
+    <script defer src="js/app.js?v=2.1.82"></script>
 
     <!-- Cap Schedule Form Modal -->
     <div id="capScheduleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="capScheduleFormTitle">

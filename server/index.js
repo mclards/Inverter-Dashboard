@@ -23262,13 +23262,17 @@ app.post("/api/settings", async (req, res) => {
   const snapshot = remoteClientSave
     ? mergeRemoteSettingsForClient(remoteSaveResult?.response?.settings)
     : buildSettingsSnapshot();
+  const isDev =
+    req.dashboardAuth?.mode === "session" &&
+    browserAuth.isDeveloperSession(req.dashboardAuth.session);
+  const shouldRedact = !browserAuth.directLoopback(req) && !isDev;
   res.json({
     ok: true,
     csvSavePath: exportDirResolved || getSetting("csvSavePath", "C:\\Logs\\Inverter-Dashboard"),
     exportDirCreated,
     settings: browserAuth.redactSettingsSnapshot(
       snapshot,
-      !browserAuth.directLoopback(req),
+      shouldRedact,
     ),
     retentionApplied: retentionScheduled ? { ok: true, scheduled: true } : null,
   });

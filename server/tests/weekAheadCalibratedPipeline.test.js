@@ -55,6 +55,37 @@ test("UI parity and forecast pipeline polish: Analytics card removed, Settings &
   assert.match(htmlPub, /Dual Forecaster \(Solcast \+ Local ML\)/);
   assert.match(jsPub, /function unlockSettingsInputs\(\)[\s\S]*?ctrl\.dataset\?\.lockedReadonly === "1"/);
 
+  // Settings Forecast Configuration completeness, validation, and redaction parity
+  const horizonSelMatch = htmlPub.match(/<select id="setForecastAutoHorizonDays"[\s\S]*?<\/select>/);
+  assert.ok(horizonSelMatch, "setForecastAutoHorizonDays select must exist");
+  for (let d = 1; d <= 15; d += 1) {
+    assert.match(
+      horizonSelMatch[0],
+      new RegExp(`<option value="${d}"(?:\\s+selected)?>`),
+      `setForecastAutoHorizonDays must include option value="${d}"`,
+    );
+  }
+  const syncProvMatch = jsPub.match(/function syncForecastProviderUi\(\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(syncProvMatch, "syncForecastProviderUi must exist");
+  assert.equal(syncProvMatch[0].includes('"setSolcastToolkitTotpSecret"'), true, "syncForecastProviderUi must disable setSolcastToolkitTotpSecret in API mode");
+  const pickCfgMatch = jsPub.match(/function pickSettingsConfigFields\(src\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(pickCfgMatch, "pickSettingsConfigFields must exist");
+  for (const key of [
+    "forecastAutoHorizonDays",
+    "forecastExportLimitMw",
+    "forecastEstActualWeight",
+    "forecastIntradayBlendMax",
+    "forecastVirtualNowcastMode",
+  ]) {
+    assert.equal(pickCfgMatch[0].includes(key), true, `pickSettingsConfigFields must include ${key}`);
+  }
+  assert.equal(jsPub.includes("Est-actual Weight must be between 0.50 and 1.00"), true);
+  assert.equal(jsPub.includes("Intraday Blend Max must be between 0.00 and 1.00"), true);
+  const runGenMatch = jsPub.match(/async function runDayAheadGeneration\(\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(runGenMatch, "runDayAheadGeneration must exist");
+  assert.equal(runGenMatch[0].includes("if (btn) btn.disabled = true;"), true, "runDayAheadGeneration must disable Generate Now button while running");
+  assert.equal(runGenMatch[0].includes("loadForecastDateOptions"), true, "runDayAheadGeneration must refresh export forecast date options");
+
   // Backend mirrors match, readForecastProvider always returns ml_local, and syncHorizon anchors Solcast + ML
   const srvPub = fs.readFileSync(path.join(ROOT, "server", "index.js"), "utf8");
   const srvMirror = fs.readFileSync(path.join(ROOT, "backend", "services", "index.js"), "utf8");
@@ -62,6 +93,8 @@ test("UI parity and forecast pipeline polish: Analytics card removed, Settings &
   assert.match(srvPub, /function readForecastProvider\(\)\s*\{[\s\S]*?return "ml_local";\s*\}/);
   assert.match(srvPub, /body\.syncHorizon === true \|\| body\.dayCount == null/);
   assert.match(srvPub, /new Set\(\[localDateStr\(\), \.\.\.targetDates\]\)/);
+  const postRedactions = srvPub.match(/const shouldRedact = !browserAuth\.directLoopback\(req\) && !isDev;/g) || [];
+  assert.equal(postRedactions.length >= 2, true, "GET and POST /api/settings must both honor isDev redaction parity");
 });
 
 test("exportSolcastWeekAhead outputs calibrated ML workbook under Analytics/Week-Ahead", async () => {

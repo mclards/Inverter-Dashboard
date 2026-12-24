@@ -11508,6 +11508,7 @@ async function runDayAheadGenerationPlan({
   allowMlFallback = true,
   expectedProvider = null,
   replaceExisting = false,
+  onStage = null,
 }) {
   const normalizedDates = Array.from(
     new Set(
@@ -11551,7 +11552,7 @@ async function runDayAheadGenerationPlan({
       if (provider === "solcast") {
         generation = await generateDayAheadWithSolcast(normalizedDates);
       } else {
-        generation = await generateDayAheadWithMl(normalizedDates);
+        generation = await generateDayAheadWithMl(normalizedDates, { onStage });
       }
       attempts.push({
         provider,
@@ -12066,6 +12067,8 @@ async function ensureFreshestDayAheadSnapshots(options = {}) {
 }
 
 async function generateDayAheadWithMl(dates) {
+  const options = arguments.length > 1 && arguments[1] && typeof arguments[1] === "object" ? arguments[1] : {};
+  const onStage = typeof options.onStage === "function" ? options.onStage : null;
   const targetDates = Array.from(
     new Set(
       (Array.isArray(dates) ? dates : [])
@@ -12077,8 +12080,15 @@ async function generateDayAheadWithMl(dates) {
     throw new Error("No target dates provided for ML generation.");
   }
 
-  // Auto-pull fresh Solcast snapshots before spawning Python ML generator.
-  const solcastPull = await autoFetchSolcastSnapshots(targetDates);
+  // Auto-pull fresh Solcast snapshots (including today + full target horizon)
+  // in one request before spawning Python ML generation so Solcast raw
+  // snapshots and calibrated ML outputs are anchored to the exact same pull.
+  if (onStage) onStage("solcast");
+  const solcastTargetDates = Array.from(
+    new Set([localDateStr(), ...targetDates]),
+  ).sort();
+  const solcastPull = await autoFetchSolcastSnapshots(solcastTargetDates);
+  if (onStage) onStage("ml", { solcastPull });
 
   const isContiguous = targetDates.every((day, idx) => {
     if (idx === 0) return true;
@@ -24921,7 +24931,19 @@ app.post("/api/forecast/generate", async (req, res) => {
   const mode = String(body.mode || "").trim();
   let dates = [];
   if (!mode || mode === "dayahead-days") {
-    const dayCount = clampInt(body.dayCount, 1, 31, 1);
+    const cfg = getSolcastConfig();
+    const unifiedHorizonDays = Math.min(
+      SOLCAST_TOOLKIT_PREVIEW_MAX_DAYS,
+      Math.max(
+        1,
+        readForecastAutoHorizonDays(),
+        Number(cfg?.toolkitDays || 1),
+      ),
+    );
+    const dayCount =
+      body.syncHorizon === true || body.dayCount == null
+        ? unifiedHorizonDays
+        : clampInt(body.dayCount, 1, 31, 1);
     const tomorrow = addDaysIso(localDateStr(), 1);
     const lastDay = addDaysIso(tomorrow, dayCount - 1);
     dates = daysInclusive(tomorrow, lastDay);
@@ -24959,9 +24981,26 @@ app.post("/api/forecast/generate", async (req, res) => {
   // can poll /api/forecast/generate/status/:jobId instead of blocking.
   if (body.async === true) {
     const jobId = crypto.randomUUID();
-    _forecastJobs.set(jobId, { status: "running", startedAt: Date.now(), dates, result: null, error: null });
+    _forecastJobs.set(jobId, {
+      status: "running",
+      stage: "solcast",
+      solcastPull: null,
+      startedAt: Date.now(),
+      dates,
+      result: null,
+      error: null,
+    });
     _gcForecastJobs();
-    runDayAheadGenerationPlan({ dates, trigger: "manual_api" })
+    runDayAheadGenerationPlan({
+      dates,
+      trigger: "manual_api",
+      onStage: (stage, meta) => {
+        const job = _forecastJobs.get(jobId);
+        if (!job) return;
+        job.stage = stage;
+        if (meta && meta.solcastPull) job.solcastPull = meta.solcastPull;
+      },
+    })
       .then((result) => {
         result._dates = dates;
         const job = _forecastJobs.get(jobId);
@@ -25011,7 +25050,15 @@ app.get("/api/forecast/generate/status/:jobId", (req, res) => {
   if (job.status === "error") {
     return res.status(500).json({ ok: false, status: "error", elapsedMs, error: job.error });
   }
-  res.json({ ok: true, status: "running", elapsedMs, dates: job.dates, count: job.dates.length });
+  res.json({
+    ok: true,
+    status: "running",
+    stage: job.stage || "running",
+    solcastPull: job.solcastPull || null,
+    elapsedMs,
+    dates: job.dates,
+    count: job.dates.length,
+  });
 });
 
 // ── Internal auto-generation endpoint for Python scheduler delegation ─────

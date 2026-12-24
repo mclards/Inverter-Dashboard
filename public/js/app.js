@@ -23874,21 +23874,6 @@ function syncForecastDatePickerToSource(source) {
   const sel = $("expForecastDateSelect");
   if (input) input.hidden = true;
   if (sel) sel.hidden = false;
-  const loadBtn = $("btnLoadForecastData");
-  if (loadBtn) {
-    const isSolcast = String(source || "analytics").trim().toLowerCase() === "solcast";
-    const iconEl = loadBtn.querySelector(".mdi");
-    const labelEl = loadBtn.querySelector("span:last-child");
-    if (iconEl) {
-      iconEl.className = isSolcast ? "mdi mdi-cloud-download-outline" : "mdi mdi-auto-fix";
-    }
-    if (labelEl) {
-      labelEl.textContent = isSolcast ? "Load Data" : "Generate ML";
-    }
-    loadBtn.title = isSolcast
-      ? "Pull the freshest day-ahead snapshots directly from the Solcast Toolkit into local storage so the export below has the latest data."
-      : "Run calibrated ML day-ahead generation for the configured horizon so exported dates are up to date.";
-  }
   loadForecastDateOptions(source).catch(() => {});
 }
 
@@ -23902,9 +23887,8 @@ async function pollForecastGenerationJob(jobId, onProgress) {
     }, MAX_POLL_MS);
     const iv = setInterval(async () => {
       try {
-        const elapsed = Math.round((Date.now() - startedAt) / 1000);
-        if (typeof onProgress === "function") onProgress(elapsed);
         const status = await api(`/api/forecast/generate/status/${jobId}`, "GET");
+        const elapsed = Math.round((Date.now() - startedAt) / 1000);
         if (status.status === "done") {
           clearInterval(iv);
           clearTimeout(tOut);
@@ -23913,6 +23897,8 @@ async function pollForecastGenerationJob(jobId, onProgress) {
           clearInterval(iv);
           clearTimeout(tOut);
           reject(new Error(status.error || "Generation failed."));
+        } else if (typeof onProgress === "function") {
+          onProgress(elapsed, status);
         }
       } catch (e) {
         clearInterval(iv);
@@ -23924,79 +23910,52 @@ async function pollForecastGenerationJob(jobId, onProgress) {
 }
 
 async function loadForecastSolcastData() {
-  const source = String($("expForecastSource")?.value || "analytics").trim().toLowerCase();
   const res = $("expForecastResult");
-  if (source !== "solcast") {
-    const dayCount = Math.min(
-      15,
-      Math.max(1, Math.trunc(Number($("setForecastAutoHorizonDays")?.value || State.settings?.forecastAutoHorizonDays || 7) || 7)),
-    );
-    if (res) {
-      res.className = "exp-result";
-      res.textContent = `Generating calibrated ML forecast (${dayCount} day(s))…`;
-    }
-    setExportButtonState("btnLoadForecastData", "loading");
-    try {
-      const startReply = await api("/api/forecast/generate", "POST", {
-        mode: "dayahead-days",
-        dayCount,
-        async: true,
-      });
-      const jobId = startReply?.jobId;
-      if (!jobId) throw new Error(startReply?.error || "Generation failed to start.");
-      const r = await pollForecastGenerationJob(jobId, (elapsed) => {
-        if (res) res.textContent = `Generating calibrated ML forecast (${dayCount} day(s))… (${elapsed}s)`;
-      });
-      await loadForecastDateOptions("analytics").catch(() => {});
-      if (res) {
-        const start = r?.dates?.[0] || "";
-        const end = r?.dates?.[r.dates?.length - 1] || "";
-        const durS = r?.elapsedMs ? ` in ${Math.round(r.elapsedMs / 1000)}s` : "";
-        res.className = "exp-result";
-        res.textContent = `✔ Generated ${Number(r?.count || 0)} calibrated ML day(s) (${start} to ${end})${durS}.`;
-      }
-      setExportButtonState("btnLoadForecastData", "ok");
-    } catch (e) {
-      if (res) {
-        res.className = "exp-result error";
-        res.textContent = "✗ " + e.message;
-      }
-      setExportButtonState("btnLoadForecastData", "fail");
-    }
-    return;
-  }
-
   if (res) {
     res.className = "exp-result";
-    res.textContent = "Loading freshest Solcast day-ahead data…";
+    res.textContent = "Loading freshest Solcast data & generating ML forecast…";
   }
   setExportButtonState("btnLoadForecastData", "loading");
   try {
-    // The gateway owns Solcast data in Remote mode; the server route proxies
-    // this request there instead of creating a client-side snapshot cache.
-    const r = await api("/api/forecast/solcast/load-data", "POST", {});
-    const days = r?.forecastDays ?? "?";
-    const got = Array.isArray(r?.dates) ? r.dates.length : 0;
-    if (res) {
-      if (r?.ok && r?.source === "toolkit") {
-        res.className = "exp-result";
-        res.textContent =
-          `✔ Loaded ${days}-day Solcast day-ahead from Toolkit (${r.persisted || 0} slots, ${got} day(s) available).`;
-      } else if (r?.ok) {
-        res.className = "exp-result";
-        res.textContent =
-          `⚠ Toolkit unreachable (${r?.reason || "offline"}). Using ${got} stored day(s) as fallback.`;
+    const startReply = await api("/api/forecast/generate", "POST", {
+      mode: "dayahead-days",
+      syncHorizon: true,
+      async: true,
+    });
+    const jobId = startReply?.jobId;
+    if (!jobId) throw new Error(startReply?.error || "Forecast load failed to start.");
+    const r = await pollForecastGenerationJob(jobId, (elapsed, status) => {
+      if (!res) return;
+      if (status?.stage === "ml") {
+        if (status?.solcastPull?.pulled) {
+          res.textContent = `Loaded Solcast (${Number(status.solcastPull.persisted || 0)} slots) — generating calibrated ML forecast… (${elapsed}s)`;
+        } else {
+          res.textContent = `Generating calibrated ML forecast… (${elapsed}s)`;
+        }
       } else {
-        res.className = "exp-result error";
+        res.textContent = `Loading freshest Solcast snapshots… (${elapsed}s)`;
+      }
+    });
+    const activeSource = String($("expForecastSource")?.value || "analytics").trim().toLowerCase();
+    await loadForecastDateOptions(activeSource).catch(() => {});
+    if (res) {
+      const start = r?.dates?.[0] || "";
+      const end = r?.dates?.[r.dates?.length - 1] || "";
+      const count = Number(r?.count || 0);
+      const durS = r?.elapsedMs ? ` in ${Math.round(r.elapsedMs / 1000)}s` : "";
+      res.className = "exp-result";
+      if (r?.solcastPull?.pulled) {
         res.textContent =
-          `✗ No Solcast data available (${r?.reason || "no stored snapshots"}). Configure the Solcast Toolkit on the Forecast page.`;
+          `✔ Loaded Solcast (${Number(r.solcastPull.persisted || 0)} slots) & generated ${count} calibrated ML day(s) (${start} to ${end})${durS}.`;
+      } else {
+        res.textContent =
+          `⚠ Solcast pull skipped (${r?.solcastPull?.reason || "offline"}); generated ${count} calibrated ML day(s) (${start} to ${end}) from cached snapshots${durS}.`;
       }
     }
-    // Refresh the export date dropdown so the new snapshots are selectable.
-    if (($("expForecastSource")?.value || "analytics") === "solcast") {
-      await loadForecastDateOptions("solcast").catch(() => {});
+    if (State.currentPage === "analytics") {
+      loadAnalytics({ force: true }).catch(() => {});
     }
-    setExportButtonState("btnLoadForecastData", r?.ok ? "ok" : "fail");
+    setExportButtonState("btnLoadForecastData", "ok");
   } catch (e) {
     if (res) {
       res.className = "exp-result error";

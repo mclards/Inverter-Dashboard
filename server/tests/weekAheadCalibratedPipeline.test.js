@@ -37,17 +37,31 @@ test("UI parity and forecast pipeline polish: Analytics card removed, Settings &
   assert.match(htmlPub, /<option value="analytics" selected>ML Calibrated \(Solcast \+ Local ML\)<\/option>/);
   assert.match(htmlPub, /<option value="solcast">Solcast \(Raw Nameplate\)<\/option>/);
 
+  // Unified Load Data button stays identical for both Export source selections
+  assert.match(htmlPub, /id="btnLoadForecastData"[\s\S]*?<span>Load Data<\/span>/);
+  assert.equal(/id="btnLoadForecastData"[\s\S]*?<span>Generate ML<\/span>/.test(htmlPub), false);
+  const syncFnMatch = jsPub.match(/function syncForecastDatePickerToSource\([^)]*\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(syncFnMatch, "syncForecastDatePickerToSource must exist");
+  assert.equal(syncFnMatch[0].includes("Generate ML"), false, "syncForecastDatePickerToSource must not rewrite Load Data button label");
+  const loadFnMatch = jsPub.match(/async function loadForecastSolcastData\(\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(loadFnMatch, "loadForecastSolcastData must exist");
+  assert.equal(loadFnMatch[0].includes("/api/forecast/generate"), true, "loadForecastSolcastData must invoke unified /api/forecast/generate");
+  assert.equal(loadFnMatch[0].includes("syncHorizon: true"), true, "loadForecastSolcastData must request syncHorizon: true");
+  assert.equal(loadFnMatch[0].includes("/api/forecast/solcast/load-data"), false, "loadForecastSolcastData must not branch to standalone solcast load-data");
+
   // Settings locks runtime generation to the Dual Forecaster (no Solcast-only runtime dropdown)
   assert.equal(htmlPub.includes('id="setForecastProvider"'), false);
   assert.match(htmlPub, /id="forecastPipelineStatus"[^>]*data-locked-readonly="1"/);
   assert.match(htmlPub, /Dual Forecaster \(Solcast \+ Local ML\)/);
   assert.match(jsPub, /function unlockSettingsInputs\(\)[\s\S]*?ctrl\.dataset\?\.lockedReadonly === "1"/);
 
-  // Backend mirrors match and readForecastProvider always returns ml_local
+  // Backend mirrors match, readForecastProvider always returns ml_local, and syncHorizon anchors Solcast + ML
   const srvPub = fs.readFileSync(path.join(ROOT, "server", "index.js"), "utf8");
   const srvMirror = fs.readFileSync(path.join(ROOT, "backend", "services", "index.js"), "utf8");
   assert.equal(srvPub, srvMirror, "server/index.js and backend/services/index.js must be mirrored");
   assert.match(srvPub, /function readForecastProvider\(\)\s*\{[\s\S]*?return "ml_local";\s*\}/);
+  assert.match(srvPub, /body\.syncHorizon === true \|\| body\.dayCount == null/);
+  assert.match(srvPub, /new Set\(\[localDateStr\(\), \.\.\.targetDates\]\)/);
 });
 
 test("exportSolcastWeekAhead outputs calibrated ML workbook under Analytics/Week-Ahead", async () => {
